@@ -14,7 +14,8 @@ class DatabaseMaintenanceManager @Inject constructor(
     private val engagementDao: dagger.Lazy<EngagementDao>,
     private val deadLetterDao: Lazy<DeadLetterInteractionDao>,
     private val draftDao: dagger.Lazy<DraftDao>,
-    private val authRepository: com.saurabh.artifact.repository.AuthRepository
+    private val authRepository: com.saurabh.artifact.repository.AuthRepository,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     companion object {
         private const val TAG = "DatabaseMaintenance"
@@ -26,8 +27,16 @@ class DatabaseMaintenanceManager @Inject constructor(
     suspend fun runMaintenance() = withContext(Dispatchers.IO) {
         Log.i(TAG, "Starting database maintenance cycle...")
         try {
-            pruneOldData()
-            compact()
+            val coordinator = databaseAccessCoordinator?.get()
+            if (coordinator != null) {
+                coordinator.withAccess {
+                    pruneOldData()
+                    compact()
+                }
+            } else {
+                pruneOldData()
+                compact()
+            }
             Log.i(TAG, "Database maintenance cycle completed successfully.")
         } catch (e: Exception) {
             Log.e(TAG, "Database maintenance cycle failed", e)

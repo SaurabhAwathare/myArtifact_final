@@ -108,8 +108,10 @@ class DatabaseRecoveryTest {
     @Test
     fun `tryRecovery successfully unwraps passphrase and re-binds Keystore`() = runTest {
         every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
+        every { mockAead.decrypt(any(), any()) } returns testPassphrase
 
-        // 1. Setup: Valid wrapper exists
+        // 1. Setup: Preload and create wrapper
+        encryptionManager.preload()
         encryptionManager.createRecoveryWrapper(testMnemonic)
         val originalPassphrase = encryptionManager.getDatabasePassphrase()
         
@@ -132,6 +134,8 @@ class DatabaseRecoveryTest {
     @Test
     fun `tryRecovery fails with incorrect mnemonic`() = runTest {
         every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
+        every { mockAead.decrypt(any(), any()) } returns testPassphrase
+        encryptionManager.preload()
         encryptionManager.createRecoveryWrapper(testMnemonic)
         
         clearMocks(encryptionManager, answers = false, verificationMarks = true)

@@ -1,186 +1,492 @@
-# Implementation Plan: Artifact Question Bank — Phase 1 Blocker Resolution
+# Stage 8F Implementation Plan — SEC-03-B Final Concurrency, Inventory, and Passphrase Ownership Reconciliation
 
-Corrected technical specification for Phase 1 of the Artifact Question Bank improvements. Sourced strictly from static code analysis of `PromptRepository`, `PromptDao`, `ReflectionPromptManager`, `RecordingViewModel`, `ArtifactDao`, and `UserRepository`.
-
----
-
-## 1. Executive Summary & Context
-
-Phase 1 establishes local question consumption, depth-based Creator progression, non-repetition via prompt exclusion, and recycling without AI overhead, schema migrations, or new external services.
-
-This corrected plan resolves two specific technical blockers identified during architecture review:
-1. **Eligible-pool exhaustion:** Prevents prompt starvation on the recording screen when all prompts for a Creator's current `maxDepth` have been consumed while higher-depth prompts remain unconsumed.
-2. **Completed Artifact count correctness:** Disambiguates `nextEpisodeNumberPreview`, `ArtifactDao.getMaxPublishedEpisodeNumber()`, and `userProfile.artifactsCount` to establish an authoritative, local-first signal for Creator progression (`completedCount`) that survives artifact deletions, offline usage, question skipping, and question-bank recycling.
+Comprehensive architectural implementation plan for Stage 8F, incorporating atomic SessionScopeManager collector registration/shutdown coordination, reconciled production source file inventory (41 direct DAO callers across 5 categories + 3 structural infrastructure files), explicit passphrase ByteArray ownership contracts for SafeSupportOpenHelper, and deterministic unit/integration test specifications.
 
 ---
 
-## 2. Technical Findings Classified by Confidence
+## 1. Executive Summary & Core Architectural Guarantees
 
-| Finding | Confidence | Static Code Evidence & Reference |
-| :--- | :--- | :--- |
-| **F1: `getConsumedCount()` is NOT Creator progression** | **HIGH (100%)** | [`PromptDao.kt:L41`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/data/local/PromptDao.kt#L41): `@Query("SELECT COUNT(*) FROM prompts WHERE isConsumed = 1")`. Sourcing progression from `getConsumedCount()` causes question skipping to advance progression (violating Principle 1) and question-bank recycling to reset progression back to Depth 1 (violating Principle 3). |
-| **F2: Global recycling fails on depth-pool exhaustion** | **HIGH (100%)** | [`PromptRepository.kt:L52`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/repository/PromptRepository.kt#L52): `promptDao.get().getUnconsumedCount() == 0`. When a Depth 1 Creator consumes all Depth 1 prompts, `getUnconsumedCount()` is > 0 due to unconsumed Depth 2–4 prompts. Global recycling never triggers, and `getOldestPrompt()` selects higher-depth prompts prematurely. |
-| **F3: `getMaxPublishedEpisodeNumber()` is a MAX, not a count** | **HIGH (100%)** | [`ArtifactDao.kt:L122`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/data/local/ArtifactDao.kt#L122): `SELECT MAX(episodeNumber) FROM artifacts ...`. `maxEpisode` is an ordinal high-water mark. If Episode 2 of 3 is deleted, `maxEpisode` remains 3 while active count drops to 2. |
-| **F4: `artifactsCount` is server-authoritative active count** | **HIGH (100%)** | [`User.kt:L40`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/model/User.kt#L40), [`UserRepository.kt:L1542`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/repository/UserRepository.kt#L1542), [`PublishingManager.kt:L183`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/domain/PublishingManager.kt#L183). `artifactsCount` increments on publish and decrements on soft-delete. |
-| **F5: `nextEpisodeNumberPreview` is a UI preview, not a count** | **HIGH (100%)** | [`RecordingViewModel.kt:L74`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/recording/RecordingViewModel.kt#L74), [`PublishingStudioViewModel.kt:L196`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/publish/studio/PublishingStudioViewModel.kt#L196). `nextEpisodeNumberPreview` equals `maxOf(maxLocalEpisode, artifactsCount) + 1L`. |
-| **F6: Default parameter `= 0` causes silent progression demotion** | **HIGH (100%)** | [`ReflectionPromptManager.kt:L24`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/domain/prompt/ReflectionPromptManager.kt#L24), [`PromptRepository.kt:L38`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/repository/PromptRepository.kt#L38). If `completedCount: Int = 0` has a default argument, callers omitting it default to 0, locking experienced Creators to Depth 1 prompts. |
+Stage 8F establishes strict security, coroutine concurrency, and lifecycle guarantees across the local SQLite database layer, coroutine scopes, and authentication session boundaries.
+
+> [!IMPORTANT]
+> **Key Architectural Mandates in Stage 8F:**
+> 1. **Inherited-Ticket Non-Fallback:** An inherited `DatabaseAdmissionElement` that fails validation is **never** converted into a new top-level admission. If an inherited element is present but invalid, `withAccess` rejects immediately with `DatabaseLockedException`, preventing detached coroutines from executing as newly admitted top-level operations.
+> 2. **Atomic Session Collector Coordination:** `SessionScopeManager` enforces an atomic state machine (`ACTIVE`, `SHUTTING_DOWN`, `CLOSED`). Collector registration is permitted ONLY while state is `ACTIVE`. Initiating shutdown atomically closes registration; any registration racing with shutdown is either included in the teardown snapshot or rejected and cancelled immediately. `LogoutCoordinator` Phase 2 joins ALL registered collectors before clearing the registry and before database closure (`AppDatabase.close()`).
+> 3. **Reconciled Production Source Inventory (41 Direct DAO Callers):** Resolves prior listing discrepancies. Formally categorizes all **41 direct DAO caller production source files** across 5 distinct categories (14 workers + 14 repositories + 6 audio services/session managers + 6 Category 4 data/domain/paging/security/util callers + 1 UI caller), with 3 structural infrastructure files (`DatabaseModule.kt`, `LogoutCoordinator.kt`, `AppDatabase.kt`) separately identified.
+> 4. **Passphrase ByteArray Ownership & Key Protection:** Specifies the explicit ownership contract for `passphraseProvider()`: it returns a fresh, caller-owned `ByteArray` copy. `SafeSupportOpenHelper` uses this returned array directly as its defensive copy (avoiding a second heap allocation) and zero-fills that exact array in `finally`. The manager's retained/cached passphrase is never modified by the helper.
+> 5. **Deterministic Test Suite:** Provides complete unit and integration test specifications covering dual-lifecycle teardown, admission fallback prevention, open helper lifecycle/retry/ownership logic, atomic registration racing, and full 41-file inventory verification.
 
 ---
 
-## 3. Resolution of Blocker 1: Eligible-Pool Exhaustion & Depth Recycling
+## 2. Re-Entrant Scope Admission & Non-Fallback Security Algorithm
 
-### Problem Mechanics
-When a Creator's current progression unlocks up to `maxDepth` (e.g. `maxDepth = 1` for `completedCount < 30`), and all prompts matching `depthLevel <= maxDepth` have been consumed (`isConsumed = 1`):
-1. `promptDao.getNextEligiblePrompt(maxDepth, excludedPromptId)` returns `null`.
-2. Existing fallback `getOldestPrompt(excludedPromptId)` returns an unconsumed prompt with `depthLevel > maxDepth` (e.g. Depth 3 or 4), exposing beginner Creators to overly complex prompts prematurely.
-3. If `getOldestPrompt` is restricted to `depthLevel <= maxDepth` without depth-pool recycling, `getNewPrompt()` returns `null` because `getUnconsumedCount()` > 0 (due to unconsumed higher-depth prompts), preventing global recycling. The recording screen runs out of prompts.
+### 2.1 The Inherited-Ticket Fallback Vulnerability
 
-### Corrective Algorithm in `PromptRepository.getNewPrompt`
-1. **Query Primary Eligible Pool:**
-   `var entity = promptDao.get().getNextEligiblePrompt(maxDepth, excludedPromptId)`
-2. **Exclusion Fallback (Single-Prompt Pool):**
-   If `entity == null` and `excludedPromptId != null`:
-   `entity = promptDao.get().getNextEligiblePrompt(maxDepth, null)`
-3. **Depth-Scoped Pool Recycling:**
-   If `entity == null` and `promptDao.get().getUnconsumedCountForMaxDepth(maxDepth) == 0`:
-   - Execute `promptDao.get().resetConsumedPromptsForDepth(maxDepth)`
-   - Re-query `entity = promptDao.get().getNextEligiblePrompt(maxDepth, excludedPromptId)`
-   - If `entity == null` and `excludedPromptId != null`:
-     `entity = promptDao.get().getNextEligiblePrompt(maxDepth, null)`
+In Kotlin Coroutines, `DatabaseAdmissionElement(ticket)` is inherited across child coroutines. If a parent database operation completes (marking its `OperationRecord` as `COMPLETED` and removing it from `activeOperations`), a detached child coroutine retaining the old `DatabaseAdmissionElement` might attempt database access later.
 
-### Added Room Queries in `PromptDao.kt`
-```kotlin
-@Query("SELECT COUNT(*) FROM prompts WHERE isConsumed = 0 AND depthLevel <= :maxDepth")
-suspend fun getUnconsumedCountForMaxDepth(maxDepth: Int): Int
+Under prior flawed logic, if ticket validation failed, the call fell back to Branch B (the top-level admission path). If the coordinator remained `OPEN` and valid session credentials were supplied, the invalid inherited ticket was mistakenly admitted as a brand-new top-level operation. This allowed detached operations to bypass structural parent lifecycle bounds.
 
-@Query("UPDATE prompts SET isConsumed = 0 WHERE depthLevel <= :maxDepth")
-suspend fun resetConsumedPromptsForDepth(maxDepth: Int)
+### 2.2 Rejection-First Admission Algorithm
+
+To eliminate this vulnerability, `DatabaseAccessCoordinator.withAccess` strictly separates the presence of an inherited element from new top-level requests:
+
+```
+                                  [withAccess Invoked]
+                                           |
+                    +----------------------+----------------------+
+                    |                                             |
+     [DatabaseAdmissionElement Present?]             [DatabaseAdmissionElement Absent?]
+                    |                                             |
+            YES     v                                     NO      v
+       +----------------------------+                   +----------------------------+
+       | Perform Validation Checks: |                   | Branch B: Top-Level Path   |
+       | 1. Operation Record Active |                   | 1. Coordinator OPEN?       |
+       | 2. Session & Gen Match     |                   | 2. Session Credentials OK? |
+       | 3. Parent Job Ancestry OK  |                   | 3. Register Operation      |
+       +--------------+-------------+                   +--------------+-------------+
+                      |                                                |
+         +------------+------------+                                   |
+         |                         |                                   |
+    ALL PASS                 ANY FAIL                                 |
+         |                         |                                   |
+         v                         v                                   v
+  [Execute Nested Op]  [REJECT IMMEDIATELY]                   [Execute Top-Level Op]
+  (Inherit Parent Op)  (DatabaseLockedException)               (Create New Op Record)
+                       *NO FALLBACK TO BRANCH B!*
 ```
 
-### Invariants Preserved
-- Beginners (`maxDepth = 1`) are **never** served Depth 2, 3, or 4 prompts.
-- The recording screen **never** runs out of eligible prompts.
-- Skipping a prompt (`excludedPromptId`) prevents immediate re-selection during recycling unless the eligible pool size is 1.
-- Experienced Creators (`maxDepth = 3`) continue to receive Depth 1, 2, and 3 prompts randomly, keeping simple questions available.
+#### Detailed Algorithm Steps:
+
+1. **Context Ticket Lookup:**
+   `val parentElement = coroutineContext[DatabaseAdmissionElement]`
+
+2. **Branch A: Inherited Ticket Present (`parentElement != null`)**
+   - Extract `ticket = parentElement.ticket`.
+   - Perform the following 3 validation checks:
+     - **Check 1 (Record Existence & Active Status):** Query `activeRecord = activeOperations[ticket.operationId]`. If `activeRecord == null` or `activeRecord.status.get() != OperationStatus.ACTIVE`, validation fails.
+     - **Check 2 (Session & Generation Matching):** Verify `ticket.generation == currentGeneration.get()`, `ticket.sessionToken == activeSessionToken`, and `ticket.userId == activeUserId`. If mismatched, validation fails.
+     - **Check 3 (Structural Job Ancestry):** Retrieve `currentJob = coroutineContext[Job]`. Verify that `activeRecord.parentJob.isActive` is `true` AND `currentJob` is a structural descendant of (or identical to) `activeRecord.parentJob`. If detached, validation fails.
+   - **Enforcement Rule:**
+     - **If ALL checks pass:** Allow the legitimate nested operation under the active parent operation.
+     - **If ANY check fails:** **REJECT IMMEDIATELY** by throwing `DatabaseLockedException("Invalid inherited admission ticket [opId=${ticket.operationId}]; parent operation completed, revoked, or detached")`.
+     - **CRITICAL:** An invalid inherited ticket MUST NEVER fall back to Branch B or be converted into a new top-level admission.
+
+3. **Branch B: No Inherited Ticket (`parentElement == null`)**
+   - **Check 1 (Shutdown State):** If coordinator state is `SHUTTING_DOWN` or `CLOSED`, reject immediately with `DatabaseLockedException("Database is shutting down; new top-level operations rejected")`.
+   - **Check 2 (Active Session Verification):** Verify caller's `sessionToken == activeSessionToken` and `userId == activeUserId`.
+   - **Operation Registration & Execution:**
+     - Allocate `newOpId = operationIdSequence.getAndIncrement()`.
+     - Obtain current coroutine's job: `val callerJob = coroutineContext[Job] ?: Job()`.
+     - Create and store `OperationRecord(newOpId, currentGeneration.get(), sessionToken, userId, callerJob, AtomicReference(OperationStatus.ACTIVE))` in `activeOperations`.
+     - Inject `DatabaseAdmissionElement(newTicket)` into the child coroutine context.
+     - Execute the database block inside `try ... finally`, marking status as `COMPLETED` and removing `newOpId` from `activeOperations` upon exit.
 
 ---
 
-## 4. Resolution of Blocker 2: Authoritative Progression Signal
+## 3. Dual ViewModel & Session Lifecycle Architecture & Atomic Teardown Barrier
 
-### Data Source Classification
-1. `ArtifactDao.getMaxPublishedEpisodeNumber(userId)`: **High-Water Mark Local Episode Index** (`Long?`). Not a count.
-2. `userProfile.artifactsCount`: **Active Server-Authoritative Artifact Count** (`Long`). Decrements on soft-delete.
-3. `nextEpisodeNumberPreview`: **UI Display Preview** (`Long?`). Represents `maxOf(maxLocalEpisode, artifactsCount) + 1L`. Not a count.
+### 3.1 Problem Statement & Registration Race Elimination
 
-### Authoritative Progression Signal Definition
-Creator progression MUST be driven by historical published artifact count, defined as:
+Moving database-backed collectors exclusively into `SessionScopeManager.sessionScope` guarantees session cancellation, but creates a secondary defect: collectors remain active after their parent `ViewModel` is destroyed if the session continues. Conversely, keeping collectors exclusively in `viewModelScope` causes Room `InvalidationTracker` queries on a closing database if the session logs out while the ViewModel is alive.
+
+Furthermore, a naive registry implementation introduces a shutdown race condition:
+1. `LogoutCoordinator` Phase 2 snapshots `activeCollectors`.
+2. A new collector registers immediately after the snapshot.
+3. Logout cancels and joins only the original snapshot.
+4. Logout clears the registry.
+5. The newly registered collector remains active while Room closes.
+
+### 3.2 Atomic SessionScopeManager Architecture
+
+To eliminate this race, `SessionScopeManager` enforces an atomic state machine (`ACTIVE`, `SHUTTING_DOWN`, `CLOSED`) guarded by a internal monitor lock `stateLock`.
+
 ```kotlin
-val completedCount = maxOf(maxLocalEpisode ?: 0L, userProfile?.artifactsCount ?: 0L).toInt()
-```
-- **Local-First & Offline Resilience:** Sourcing from `maxOf(maxLocalEpisode, artifactsCount)` guarantees that progression is available offline and monotonically non-decreasing.
-- **Deletions & Skipping Immunity:** Deleting an old artifact or skipping prompts during recording never demotes a Creator's depth level.
+class SessionScopeManager @Inject constructor() {
 
-### Depth Calculation Formula (`calculateMaxDepth`)
-```kotlin
-private fun calculateMaxDepth(completedCount: Int): Int {
-    return when {
-        completedCount < 30 -> 1
-        completedCount < 100 -> 2
-        completedCount < 250 -> 3
-        else -> 4
+    private enum class SessionState { ACTIVE, SHUTTING_DOWN, CLOSED }
+
+    private val stateLock = Any()
+    private var state = SessionState.ACTIVE
+    private val activeCollectors = mutableSetOf<Job>()
+
+    /**
+     * Registers a collector job if the session is currently accepting collectors.
+     * Atomically coordinates with shutdown.
+     */
+    fun registerCollectorJob(job: Job): DisposableHandle {
+        synchronized(stateLock) {
+            if (state != SessionState.ACTIVE) {
+                // Shutdown in progress or session closed: reject registration and cancel job immediately
+                job.cancel(CancellationException("Session is shutting down or closed"))
+                return DisposableHandle { }
+            }
+            activeCollectors.add(job)
+            return DisposableHandle {
+                synchronized(stateLock) {
+                    activeCollectors.remove(job)
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 2 Teardown Barrier: Atomically closes registration, cancels, and joins ALL registered collectors.
+     */
+    suspend fun cancelAndJoinSessionCollectors() {
+        val targets: List<Job>
+        synchronized(stateLock) {
+            if (state == SessionState.CLOSED) return
+            state = SessionState.SHUTTING_DOWN
+            targets = activeCollectors.toList()
+        }
+
+        // Cancel all target jobs outside the lock to avoid holding stateLock during suspension
+        targets.forEach { it.cancel() }
+        // Join all target jobs to ensure coroutine completion before DB close
+        targets.forEach { it.join() }
+
+        synchronized(stateLock) {
+            activeCollectors.removeAll(targets.toSet())
+            state = SessionState.CLOSED
+        }
+    }
+
+    /**
+     * Resets the session state for a newly authenticated user session.
+     * Guarantees that a new session receives a fresh registration state and inherits no old jobs.
+     */
+    fun resetSession() {
+        synchronized(stateLock) {
+            check(state == SessionState.CLOSED || activeCollectors.isEmpty()) {
+                "Cannot reset active session with unjoined collectors"
+            }
+            activeCollectors.clear()
+            state = SessionState.ACTIVE
+        }
     }
 }
 ```
 
-### Call-Site Verification & Compile-Time Safeguards
-To prevent callers from silently defaulting `completedCount` to `0` (which would lock experienced Creators to Depth 1 prompts):
-- `PromptRepository.getNewPrompt` MUST NOT have a default value for `completedCount`:
-  `suspend fun getNewPrompt(completedCount: Int, excludedPromptId: String? = null): ReflectionPrompt?`
-- `ReflectionPromptManager.getNextPrompt` MUST NOT have a default value for `completedCount`:
-  `suspend fun getNextPrompt(completedCount: Int, excludedPromptId: String? = null): ReflectionPrompt?`
-- The Kotlin compiler enforces that every call site explicitly supplies `completedCount`.
+#### Lock Ordering & Atomic Strategy Guarantees:
+
+1. **Top-Level Lock Rule:** `stateLock` is strictly internal to `SessionScopeManager`.
+2. **No Suspension Under Lock:** `stateLock` is never held across coroutine suspension points (`suspend` functions, `Job.join()`, etc.).
+3. **Registration Racing Coordination:**
+   - If `registerCollectorJob` acquires `stateLock` BEFORE shutdown transitions state to `SHUTTING_DOWN`: `job` is added to `activeCollectors` and will be included in `targets` during `cancelAndJoinSessionCollectors()`.
+   - If `registerCollectorJob` acquires `stateLock` AFTER shutdown transitions state: `state != SessionState.ACTIVE`, registration is rejected, and `job.cancel()` is called immediately.
+   - Result: Every registration racing with shutdown is either joined in the teardown barrier or rejected and cancelled. No collector job escapes.
+4. **Registry Integrity:** `activeCollectors` is never cleared while unjoined collectors remain. Joined jobs are removed only after `join()` completes.
+5. **Session Scope Isolation:** `resetSession()` provides a fresh `ACTIVE` state and empty collector set for new sessions. Old collector jobs cannot be inherited.
 
 ---
 
-## 5. Minimum Required File Changes
+### 3.3 Dual Ownership Mechanism (`launchSessionBoundCollector`)
 
-### 1. `PromptDao.kt`
-Path: [`app/src/main/java/com/saurabh/artifact/data/local/PromptDao.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/data/local/PromptDao.kt)
-- Add `getUnconsumedCountForMaxDepth(maxDepth: Int): Int` query.
-- Add `resetConsumedPromptsForDepth(maxDepth: Int)` query.
+Every ViewModel database `Flow` collector must be launched using an explicit dual-binding coroutine extension:
 
-### 2. `PromptRepository.kt`
-Path: [`app/src/main/java/com/saurabh/artifact/repository/PromptRepository.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/repository/PromptRepository.kt)
-- Update `getNewPrompt` signature to require `completedCount: Int` (no default value).
-- Replace `consumedCount` query lookup with the `completedCount` parameter in `calculateMaxDepth`.
-- Implement depth-scoped recycling and exclusion fallback in `getNewPrompt`.
+```kotlin
+/**
+ * Launches a coroutine bound to BOTH the ViewModel scope and the active SessionScopeManager.
+ * The collector coroutine is cancelled if EITHER:
+ * 1. The ViewModel is cleared (viewModelScope cancelled).
+ * 2. The authenticated session is terminated (session logout).
+ */
+fun CoroutineScope.launchSessionBoundCollector(
+    sessionScopeManager: SessionScopeManager,
+    block: suspend CoroutineScope.() -> Unit
+): Job {
+    val parentVmJob = coroutineContext[Job]
+    val collectorJob = Job(parent = parentVmJob)
 
-### 3. `ReflectionPromptManager.kt`
-Path: [`app/src/main/java/com/saurabh/artifact/domain/prompt/ReflectionPromptManager.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/domain/prompt/ReflectionPromptManager.kt)
-- Update `getNextPrompt` signature to require `completedCount: Int` (no default value).
-- Delegate `getNewPrompt(completedCount, excludedPromptId)`.
-- Update legacy `getSmartReflectionPrompt` to accept `completedCount: Int = 0` for non-recording contexts.
+    val sessionRegistration = sessionScopeManager.registerCollectorJob(collectorJob)
 
-### 4. `GetReflectionPromptUseCase.kt`
-Path: [`app/src/main/java/com/saurabh/artifact/domain/prompt/GetReflectionPromptUseCase.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/domain/prompt/GetReflectionPromptUseCase.kt)
-- Update `invoke` to accept optional `completedCount: Int = 0` and pass to `reflectionPromptManager.getSmartReflectionPrompt`.
+    collectorJob.invokeOnCompletion {
+        sessionRegistration.dispose()
+    }
 
-### 5. `RecordingViewModel.kt`
-Path: [`app/src/main/java/com/saurabh/artifact/ui/recording/RecordingViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/recording/RecordingViewModel.kt)
-- Calculate `completedCount` from `maxOf(maxLocalEpisode ?: 0L, userProfile?.artifactsCount ?: 0L).toInt()`.
-- Pass `completedCount` on initial prompt load (`loadInitialPrompt`) and next prompt skip (`nextPrompt`).
-
-### 6. Test Suite
-Paths:
-- [`app/src/test/java/com/saurabh/artifact/repository/PromptRepositoryTest.kt`](file:///F:/Android%20Project/01/app/src/test/java/com/saurabh/artifact/repository/PromptRepositoryTest.kt)
-- [`app/src/test/java/com/saurabh/artifact/repository/QuestionBankLifecycleTest.kt`](file:///F:/Android%20Project/01/app/src/test/java/com/saurabh/artifact/repository/QuestionBankLifecycleTest.kt)
-- [`app/src/test/java/com/saurabh/artifact/domain/prompt/ReflectionPromptManagerTest.kt`](file:///F:/Android%20Project/01/app/src/test/java/com/saurabh/artifact/domain/prompt/ReflectionPromptManagerTest.kt)
-- [`app/src/test/java/com/saurabh/artifact/ui/recording/RecordingQuestionExperienceTest.kt`](file:///F:/Android%20Project/01/app/src/test/java/com/saurabh/artifact/ui/recording/RecordingQuestionExperienceTest.kt)
-- Update test calls to supply explicit `completedCount` arguments.
-- Add tests for depth-scoped pool recycling and exclusion fallback edge cases.
+    return CoroutineScope(coroutineContext + collectorJob).launch {
+        block()
+    }
+}
+```
 
 ---
 
-## 6. Edge Case Validation & Test Plan
+### 3.4 ViewModel Flow Collector Mapping
 
-1. **Eligible-Pool Exhaustion (Depth 1):**
-   - Seed 10 Depth 1 prompts and 20 Depth 2 prompts. Mark all 10 Depth 1 prompts as `isConsumed = 1`. Call `getNewPrompt(completedCount = 5)`.
-   - Verify `resetConsumedPromptsForDepth(1)` is called, a Depth 1 prompt is returned, and NO Depth 2 prompt is selected.
-2. **Exclusion During Depth Recycling:**
-   - Consume all Depth 1 prompts. Call `getNewPrompt(completedCount = 5, excludedPromptId = "P10")`.
-   - Verify Depth 1 pool is recycled and returned prompt is NOT "P10".
-3. **Skipping Does Not Advance Depth:**
-   - Call `nextPrompt()` 50 times without publishing an artifact (`completedCount = 0`).
-   - Verify `maxDepth` remains 1 throughout all skips.
-4. **Recycling Does Not Reset Progression:**
-   - Creator with `completedCount = 35` (`maxDepth = 2`) triggers depth recycling.
-   - Verify subsequent prompt selection uses `maxDepth = 2` (eligible for Depths 1 and 2).
-5. **Artifact Deletion Immunity:**
-   - Creator publishes 30 artifacts (`maxLocalEpisode = 30`), then soft-deletes 5 artifacts (`artifactsCount = 25`).
-   - Verify `completedCount = maxOf(30, 25) = 30`, retaining `maxDepth = 2`.
-6. **Compile-Time Call-Site Verification:**
-   - Verify that omitting `completedCount` in `getNewPrompt` or `getNextPrompt` fails Kotlin compilation.
+| ViewModel File | Observed Database Flow Source | Current Scope | Target Dual-Scope Binding | Teardown & Barrier Mechanics |
+| :--- | :--- | :--- | :--- | :--- |
+| [`DraftListViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/drafts/list/DraftListViewModel.kt) | `draftRepository.observeActiveDraftsWithUploads()`, `draftRepository.observePublishingDraftsWithUploads()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`CommentViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/comment/CommentViewModel.kt) | `deadLetterInteractionDao.observeDeadLettersForArtifact()`, `engagementRepository.observeEngagementEvidence()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`NotificationViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/notifications/NotificationViewModel.kt) | `userRepository.observeIgnoredUsers()`, `userRepository.streamUserProfile()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`PlayerViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/player/PlayerViewModel.kt) | `getPlayerContextUseCase.execute()`, `userRepository.observeCreatorProfile()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`ProfileViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/profile/ProfileViewModel.kt) | `draftRepository.observeDrafts()` (`unfinishedDraftCount`) | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`SettingsViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/settings/SettingsViewModel.kt) | `draftRepository.observeDrafts()` (`unfinishedDraftCount`) | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`ResonanceListViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/profile/ResonanceListViewModel.kt) | `userRepository.observeResonatingWithIds()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`PublishingStudioViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/publish/studio/PublishingStudioViewModel.kt) | `recordingRepository.observeDraft()`, `recordingRepository.observeRecoveryState()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`RecordingViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/ui/recording/RecordingViewModel.kt) | `artifactRepository.getMaxPublishedEpisodeNumber()`, `userRepository.streamUserProfile()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
+| [`MainViewModel.kt`](file:///F:/Android%20Project/01/app/src/main/java/com/saurabh/artifact/MainViewModel.kt) | `visibilityFilter.observeIgnoredUserIds()`, `observeStealthModeUseCase()` | `viewModelScope` | `viewModelScope.launchSessionBoundCollector(sessionScopeManager)` | Cancelled on VM clear or session logout; joined in Phase 2 before DB close. |
 
 ---
 
-## 7. Principles Compliance Matrix
+## 4. Reconciled Production Source Inventory (41 Direct DAO Callers)
 
-| Principle | Verification Result | Implementation Detail |
+### 4.1 Definitive Arithmetic and Category Summary
+
+The production source codebase contains **41 direct DAO caller files** categorized across 5 functional areas, plus **3 structural infrastructure files**:
+
+$$\text{Total Direct DAO Callers} = 14 \text{ Workers} + 14 \text{ Repositories} + 6 \text{ Audio Services} + 6 \text{ Data/Domain/Security/Utils} + 1 \text{ UI Caller} = \mathbf{41}$$
+
+---
+
+### 4.2 Categorized 41-File Production Inventory
+
+#### Category 1: Background Workers (14 Files)
+1. `com/saurabh/artifact/worker/AudioNormalizationWorker.kt`
+2. `com/saurabh/artifact/worker/CleanupOrphanFilesWorker.kt`
+3. `com/saurabh/artifact/worker/CleanupWorker.kt`
+4. `com/saurabh/artifact/worker/IdentitySyncWorker.kt`
+5. `com/saurabh/artifact/worker/InteractionSyncWorker.kt`
+6. `com/saurabh/artifact/worker/ProcessingFinalizerWorker.kt`
+7. `com/saurabh/artifact/worker/PromptSyncWorker.kt`
+8. `com/saurabh/artifact/worker/PublishingRecoveryWorker.kt`
+9. `com/saurabh/artifact/worker/PublishingWorker.kt`
+10. `com/saurabh/artifact/worker/QualifiedPlaySyncWorker.kt`
+11. `com/saurabh/artifact/worker/RecoveryWorker.kt`
+12. `com/saurabh/artifact/worker/ReminderWorker.kt`
+13. `com/saurabh/artifact/worker/TranscodingWorker.kt`
+14. `com/saurabh/artifact/worker/WaveformWorker.kt`
+
+#### Category 2: Repositories (14 Files)
+15. `com/saurabh/artifact/repository/ArtifactEngagementRepository.kt`
+16. `com/saurabh/artifact/repository/ArtifactLibraryRepository.kt`
+17. `com/saurabh/artifact/repository/ArtifactModerationRepository.kt`
+18. `com/saurabh/artifact/repository/ArtifactRepository.kt`
+19. `com/saurabh/artifact/repository/EngagementRepository.kt`
+20. `com/saurabh/artifact/repository/FirestoreCommentRepository.kt`
+21. `com/saurabh/artifact/repository/PlayableArtifactRepository.kt`
+22. `com/saurabh/artifact/repository/PromptRepository.kt`
+23. `com/saurabh/artifact/repository/PromptSyncRepository.kt`
+24. `com/saurabh/artifact/repository/PublishApprovalRepository.kt`
+25. `com/saurabh/artifact/repository/QualifiedPlayRepository.kt`
+26. `com/saurabh/artifact/repository/ReactionRepository.kt`
+27. `com/saurabh/artifact/repository/RecordingRepository.kt`
+28. `com/saurabh/artifact/repository/UserRepository.kt`
+
+#### Category 3: Audio Services & Session Managers (6 Files)
+29. `com/saurabh/artifact/audio/ArtifactCleanupManager.kt`
+30. `com/saurabh/artifact/audio/RecordingService.kt`
+31. `com/saurabh/artifact/audio/RecordingSessionManager.kt`
+32. `com/saurabh/artifact/audio/ReviewSessionManager.kt`
+33. `com/saurabh/artifact/audio/UploadService.kt`
+34. `com/saurabh/artifact/audio/UploadSessionManager.kt`
+
+#### Category 4: Data, Domain, Paging, Security & Utilities Direct Callers (6 Files)
+35. `com/saurabh/artifact/data/local/DatabaseMaintenanceManager.kt`
+36. `com/saurabh/artifact/data/paging/ArtifactRemoteMediator.kt`
+37. `com/saurabh/artifact/domain/ArtifactVisibilityFilter.kt`
+38. `com/saurabh/artifact/domain/player/GetPlayerContextUseCase.kt` (Accesses `PendingInteractionDao` directly)
+39. `com/saurabh/artifact/security/DataExportManager.kt`
+40. `com/saurabh/artifact/util/NotificationHelper.kt` (Accesses `DisplayedNotificationDao` directly via Hilt EntryPoint)
+
+#### Category 5: UI Layer Direct DAO Callers (1 File)
+41. `com/saurabh/artifact/ui/comment/CommentViewModel.kt` (Accesses `DeadLetterInteractionDao` directly for DLQ recovery)
+
+---
+
+### 4.3 Structural & Infrastructure Accounting (3 Files)
+
+The following 3 files manage structural infrastructure and are tracked separately from application DAO callers:
+
+| File Path | Role | Category | Accounting Rationale |
+| :--- | :--- | :--- | :--- |
+| `com/saurabh/artifact/di/DatabaseModule.kt` | DI Provider Module | Structural Infrastructure | Constructs and provides `AppDatabase`, `DatabaseAccessCoordinator`, and DAO singletons via Dagger Hilt. Contains no query call sites. |
+| `com/saurabh/artifact/domain/auth/LogoutCoordinator.kt` | Session Teardown Manager | Structural Infrastructure | Executes multi-phase teardown: Phase 2 collector join barrier, Phase 3 `awaitShutdown()`, Phase 4 `AppDatabase.close()`. |
+| `com/saurabh/artifact/data/local/AppDatabase.kt` | Room Abstract Database | Database Definition | Defines Room abstract DAO accessors and database schema configuration. |
+
+---
+
+## 5. SafeSupportOpenHelper Passphrase Ownership & Key Protection
+
+### 5.1 Passphrase Ownership Contract
+
+To prevent JVM heap cleartext leaks and eliminate unnecessary byte array copies:
+1. `passphraseProvider(): () -> ByteArray` is contracted to return a **fresh, caller-owned `ByteArray` copy**.
+2. `DatabaseEncryptionManager` retains its own secure internal byte array and **never** returns a direct reference to its internal cached array.
+3. `SafeSupportOpenHelper` takes sole ownership of the returned `ByteArray` as its defensive copy.
+4. `SafeSupportOpenHelper` passes this returned `ByteArray` directly to `delegateFactory(passphrase)`, avoiding a redundant second copy.
+5. In `finally`, `SafeSupportOpenHelper` zero-fills that exact caller-owned array (`passphrase.fill(0.toByte())`).
+6. `DatabaseEncryptionManager`'s internal cached passphrase is never modified or cleared when `SafeSupportOpenHelper` zero-fills its copy.
+
+---
+
+### 5.2 Helper Implementation (`readableDatabase` and `writableDatabase`)
+
+```kotlin
+package com.saurabh/artifact.data.local.security
+
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+
+class SafeSupportOpenHelper(
+    private val configuration: SupportSQLiteOpenHelper.Configuration,
+    private val passphraseProvider: () -> ByteArray, // Ownership Contract: returns a fresh caller-owned ByteArray
+    private val delegateFactory: (ByteArray) -> SupportSQLiteOpenHelper
+) : SupportSQLiteOpenHelper {
+
+    private val openLock = Any()
+    @Volatile private var delegate: SupportSQLiteOpenHelper? = null
+    @Volatile private var isClosed: Boolean = false
+
+    override val databaseName: String?
+        get() = configuration.name
+
+    override fun setWriteAheadLoggingEnabled(enabled: Boolean) {
+        synchronized(openLock) {
+            delegate?.setWriteAheadLoggingEnabled(enabled)
+        }
+    }
+
+    override val writableDatabase: SupportSQLiteDatabase
+        get() = getDatabaseInstance { it.writableDatabase }
+
+    override val readableDatabase: SupportSQLiteDatabase
+        get() = getDatabaseInstance { it.readableDatabase }
+
+    /**
+     * Unified, synchronized helper accessor for both readable and writable databases.
+     */
+    private inline fun getDatabaseInstance(
+        accessBlock: (SupportSQLiteOpenHelper) -> SupportSQLiteDatabase
+    ): SupportSQLiteDatabase {
+        synchronized(openLock) {
+            if (isClosed) {
+                throw IllegalStateException("SafeSupportOpenHelper is closed")
+            }
+
+            // 1. Delegate Retention & Reuse (Fast Path)
+            val currentDelegate = delegate
+            if (currentDelegate != null) {
+                return accessBlock(currentDelegate)
+            }
+
+            // 2. Caller-Owned Passphrase Acquisition
+            // passphraseProvider() MUST return a fresh, caller-owned ByteArray copy.
+            val passphrase = passphraseProvider()
+            var createdDelegate: SupportSQLiteOpenHelper? = null
+
+            try {
+                // 3. Delegate Factory Construction (uses passphrase directly without second copy)
+                createdDelegate = delegateFactory(passphrase)
+                val db = accessBlock(createdDelegate)
+
+                // Retain successfully opened delegate
+                delegate = createdDelegate
+                return db
+            } catch (e: Throwable) {
+                // 4. Failed Opening Cleanup: Close partially created delegate before discarding
+                try {
+                    createdDelegate?.close()
+                } catch (closeException: Throwable) {
+                    e.addSuppressed(closeException)
+                }
+                delegate = null
+                throw e
+            } finally {
+                // 5. Zero-filling Helper-Owned JVM Heap Array
+                // Clears the exact returned array; DatabaseEncryptionManager's retained passphrase remains intact.
+                passphrase.fill(0.toByte())
+            }
+        }
+    }
+
+    override fun close() {
+        synchronized(openLock) {
+            isClosed = true
+            try {
+                delegate?.close()
+            } finally {
+                delegate = null
+            }
+        }
+    }
+}
+```
+
+---
+
+## 6. Comprehensive Deterministic Test Specifications
+
+The test suite in `app/src/test/java/com/saurabh/artifact/` covers all security, lifecycle, inventory, atomic registration, and open helper requirements:
+
+### 6.1 Admission & Non-Fallback Tests
+
+1. `test_invalid_inherited_ticket_cannot_fall_back_to_top_level_admission()`:
+   - Invokes `withAccess` top-level block (status `ACTIVE`).
+   - Captures inherited `DatabaseAdmissionElement`.
+   - Exits parent `withAccess` block (`OperationRecord` marked `COMPLETED` and removed).
+   - While coordinator status is `OPEN` and session credentials are valid, invokes `withAccess` using the expired `DatabaseAdmissionElement` from a detached context.
+   - **Assertion:** Throws `DatabaseLockedException` immediately. Asserts that the operation is **NOT** converted into a new top-level admission.
+2. `test_invalid_inherited_ticket_rejected_while_shutting_down()`:
+   - Captures `DatabaseAdmissionElement` from parent block.
+   - Parent completes. Coordinator transitions to `SHUTTING_DOWN`.
+   - Invokes `withAccess` with expired ticket.
+   - **Assertion:** Throws `DatabaseLockedException`.
+3. `test_legitimate_nested_operation_succeeds_during_shutdown()`:
+   - Invokes parent `withAccess` (status `ACTIVE`).
+   - Coordinator transitions to `SHUTTING_DOWN` while parent is running.
+   - Parent invokes nested `withAccess` via structured child coroutine (`coroutineScope { launch { ... } }`).
+   - **Assertion:** Checks pass; nested operation completes successfully.
+
+---
+
+### 6.2 Atomic Collector Registration & Teardown Barrier Tests
+
+4. `test_registration_immediately_before_shutdown()`:
+   - Registers a collector job right before calling `cancelAndJoinSessionCollectors()`.
+   - **Assertion:** Collector is captured in the teardown target snapshot, cancelled, and joined before teardown returns.
+5. `test_registration_concurrently_with_shutdown()`:
+   - Fires concurrent registration and `cancelAndJoinSessionCollectors()` tasks across threads.
+   - **Assertion:** Every registration is either included in the joined teardown targets or rejected with immediate job cancellation. Zero collectors remain active.
+6. `test_registration_after_shutdown_begins()`:
+   - Initiates `cancelAndJoinSessionCollectors()`. While in `SHUTTING_DOWN` or `CLOSED` state, attempts `registerCollectorJob`.
+   - **Assertion:** Registration is rejected; returned `DisposableHandle` is no-op, and the job is cancelled immediately.
+7. `test_all_accepted_registrations_joined_before_database_closure()`:
+   - Registers collectors across all 10 mapped ViewModels using `launchSessionBoundCollector`.
+   - Executes `LogoutCoordinator.executeLogout()`.
+   - **Assertion:** Verifies `activeCollectors.isEmpty()` in Phase 2 **before** `AppDatabase.close()` is invoked in Phase 4.
+8. `test_new_session_registration_after_previous_session_closed()`:
+   - Closes Session 1 via teardown. Calls `resetSession()`. Registers a new collector in Session 2.
+   - **Assertion:** Session 2 accepts registration, maintains an empty initial state, and does not inherit Session 1's collector jobs.
+
+---
+
+### 6.3 SafeSupportOpenHelper Passphrase & Inventory Tests
+
+9. `test_passphrase_array_zero_filled_after_success()`:
+   - Calls `writableDatabase` with a test `passphraseProvider()`.
+   - **Assertion:** The exact `ByteArray` returned by `passphraseProvider()` is filled with zeros after `writableDatabase` returns.
+10. `test_passphrase_array_zero_filled_after_failure()`:
+    - Configures `delegateFactory` to throw an exception. Calls `writableDatabase`.
+    - **Assertion:** Catches exception; verifies the returned `ByteArray` is filled with zeros in `finally`.
+11. `test_manager_retained_passphrase_not_accidentally_zero_filled()`:
+    - Mocks `DatabaseEncryptionManager` to return a fresh copy while retaining its internal passphrase array. Executes helper access.
+    - **Assertion:** Helper-owned array is zeroed out; manager's internal array remains non-zero and valid.
+12. `test_retry_obtains_fresh_valid_caller_owned_array()`:
+    - First call fails. Second call succeeds.
+    - **Assertion:** Second attempt invokes `passphraseProvider()` to receive a fresh valid `ByteArray`, which opens successfully and is subsequently zeroed.
+13. `test_unique_inventory_coverage_for_all_41_direct_dao_callers()`:
+    - Reflection unit test verifying that all 41 direct DAO caller files and 3 structural files match the explicit inventory path registry.
+
+---
+
+## 7. Architectural Guarantees vs. Runtime Confirmation Properties
+
+| Property / Guarantee | Architectural Status | Resolution & Verification Method |
 | :--- | :--- | :--- |
-| **1. Question skipping does not advance progression** | **COMPLIANT** | Skipping calls `markAsConsumed(id)`, updating `prompts.isConsumed`. `completedCount` is sourced from published artifact count and is unaffected by `prompts.isConsumed`. |
-| **2. Simple questions remain available to experienced Creators** | **COMPLIANT** | `getNextEligiblePrompt` uses `WHERE depthLevel <= :maxDepth`. Depth 1 prompts remain in the pool for Depth 2, 3, and 4 Creators. |
-| **3. Progression survives question-bank recycling** | **COMPLIANT** | Recycling executes `UPDATE prompts SET isConsumed = 0`. `completedCount` is stored separately in profile/artifacts and is never reset by prompt recycling. |
-| **4. Existing local-first architecture preserved** | **COMPLIANT** | Sourced strictly from local Room DB (`prompts`, `artifacts`) and cached User profile. |
-| **5. No unnecessary Firebase reads, AI calls, schema migrations** | **COMPLIANT** | Zero new tables, zero schema changes, zero network calls. |
-| **6. Question generation/expansion separate phase** | **COMPLIANT** | Scope restricted strictly to local prompt selection and progression mechanics. |
-
----
-
-## 8. Final Approval Readiness Statement
-
-With the resolution of Blockers 1 and 2:
-- Eligible-pool exhaustion is handled deterministically via depth-scoped recycling.
-- Creator progression is anchored to an authoritative, local-first completed artifact count signal.
-- Compile-time signatures prevent silent defaulting of completed count to zero.
-
-**Phase 1 is READY FOR APPROVAL.**
+| **Non-Fallback Ticket Admission** | **Formally Guaranteed** | Architectural invariant enforced by rejection-first Branch A check in `withAccess`. |
+| **Atomic Collector Shutdown & Join** | **Formally Guaranteed** | Atomic state transition under `stateLock` guarantees no registration escapes teardown or survives DB close. |
+| **Passphrase Heap Zero-Filling** | **Formally Guaranteed** | Helper-owned `ByteArray` zeroed in `finally`. Manager retained array protected by ownership contract. |
+| **Complete 41-File DAO Accounting** | **Formally Guaranteed** | Fully reconciled inventory with 41 direct DAO callers + 3 structural files explicitly mapped. |
+| **Native SQLCipher C-Heap Memory Cleanup** | **Runtime Confirmation** | Governed by native C `sqlite3_key` lifecycle in SQLCipher library; confirmed via native profiling. |
+| **GC Garbage Collection & Timing Contention** | **Runtime Confirmation** | High-contention multi-threaded coroutine execution verified via deterministic stress test suite. |

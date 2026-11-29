@@ -96,6 +96,7 @@ class MainViewModel @Inject constructor(
     private val promptSyncRepository: Lazy<com.saurabh.artifact.repository.PromptSyncRepository>? = null,
     val credentialHelper: com.saurabh.artifact.auth.CredentialHelper? = null,
     private val settingsRepository: Lazy<com.saurabh.artifact.repository.SettingsRepository>? = null,
+    private val sessionScopeManager: Lazy<com.saurabh.artifact.security.SessionScopeManager>? = null
 ) : ViewModel() {
 
     companion object {

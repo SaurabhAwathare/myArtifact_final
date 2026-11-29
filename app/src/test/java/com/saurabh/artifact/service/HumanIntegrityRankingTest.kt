@@ -1,16 +1,17 @@
 package com.saurabh.artifact.service
 
 import com.google.firebase.Timestamp
+import com.saurabh.artifact.domain.SafetyPolicy
 import com.saurabh.artifact.model.Artifact
 import com.saurabh.artifact.model.ArtifactStats
 import com.saurabh.artifact.model.ArtifactStatus
-import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HumanIntegrityRankingTest {
 
-    private val recommendationService = RecommendationService(mockk(relaxed = true))
+    private val safetyPolicy = SafetyPolicy()
+    private val recommendationService = RecommendationService(safetyPolicy)
 
     @Test
     fun `calculateHumanIntegrityFactor handles zero listeners`() {
@@ -107,7 +108,8 @@ class HumanIntegrityRankingTest {
             resonanceDepth = 1.0f,
             humanIntegrityFactor = 1.0f,
             durationMs = 600000L,
-            status = ArtifactStatus.ACTIVE
+            status = ArtifactStatus.ACTIVE,
+            audioUrl = "url"
         )
         
         // New moderate-integrity artifact
@@ -117,7 +119,8 @@ class HumanIntegrityRankingTest {
             resonanceDepth = 0.5f,
             humanIntegrityFactor = 1.0f,
             durationMs = 600000L,
-            status = ArtifactStatus.ACTIVE
+            status = ArtifactStatus.ACTIVE,
+            audioUrl = "url"
         )
         
         // Recency for 'old' is 1.0 less than 'new' (approx)
@@ -130,3 +133,4 @@ class HumanIntegrityRankingTest {
         assertEquals("old", ranked[0].id)
     }
 }
+

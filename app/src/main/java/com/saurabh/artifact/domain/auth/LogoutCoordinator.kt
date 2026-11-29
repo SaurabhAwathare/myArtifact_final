@@ -33,11 +33,15 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -66,6 +70,9 @@ class LogoutCoordinator @Inject constructor(
     private val diagnosticLogger: DiagnosticLogger,
     private val diagnosticSessionManager: SessionManager? = null,
     private val promptSyncRepository: Lazy<com.saurabh.artifact.repository.PromptSyncRepository>? = null,
+    private val startupCoordinator: Lazy<com.saurabh.artifact.startup.StartupCoordinator>? = null,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+    private val sessionScopeManager: Lazy<com.saurabh.artifact.security.SessionScopeManager>? = null
 ) {
 
     // Dispatchers can be overridden for testing
@@ -237,6 +244,17 @@ class LogoutCoordinator @Inject constructor(
         }
 
         if (isDone) {
+            val record = stateMutex.withLock { completionRecords[key] }
+            if (record?.isRemoteSignOutSuperseded == true) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "LOGOUT_FIREBASE_SKIPPED_SUPERSEDED",
+                    mapOf(
+                        "targetUid" to key.targetUid,
+                        "sessionInstanceId" to key.sessionInstanceId
+                    )
+                )
+            }
             return Result.success(Unit)
         }
 
@@ -338,13 +356,48 @@ class LogoutCoordinator @Inject constructor(
             mapOf("targetUid" to key.targetUid, "sessionInstanceId" to key.sessionInstanceId)
         )
 
-        // R080: Set "Cleanup In Progress" flag early to block dirty restoration on crash/restart
+        // Check if session instance was superseded before clearing state
+        try {
+            val currentSessionId = withTimeoutOrNull(200) { sessionManager.localSessionId.first() }
+            if (currentSessionId != null && currentSessionId != key.sessionInstanceId) {
+                stateMutex.withLock {
+                    val record = completionRecords[key] ?: CleanupCompletionRecord(
+                        key = key,
+                        localCleanupCompleted = false,
+                        remoteSignOutCompleted = false
+                    )
+                    completionRecords[key] = record.copy(isRemoteSignOutSuperseded = true)
+                }
+            }
+        } catch (_: Exception) {}
+
+        // STEP 1: Mark Session as Logging Out
         try {
             sessionManager.setLoggingOut(true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_FLAG_SET_FAILED", throwable = e)
+        }
+
+        // STEP 2: Begin DatabaseAccessCoordinator Shutdown
+        try {
+            databaseAccessCoordinator?.get()?.beginShutdown(key.sessionInstanceId)
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_BEGIN_SHUTDOWN_SUCCESS")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_BEGIN_SHUTDOWN_FAILED", throwable = e)
+        }
+
+        // STEP 3: Revoke StartupCoordinator Database Readiness
+        try {
+            startupCoordinator?.get()?.reset()
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_REVOKE_READINESS_SUCCESS")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_REVOKE_READINESS_FAILED", throwable = e)
         }
 
         var recordingSuccess = true
@@ -357,10 +410,10 @@ class LogoutCoordinator @Inject constructor(
         var settingsDSSuccess = true
         var mediaCacheSuccess = true
 
-        // PHASE A: Stop Active Work (Prevent new IO/writes)
+        // STEP 4: Request Cancellation of User-Scoped Workers and Stop Services
         diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_A")
 
-        // 1. Stop active data export
+        // 4a. Stop active data export
         try {
             context.stopService(Intent(context, ExportService::class.java))
         } catch (e: CancellationException) {
@@ -369,7 +422,7 @@ class LogoutCoordinator @Inject constructor(
             diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_EXPORT_FAILED", throwable = e)
         }
 
-        // 2. Stop active recording
+        // 4b. Stop active recording
         try {
             withContext(mainDispatcher) {
                 if (recordingSessionManager.isRecordingActive()) {
@@ -384,7 +437,7 @@ class LogoutCoordinator @Inject constructor(
             recordingSuccess = false
         }
 
-        // 3. Release playback and pre-cache resources
+        // 4c. Release playback and pre-cache resources
         try {
             withContext(mainDispatcher) {
                 playbackCoordinator.release()
@@ -398,7 +451,7 @@ class LogoutCoordinator @Inject constructor(
             playbackSuccess = false
         }
 
-        // 4. Stop background upload service
+        // 4d. Stop background upload service
         try {
             context.stopService(Intent(context, UploadService::class.java))
         } catch (e: CancellationException) {
@@ -408,7 +461,7 @@ class LogoutCoordinator @Inject constructor(
             uploadsSuccess = false
         }
 
-        // 5. Cancel user-scoped background workers
+        // 4e. Cancel user-scoped background workers
         try {
             withTimeoutOrNull(1000) {
                 workManager.cancelAllWorkByTag(SessionConstants.TAG_USER_SESSION_WORK).result.await()
@@ -420,7 +473,7 @@ class LogoutCoordinator @Inject constructor(
             workersSuccess = false
         }
 
-        // 6. Cancel notifications
+        // 4f. Cancel notifications
         try {
             NotificationHelper.cancelAllNotifications(context)
         } catch (e: CancellationException) {
@@ -430,7 +483,7 @@ class LogoutCoordinator @Inject constructor(
             notificationsSuccess = false
         }
 
-        // 7. Release Media Cache handles
+        // 4g. Release Media Cache handles
         try {
             MediaCache.release()
             diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_RELEASE_CACHE_SUCCESS")
@@ -441,12 +494,30 @@ class LogoutCoordinator @Inject constructor(
             mediaCacheSuccess = false
         }
 
-        // PHASE B: Local Data Cleanup (Database & Files)
-        diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_B")
-
-        // 8. Database Cleanup - Clear session tables while preserving artifact_drafts
+        // STEP 5: Cancel and Join Registered Session Collectors, and Drain Normal DB Operations
         try {
-            database.get().clearSessionTables()
+            sessionScopeManager?.get()?.cancelAndJoinSessionCollectors()
+            databaseAccessCoordinator?.get()?.awaitShutdown(10000L)
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_DRAIN_DB_SUCCESS")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_DRAIN_DB_FAILED", throwable = e)
+            throw e // SAFE FAILURE: Abort shutdown if draining fails or times out
+        }
+
+        // STEP 6: Execute clearSessionTables() Through Authorized runCleanupOperation() Path
+        diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_B")
+        try {
+            val coordinator = databaseAccessCoordinator?.get()
+            if (coordinator != null) {
+                coordinator.runCleanupOperation(key.sessionInstanceId) {
+                    database.get().clearSessionTables()
+                }
+            } else {
+                database.get().clearSessionTables()
+            }
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_CLEAR_DB_SUCCESS")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -454,7 +525,7 @@ class LogoutCoordinator @Inject constructor(
             roomSuccess = false
         }
 
-        // 9. User File Cleanup - Clear caches while preserving local Draft files
+        // STEP 7: Complete Other Required Logout Cleanup (Storage & DataStores)
         try {
             storageManager.clearUserStorage(preserveDrafts = true)
         } catch (e: CancellationException) {
@@ -463,7 +534,6 @@ class LogoutCoordinator @Inject constructor(
             diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_CLEAR_STORAGE_FAILED", throwable = e)
         }
 
-        // PHASE C: Clear Local State (DataStores)
         diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_C")
 
         if (roomSuccess) {
@@ -536,6 +606,43 @@ class LogoutCoordinator @Inject constructor(
         } else {
             diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_SKIP_DATASTORE_CLEAR", mapOf("reason" to "DB cleanup failed"))
             sessionDSSuccess = false
+        }
+
+        // STEP 8: Close Room Database
+        try {
+            val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
+            val closeScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + handler)
+            val closeJob = closeScope.launch {
+                try {
+                    database.get().close()
+                } catch (_: Throwable) {}
+            }
+            try {
+                closeJob.join()
+            } catch (_: Throwable) {}
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_CLOSE_DB_SUCCESS")
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_CLOSE_DB_FAILED", throwable = e)
+        }
+
+        // STEP 9: Clear and Zero-Fill Database Encryption Passphrase
+        try {
+            databaseEncryptionManager.clear()
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_CLEAR_DB_ENCRYPTION_SUCCESS")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_CLEAR_DB_ENCRYPTION_FAILED", throwable = e)
+        }
+
+        // STEP 10: Transition DatabaseAccessCoordinator to CLOSED
+        try {
+            databaseAccessCoordinator?.get()?.completeShutdown(key.sessionInstanceId)
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_COMPLETE_SHUTDOWN_SUCCESS")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_COMPLETE_SHUTDOWN_FAILED", throwable = e)
         }
 
         // PHASE D: Finalize

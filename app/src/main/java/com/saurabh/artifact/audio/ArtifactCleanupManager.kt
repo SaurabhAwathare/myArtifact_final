@@ -38,6 +38,7 @@ class ArtifactCleanupManager @Inject constructor(
     private val draftDao: Lazy<DraftDao>,
     private val uploadTaskDao: Lazy<UploadTaskDao>,
     private val workManager: WorkManager,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     private val managerScope = CoroutineScope(Dispatchers.IO)
     private val _deletingArtifactIds = MutableStateFlow<Set<String>>(emptySet())

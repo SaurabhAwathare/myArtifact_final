@@ -1,17 +1,18 @@
 package com.saurabh.artifact.service
 
 import com.google.firebase.Timestamp
+import com.saurabh.artifact.domain.SafetyPolicy
 import com.saurabh.artifact.model.Artifact
 import com.saurabh.artifact.model.ArtifactStats
 import com.saurabh.artifact.model.ArtifactStatus
-import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import kotlin.math.log10
 
 class ResonanceDepthRankingTest {
 
-    private val recommendationService = RecommendationService(mockk(relaxed = true))
+    private val safetyPolicy = SafetyPolicy()
+    private val recommendationService = RecommendationService(safetyPolicy)
     private val config = RecommendationConfig.DEFAULT
 
     @Test

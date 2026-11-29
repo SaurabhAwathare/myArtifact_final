@@ -121,7 +121,8 @@ class PublishingStudioViewModel @Inject constructor(
     private val publishingOrchestrator: PublishingOrchestrator,
     private val artifactRepository: ArtifactRepository,
     private val userRepository: UserRepository,
-    private val onboardingManager: OnboardingManager
+    private val onboardingManager: OnboardingManager,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     private val _draftId = MutableStateFlow<String?>(null)

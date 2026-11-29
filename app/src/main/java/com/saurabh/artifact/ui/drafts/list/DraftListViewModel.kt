@@ -29,7 +29,8 @@ class DraftListViewModel @Inject constructor(
     private val publishingOrchestrator: PublishingOrchestrator,
     authRepository: com.saurabh.artifact.repository.AuthRepository,
     private val cleanupManager: ArtifactCleanupManager,
-    private val audioPlayer: PlaybackCoordinator
+    private val audioPlayer: PlaybackCoordinator,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

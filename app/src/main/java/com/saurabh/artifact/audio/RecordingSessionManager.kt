@@ -41,7 +41,8 @@ class RecordingSessionManager @Inject constructor(
     private val draftDao: Lazy<DraftDao>,
     private val publishingRepository: Lazy<ArtifactPublishingRepository>,
     private val cleanupManager: ArtifactCleanupManager,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val sessionMutex = Mutex()

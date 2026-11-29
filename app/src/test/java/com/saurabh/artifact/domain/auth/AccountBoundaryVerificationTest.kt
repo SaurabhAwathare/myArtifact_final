@@ -223,6 +223,7 @@ class AccountBoundaryVerificationTest {
         coVerify(ordering = Ordering.SEQUENCE) {
             workManager.cancelAllWorkByTag(SessionConstants.TAG_USER_SESSION_WORK)
             database.clearSessionTables()
+            database.close()
         }
     }
 

@@ -29,7 +29,8 @@ class ReviewSessionManager @Inject constructor(
     private val publishingValidator: PublishingReviewValidator,
     private val publishingPolicy: PublishingReviewPolicy,
     private val draftMapper: DraftToArtifactMapper,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     // @Inject lateinit var analytics: com.google.firebase.analytics.FirebaseAnalytics

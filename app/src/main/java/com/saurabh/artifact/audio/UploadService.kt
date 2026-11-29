@@ -33,6 +33,7 @@ class UploadService : Service() {
     @Inject lateinit var draftRepository: DraftRepository
     @Inject lateinit var authRepository: AuthRepository
     @Inject lateinit var uploadTaskDao: Lazy<UploadTaskDao>
+    @Inject lateinit var databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>
     @Inject lateinit var diagnosticLogger: DiagnosticLogger
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())

@@ -62,7 +62,8 @@ class SettingsViewModel @Inject constructor(
     private val logoutCoordinator: com.saurabh.artifact.domain.auth.LogoutCoordinator,
     private val draftRepository: DraftRepository,
     val credentialHelper: CredentialHelper,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     val unfinishedDraftCount: StateFlow<Int> = draftRepository.observeDrafts()

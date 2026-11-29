@@ -1,7 +1,10 @@
 package com.saurabh.artifact.security
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.test.core.app.ApplicationProvider
 import com.google.crypto.tink.Aead
@@ -17,10 +20,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import java.io.File
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.stringPreferencesKey
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -42,7 +41,7 @@ class DatabaseSafetyLockTest {
         
         testDataStore = PreferenceDataStoreFactory.create(
             scope = testScope,
-            produceFile = { context.preferencesDataStoreFile("test_safety_lock_prefs") }
+            produceFile = { context.preferencesDataStoreFile("test_safety_lock_prefs_${System.currentTimeMillis()}") }
         )
 
         encryptionManager = spyk(DatabaseEncryptionManager(context, testDataStore, diagnosticLogger))
@@ -87,7 +86,7 @@ class DatabaseSafetyLockTest {
         // 2. Act
         try {
             encryptionManager.getDatabasePassphrase()
-        } catch (e: DatabaseLockedException) {
+        } catch (_: DatabaseLockedException) {
             // Expected
         }
 
@@ -97,7 +96,7 @@ class DatabaseSafetyLockTest {
     }
 
     @Test
-    fun `getDatabasePassphrase should proceed with wipe if NO recovery exists`() = runTest {
+    fun `getDatabasePassphrase should throw DatabaseLockedException and NOT rename database when decryption fails without recovery`() = runTest {
         // 1. Setup: Passphrase exists but NO wrapper, decryption fails
         testDataStore.updateData { prefs ->
             prefs.toMutablePreferences().apply {
@@ -105,14 +104,35 @@ class DatabaseSafetyLockTest {
             }.toPreferences()
         }
         every { mockAead.decrypt(any(), any()) } throws Exception("Keystore invalid")
-        
-        // Mock internal wipe methods
+
+        // 2. Act & Assert: Throws DatabaseLockedException without calling rename or new passphrase generation
+        try {
+            encryptionManager.getDatabasePassphrase()
+            fail("Expected DatabaseLockedException")
+        } catch (_: DatabaseLockedException) {
+            // Expected
+        }
+
+        coVerify(exactly = 0) { encryptionManager.generateAndStoreNewPassphrase() }
+        verify(exactly = 0) { encryptionManager.renameCorruptedDatabase() }
+    }
+
+    @Test
+    fun `preload should trigger fallback wipe if decryption fails during startup and NO recovery exists`() = runTest {
+        // 1. Setup: Passphrase exists but NO wrapper, decryption fails during startup preload
+        testDataStore.updateData { prefs ->
+            prefs.toMutablePreferences().apply {
+                this[DB_PASSPHRASE_KEY] = "encrypted"
+            }.toPreferences()
+        }
+        every { mockAead.decrypt(any(), any()) } throws Exception("Keystore invalid")
         coEvery { encryptionManager.generateAndStoreNewPassphrase() } returns "new".toByteArray()
 
-        // 2. Act
-        encryptionManager.getDatabasePassphrase()
+        // 2. Act: Preload during startup
+        val result = encryptionManager.preload()
 
-        // 3. Assert: Fallback wipe was triggered (Existing behavior)
+        // 3. Assert: Fallback wipe was triggered and preload succeeded with new key
+        assertEquals(PreloadResult.Success, result)
         coVerify { encryptionManager.generateAndStoreNewPassphrase() }
     }
 }

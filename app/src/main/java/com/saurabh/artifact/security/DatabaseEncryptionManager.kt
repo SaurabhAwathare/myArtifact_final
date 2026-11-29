@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.saurabh.artifact.data.local.security.SafeSupportOpenHelper
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.io.File
@@ -60,6 +61,11 @@ class DatabaseEncryptionManager @Inject constructor(
     @Volatile
     private var cachedPassphrase: ByteArray? = null
 
+    @Volatile
+    private var isLocked: Boolean = false
+
+    private val passphraseLock = Any()
+
     private fun userWrapperKey(uid: String) = stringPreferencesKey("recovery_passphrase_wrapper_$uid")
 
     /**
@@ -88,11 +94,25 @@ class DatabaseEncryptionManager @Inject constructor(
         }
 
     /**
+     * Unlocks the encryption manager for a new authorized session.
+     */
+    fun unlockForSession() {
+        synchronized(passphraseLock) {
+            isLocked = false
+        }
+    }
+
+    /**
      * Preloads and validates the database passphrase on a background thread.
      * Must be called during the startup sequence before the database is accessed.
      */
     suspend fun preload(): PreloadResult = withContext(Dispatchers.IO) {
-        if (cachedPassphrase != null) return@withContext PreloadResult.Success
+        synchronized(passphraseLock) {
+            if (isLocked) {
+                return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Cannot preload: DatabaseEncryptionManager is locked"))
+            }
+            if (cachedPassphrase != null) return@withContext PreloadResult.Success
+        }
 
         try {
             val prefs = dataStore.data.first()
@@ -106,7 +126,15 @@ class DatabaseEncryptionManager @Inject constructor(
                 }
                 
                 // Pure new installation
-                cachedPassphrase = generateAndStoreNewPassphrase()
+                val newPassphrase = generateAndStoreNewPassphrase()
+                synchronized(passphraseLock) {
+                    if (isLocked) {
+                        newPassphrase.fill(0)
+                        return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
+                    }
+                    cachedPassphrase = newPassphrase
+                    isLocked = false
+                }
                 return@withContext PreloadResult.InitialSetup
             }
 
@@ -121,9 +149,24 @@ class DatabaseEncryptionManager @Inject constructor(
                     if (recoveryWrapper != null) {
                         return@withContext PreloadResult.RecoveryRequired
                     }
-                    cachedPassphrase = generateAndStoreNewPassphrase()
+                    val newPassphrase = generateAndStoreNewPassphrase()
+                    synchronized(passphraseLock) {
+                        if (isLocked) {
+                            newPassphrase.fill(0)
+                            return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
+                        }
+                        cachedPassphrase = newPassphrase
+                        isLocked = false
+                    }
                 } else {
-                    cachedPassphrase = decrypted
+                    synchronized(passphraseLock) {
+                        if (isLocked) {
+                            decrypted.fill(0)
+                            return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
+                        }
+                        cachedPassphrase = decrypted
+                        isLocked = false
+                    }
                 }
             } catch (e: Exception) {
                 diagnosticLogger.warn(DiagnosticCategory.SECURITY, "DB_DECRYPTION_FAILED", mapOf("reason" to (e.message ?: "unknown")))
@@ -134,7 +177,11 @@ class DatabaseEncryptionManager @Inject constructor(
                 }
                 
                 // Legacy / No recovery phrase saved: Fallback to renaming and fresh start.
-                cachedPassphrase = generateAndStoreNewPassphrase()
+                val newPassphrase = generateAndStoreNewPassphrase()
+                synchronized(passphraseLock) {
+                    cachedPassphrase = newPassphrase
+                    isLocked = false
+                }
             }
 
             PreloadResult.Success
@@ -171,7 +218,10 @@ class DatabaseEncryptionManager @Inject constructor(
             
             // 4. Re-bind to current device Keystore
             saveEncryptedPassphrase(rawPassphrase)
-            cachedPassphrase = rawPassphrase
+            synchronized(passphraseLock) {
+                cachedPassphrase = rawPassphrase
+                isLocked = false
+            }
 
             // Non-destructive legacy migration if applicable
             if (uid != null && userKey != null && prefs[userKey] == null && prefs[RECOVERY_WRAPPER_KEY] != null) {
@@ -339,58 +389,60 @@ class DatabaseEncryptionManager @Inject constructor(
      * WARNING: If [preload] has not been called, this will trigger a synchronous
      * runBlocking operation which may cause ANRs on the Main Thread.
      */
+    /**
+     * Gets the active database passphrase.
+     * 
+     * If the database is locked (e.g. during/after logout or unauthenticated shutdown),
+     * or if no valid passphrase is present, throws [DatabaseLockedException].
+     * Passphrase generation is strictly restricted to initial startup preloading.
+     */
     fun getDatabasePassphrase(): ByteArray {
-        cachedPassphrase?.let { return it }
-
-        diagnosticLogger.warn(DiagnosticCategory.SECURITY, "DB_PASSPHRASE_SYNC_FETCH", mapOf("thread" to Thread.currentThread().name))
-
-        val passphrase = runBlocking {
-            val prefs = dataStore.data.first()
-            val encryptedPassphrase = prefs[DB_PASSPHRASE_KEY]
-            val recoveryWrapper = prefs[RECOVERY_WRAPPER_KEY] ?: prefs.asMap().keys.firstOrNull { it.name.startsWith("recovery_passphrase_wrapper") }
-
-            if (encryptedPassphrase != null) {
-                try {
-                    val encryptedBytes = Base64.decode(encryptedPassphrase, Base64.DEFAULT)
-                    val decrypted = googleAEAD.decrypt(encryptedBytes, null)
-                    
-                    if (!validatePassphrase(decrypted)) {
-                        diagnosticLogger.error(DiagnosticCategory.SECURITY, "DB_PASSPHRASE_VALIDATION_FAILED")
-                        
-                        // SAFETY LOCK: If recovery is possible, DO NOT wipe.
-                        if (recoveryWrapper != null) {
-                            throw DatabaseLockedException("Database locked: validation failed but recovery exists.")
-                        }
-                        
-                        generateAndStoreNewPassphrase()
-                    } else {
-                        decrypted
-                    }
-                } catch (e: Exception) {
-                    if (e is DatabaseLockedException) throw e
-                    
-                    diagnosticLogger.error(DiagnosticCategory.SECURITY, "DB_DECRYPTION_FAILED", throwable = e)
-                    
-                    // SAFETY LOCK: If decryption failed (e.g. Keystore invalidation) but recovery is possible, DO NOT wipe.
-                    if (recoveryWrapper != null) {
-                        throw DatabaseLockedException("Database locked: decryption failed but recovery exists.")
-                    }
-                    
-                    generateAndStoreNewPassphrase()
-                }
-            } else {
-                // If we have a recovery wrapper but no passphrase, we are in a RESTORE state.
-                // Room initialization must be blocked until tryRecovery() re-binds the passphrase.
-                if (recoveryWrapper != null) {
-                    throw DatabaseLockedException("Database locked: restore pending.")
-                }
-                
-                generateAndStoreNewPassphrase()
-            }
+        val cached = cachedPassphrase
+        if (cached != null && !isLocked) {
+            return cached.copyOf()
         }
-        
-        cachedPassphrase = passphrase
-        return passphrase
+
+        synchronized(passphraseLock) {
+            if (isLocked) {
+                throw DatabaseLockedException("Database is locked: logout or account shutdown is in progress.")
+            }
+
+            cachedPassphrase?.let { return it.copyOf() }
+
+            diagnosticLogger.warn(DiagnosticCategory.SECURITY, "DB_PASSPHRASE_SYNC_FETCH", mapOf("thread" to Thread.currentThread().name))
+
+            val passphrase = runBlocking {
+                val prefs = dataStore.data.first()
+                val encryptedPassphrase = prefs[DB_PASSPHRASE_KEY]
+                val recoveryWrapper = prefs[RECOVERY_WRAPPER_KEY] ?: prefs.asMap().keys.firstOrNull { it.name.startsWith("recovery_passphrase_wrapper") }
+
+                if (encryptedPassphrase != null) {
+                    try {
+                        val encryptedBytes = Base64.decode(encryptedPassphrase, Base64.DEFAULT)
+                        val decrypted = googleAEAD.decrypt(encryptedBytes, null)
+                        
+                        if (!validatePassphrase(decrypted)) {
+                            diagnosticLogger.error(DiagnosticCategory.SECURITY, "DB_PASSPHRASE_VALIDATION_FAILED")
+                            throw DatabaseLockedException("Database locked: passphrase validation failed.")
+                        } else {
+                            decrypted
+                        }
+                    } catch (e: Exception) {
+                        if (e is DatabaseLockedException) throw e
+                        diagnosticLogger.error(DiagnosticCategory.SECURITY, "DB_DECRYPTION_FAILED", throwable = e)
+                        throw DatabaseLockedException("Database locked: decryption failed.")
+                    }
+                } else {
+                    if (recoveryWrapper != null) {
+                        throw DatabaseLockedException("Database locked: restore pending.")
+                    }
+                    throw DatabaseLockedException("Database locked: no passphrase present.")
+                }
+            }
+            
+            cachedPassphrase = passphrase
+            return passphrase.copyOf()
+        }
     }
 
     /**
@@ -492,20 +544,42 @@ class DatabaseEncryptionManager @Inject constructor(
     }
 
     /**
-     * Creates a lazy SQLCipher helper factory with the persistent passphrase.
+     * Creates a lazy SQLCipher helper factory wrapped in SafeSupportOpenHelper with the persistent passphrase.
      * Passphrase acquisition is deferred until Room physically opens the database connection on a background thread.
      */
-    fun getEncryptionFactory(): SupportOpenHelperFactory {
-        return LazySupportOpenHelperFactory { getDatabasePassphrase() }
+    fun getEncryptionFactory(): SupportSQLiteOpenHelper.Factory {
+        return SupportSQLiteOpenHelper.Factory { configuration ->
+            SafeSupportOpenHelper(
+                configuration = configuration,
+                passphraseProvider = { getDatabasePassphrase() },
+                delegateFactory = { passphrase ->
+                    SupportOpenHelperFactory(passphrase).create(configuration)
+                }
+            )
+        }
     }
 
     /**
-     * Clears the in-memory passphrase cache and local DataStore.
-     * Essential for maintaining account boundaries during logout.
+     * Clears the in-memory passphrase cache by zero-filling byte memory and locking the manager.
+     * Optionally clears the encrypted passphrase preference when explicitly requested by lifecycle.
      */
+    suspend fun clear(clearDiskPassphrase: Boolean = false) {
+        synchronized(passphraseLock) {
+            isLocked = true
+            cachedPassphrase?.fill(0)
+            cachedPassphrase = null
+        }
+        if (clearDiskPassphrase) {
+            try {
+                dataStore.edit { it.clear() }
+            } catch (e: Exception) {
+                diagnosticLogger.warn(DiagnosticCategory.SECURITY, "DB_PASSPHRASE_CLEAR_FAILED", mapOf("reason" to (e.message ?: "unknown")))
+            }
+        }
+    }
+
     suspend fun clear() {
-        cachedPassphrase = null
-        dataStore.edit { it.clear() }
+        clear(clearDiskPassphrase = false)
     }
 
     companion object {
@@ -515,13 +589,5 @@ class DatabaseEncryptionManager @Inject constructor(
         
         private const val RECOVERY_SALT = "artifact_db_recovery_v1"
         private const val CURRENT_RECOVERY_VERSION = 1
-    }
-}
-
-private class LazySupportOpenHelperFactory(
-    private val passphraseProvider: () -> ByteArray
-) : SupportOpenHelperFactory(byteArrayOf()) {
-    override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
-        return SupportOpenHelperFactory(passphraseProvider()).create(configuration)
     }
 }

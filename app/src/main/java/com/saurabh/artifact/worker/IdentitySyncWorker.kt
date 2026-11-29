@@ -22,7 +22,8 @@ class IdentitySyncWorker @AssistedInject constructor(
     private val artifactRepository: ArtifactRepository,
     private val userRepository: UserRepository,
     private val startupCoordinator: com.saurabh.artifact.startup.StartupCoordinator,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val databaseAccessCoordinator: com.saurabh.artifact.security.DatabaseAccessCoordinator? = null
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -32,31 +33,57 @@ class IdentitySyncWorker @AssistedInject constructor(
         val userId = inputData.getString(KEY_USER_ID) ?: return@withContext Result.failure()
         val version = inputData.getLong(KEY_VERSION, 0)
         diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "IDENTITY_SYNC_STARTED", mapOf(LogKeys.USER_ID to userId, "version" to version))
+
+        // REQUIREMENT 3 & 6: Validate identity BEFORE profile creation and BEFORE writes
+        val activeUserId = databaseAccessCoordinator?.getActiveUserId()
+        if (activeUserId != null && activeUserId != userId) {
+            diagnosticLogger.error(
+                DiagnosticCategory.WORKMANAGER,
+                "IDENTITY_SYNC_USER_MISMATCH_PRE_CHECK",
+                mapOf("expectedUserId" to userId, "activeUserId" to activeUserId)
+            )
+            return@withContext Result.failure()
+        }
         
         try {
-            // 1. Fetch the latest profile from authoritative local/remote SSOT
-            val userProfileResult = userRepository.getOrCreateProfile()
-            val user = userProfileResult.getOrNull()?.user ?: return@withContext Result.retry()
+            val coordinator = databaseAccessCoordinator
+            if (coordinator != null) {
+                coordinator.withAccess(userId = userId) {
+                    val userProfileResult = userRepository.getOrCreateProfile()
+                    val user = userProfileResult.getOrNull()?.user ?: return@withAccess Result.retry()
 
-            if (user.id != userId) {
-                diagnosticLogger.error(
-                    DiagnosticCategory.WORKMANAGER,
-                    "IDENTITY_SYNC_USER_MISMATCH",
-                    mapOf("expectedUserId" to userId, "actualUserId" to user.id)
-                )
-                return@withContext Result.failure()
+                    if (user.id != userId) {
+                        diagnosticLogger.error(
+                            DiagnosticCategory.WORKMANAGER,
+                            "IDENTITY_SYNC_USER_MISMATCH",
+                            mapOf("expectedUserId" to userId, "actualUserId" to user.id)
+                        )
+                        return@withAccess Result.failure()
+                    }
+
+                    val snapshot = AuthorSnapshot.fromUser(user)
+                    artifactRepository.updateLocalAuthorSnapshot(userId, snapshot, user.identityMetadata.identityResetVersion)
+                    diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "IDENTITY_SYNC_SUCCESS", mapOf(LogKeys.USER_ID to userId))
+                    Result.success()
+                }
+            } else {
+                val userProfileResult = userRepository.getOrCreateProfile()
+                val user = userProfileResult.getOrNull()?.user ?: return@withContext Result.retry()
+
+                if (user.id != userId) {
+                    diagnosticLogger.error(
+                        DiagnosticCategory.WORKMANAGER,
+                        "IDENTITY_SYNC_USER_MISMATCH",
+                        mapOf("expectedUserId" to userId, "actualUserId" to user.id)
+                    )
+                    return@withContext Result.failure()
+                }
+
+                val snapshot = AuthorSnapshot.fromUser(user)
+                artifactRepository.updateLocalAuthorSnapshot(userId, snapshot, user.identityMetadata.identityResetVersion)
+                diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "IDENTITY_SYNC_SUCCESS", mapOf(LogKeys.USER_ID to userId))
+                Result.success()
             }
-
-            val snapshot = AuthorSnapshot.fromUser(user)
-
-            // 2. Sync Local Room Cache (Optimistic & Resilient)
-            // This ensures the local feed reflects the new identity immediately.
-            // HISTORICAL FIX: Remote propagation is now handled by the backend Cloud Function
-            // to overcome Firestore security rule restrictions on the 'author' field.
-            artifactRepository.updateLocalAuthorSnapshot(userId, snapshot, user.identityMetadata.identityResetVersion)
-
-            diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "IDENTITY_SYNC_SUCCESS", mapOf(LogKeys.USER_ID to userId))
-            Result.success()
         } catch (e: Exception) {
             diagnosticLogger.error(DiagnosticCategory.WORKMANAGER, "IDENTITY_SYNC_FAILED", mapOf(LogKeys.USER_ID to userId), e)
             if (runAttemptCount < 3) Result.retry() else Result.failure()

@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.saurabh.artifact.security.launchSessionBoundCollector
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.saurabh.artifact.data.local.DeadLetterInteractionDao
@@ -67,7 +68,8 @@ class CommentViewModel @Inject constructor(
     private val ownershipAuthority: ArtifactOwnershipAuthority,
     private val userRepository: UserRepository,
     private val deadLetterInteractionDao: DeadLetterInteractionDao,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     private var artifactId: String = savedStateHandle.get<String>("artifactId") ?: ""
@@ -229,7 +231,7 @@ class CommentViewModel @Inject constructor(
         if (currentArtifactId.isEmpty() || userId.isEmpty()) return
 
         deadLetterObservationJob?.cancel()
-        deadLetterObservationJob = viewModelScope.launch {
+        deadLetterObservationJob = viewModelScope.launchSessionBoundCollector(sessionScopeManager) {
             deadLetterInteractionDao.observeDeadLettersForArtifact(
                 artifactId = currentArtifactId,
                 userId = userId,

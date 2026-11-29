@@ -76,7 +76,8 @@ class StartupCoordinator @Inject constructor(
     private val maintenanceRepository: com.saurabh.artifact.repository.MaintenanceRepository,
     private val userSessionManager: com.saurabh.artifact.data.local.UserSessionManager,
     private val logoutCoordinator: dagger.Lazy<com.saurabh.artifact.domain.auth.LogoutCoordinator>,
-    private val qualifiedPlayRepository: dagger.Lazy<com.saurabh.artifact.repository.QualifiedPlayRepository>
+    private val qualifiedPlayRepository: dagger.Lazy<com.saurabh.artifact.repository.QualifiedPlayRepository>,
+    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     // Secondary constructor for backward compatibility with existing tests
     constructor(
@@ -299,6 +300,11 @@ class StartupCoordinator @Inject constructor(
                             return@withTimeout
                         }
                         
+                        val warmSessionId = try { userSessionManager.localSessionId.first() } catch (_: Exception) { null } ?: UUID.randomUUID().toString()
+                        val warmUserId = try { userSessionManager.owningUid.first() } catch (_: Exception) { null } ?: "ANONYMOUS"
+                        databaseAccessCoordinator?.get()?.openSession(warmSessionId, warmUserId)
+                        encryptionManager.unlockForSession()
+
                         emitReadiness(StartupComponent.DATABASE)
                         initializeCore()
                         emitReadiness(StartupComponent.CORE)
@@ -332,6 +338,11 @@ class StartupCoordinator @Inject constructor(
                         if (result is PreloadResult.FatalFailure) {
                             throw result.throwable
                         }
+
+                        val coldSessionId = try { userSessionManager.localSessionId.first() } catch (_: Exception) { null } ?: UUID.randomUUID().toString()
+                        val coldUserId = try { userSessionManager.owningUid.first() } catch (_: Exception) { null } ?: "ANONYMOUS"
+                        databaseAccessCoordinator?.get()?.openSession(coldSessionId, coldUserId)
+                        encryptionManager.unlockForSession()
 
                         emitReadiness(StartupComponent.DATABASE)
 

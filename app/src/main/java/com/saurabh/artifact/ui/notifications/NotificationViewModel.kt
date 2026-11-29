@@ -28,7 +28,8 @@ data class NotificationUiState(
 class NotificationViewModel @Inject constructor(
     private val notificationRepository: NotificationRepository,
     private val authRepository: AuthRepository,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     private val _additionalItems = MutableStateFlow<List<NotificationItem>>(emptyList())

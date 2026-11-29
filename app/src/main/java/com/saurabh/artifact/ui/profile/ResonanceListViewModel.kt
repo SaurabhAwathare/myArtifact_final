@@ -29,7 +29,8 @@ class ResonanceListViewModel @Inject constructor(
     private val userRepository: UserRepository,
     private val authRepository: com.saurabh.artifact.repository.AuthRepository,
     private val profileInteractionUseCase: com.saurabh.artifact.domain.profile.ProfileInteractionUseCase,
-    savedStateHandle: SavedStateHandle
+    savedStateHandle: SavedStateHandle,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     val currentUserId: String? get() = authRepository.currentUser.value?.uid

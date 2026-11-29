@@ -77,4 +77,91 @@ class WorkerDatabaseGatingTest {
         coVerify(atLeast = 1) { draftDao.getAllDrafts() }
         job.cancel()
     }
+
+    @Test
+    fun `workers cannot begin new database work after database readiness is revoked`() = runTest {
+        // 1. Setup: Database readiness is revoked via reset()
+        val dbGate = CompletableDeferred<Unit>() // Never completed to simulate revoked readiness
+        coEvery { startupCoordinator.awaitComponent(StartupComponent.DATABASE) } coAnswers { dbGate.await() }
+
+        val worker = CleanupOrphanFilesWorker(
+            context,
+            workerParams,
+            Lazy { draftDao },
+            localDraftManager,
+            maintenanceManager,
+            startupCoordinator,
+            diagnosticLogger
+        )
+
+        // 2. Act
+        val job = launch {
+            worker.doWork()
+        }
+
+        testScheduler.runCurrent()
+
+        // 3. Assert: Zero DAO operations executed while readiness is revoked
+        coVerify(exactly = 0) { draftDao.getAllDrafts() }
+        job.cancel()
+    }
+
+    @Test
+    fun `stale worker from previous account suspends until new account completes startup initialization`() = runTest {
+        // 1. Simulate account logout revoking database readiness
+        val accountASession = CompletableDeferred<Unit>()
+        coEvery { startupCoordinator.awaitComponent(StartupComponent.DATABASE) } coAnswers { accountASession.await() }
+
+        val staleWorker = CleanupOrphanFilesWorker(
+            context,
+            workerParams,
+            Lazy { draftDao },
+            localDraftManager,
+            maintenanceManager,
+            startupCoordinator,
+            diagnosticLogger
+        )
+
+        val job = launch {
+            staleWorker.doWork()
+        }
+
+        testScheduler.runCurrent()
+        coVerify(exactly = 0) { draftDao.getAllDrafts() }
+
+        // 2. New account logs in and completes startup database preloading
+        accountASession.complete(Unit)
+        testScheduler.runCurrent()
+
+        // 3. Worker now safely executes under newly authenticated session
+        coVerify(atLeast = 1) { draftDao.getAllDrafts() }
+        job.cancel()
+    }
+
+    @Test
+    fun `IdentitySyncWorker validates user identity before profile creation and writes`() = runTest {
+        val artifactRepository = mockk<com.saurabh.artifact.repository.ArtifactRepository>(relaxed = true)
+        val userRepository = mockk<com.saurabh.artifact.repository.UserRepository>(relaxed = true)
+        val databaseAccessCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+
+        coEvery { startupCoordinator.awaitComponent(StartupComponent.DATABASE) } returns Unit
+        every { workerParams.inputData.getString(IdentitySyncWorker.KEY_USER_ID) } returns "user_expected"
+        every { databaseAccessCoordinator.getActiveUserId() } returns "user_different"
+
+        val worker = IdentitySyncWorker(
+            context,
+            workerParams,
+            artifactRepository,
+            userRepository,
+            startupCoordinator,
+            diagnosticLogger,
+            databaseAccessCoordinator
+        )
+
+        val result = worker.doWork()
+
+        assertEquals(ListenableWorker.Result.failure(), result)
+        coVerify(exactly = 0) { userRepository.getOrCreateProfile() }
+        coVerify(exactly = 0) { artifactRepository.updateLocalAuthorSnapshot(any(), any(), any()) }
+    }
 }

@@ -26,7 +26,8 @@ class PublishStateManager @Inject constructor(
     private val draftDao: Lazy<DraftDao>,
     private val publishingOrchestrator: PublishingOrchestrator,
     private val authRepository: com.saurabh.artifact.repository.AuthRepository,
-    private val workManager: WorkManager
+    private val workManager: WorkManager,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 

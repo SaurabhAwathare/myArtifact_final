@@ -35,6 +35,7 @@ class RecordingViewModel @Inject constructor(
     private val recordingSessionManager: RecordingSessionManager,
     private val savedStateHandle: SavedStateHandle,
     private val diagnosticLogger: DiagnosticLogger,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     private var currentSessionBatch: Int = 1

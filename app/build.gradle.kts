@@ -160,6 +160,9 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.maxHeapSize = "1536m"
+        }
     }
 }
 

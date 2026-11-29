@@ -101,6 +101,9 @@ class RecordingService : Service() {
     lateinit var draftDao: dagger.Lazy<DraftDao>
 
     @Inject
+    lateinit var databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>
+
+    @Inject
     lateinit var artifactRepository: ArtifactRepository
 
     @Inject

@@ -109,7 +109,8 @@ class ProfileViewModel @Inject constructor(
     private val sessionManager: UserSessionManager,
     private val diagnosticLogger: DiagnosticLogger,
     private val draftMapper: DraftToArtifactMapper,
-    private val draftRepository: DraftRepository
+    private val draftRepository: DraftRepository,
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
     val unfinishedDraftCount: StateFlow<Int> = draftRepository.observeDrafts()

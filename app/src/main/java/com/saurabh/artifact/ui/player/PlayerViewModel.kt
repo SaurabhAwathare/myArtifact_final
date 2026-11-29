@@ -60,7 +60,8 @@ class PlayerViewModel @Inject constructor(
     private val deleteArtifactUseCase: dagger.Lazy<DeleteArtifactUseCase>,
     private val publishingPolicy: com.saurabh.artifact.domain.review.publishing.PublishingReviewPolicy,
     private val diagnosticLogger: DiagnosticLogger,
-    private val userRepository: Lazy<UserRepository>? = null
+    private val userRepository: Lazy<UserRepository>? = null,
+    private val sessionScopeManager: Lazy<com.saurabh.artifact.security.SessionScopeManager>? = null
 ) : ViewModel() {
 
     private var resolutionJob: kotlinx.coroutines.Job? = null

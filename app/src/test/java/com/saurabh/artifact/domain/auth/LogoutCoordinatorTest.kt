@@ -13,6 +13,8 @@ import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.util.NotificationHelper
 import com.saurabh.artifact.util.StorageManager
 import com.saurabh.artifact.security.BackupEncryptionManager
+import com.saurabh.artifact.security.DatabaseEncryptionManager
+import com.saurabh.artifact.startup.StartupCoordinator
 import com.google.common.util.concurrent.ListenableFuture
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,9 +51,11 @@ class LogoutCoordinatorTest {
     private val storageManager = mockk<StorageManager>(relaxed = true)
     private val backupEncryptionManager = mockk<BackupEncryptionManager>(relaxed = true)
     private val onboardingManager = mockk<com.saurabh.artifact.util.OnboardingManager>(relaxed = true)
-    private val databaseEncryptionManager = mockk<com.saurabh.artifact.security.DatabaseEncryptionManager>(relaxed = true)
+    private val databaseEncryptionManager = mockk<DatabaseEncryptionManager>(relaxed = true)
     private val personalizationEngine = mockk<com.saurabh.artifact.service.PersonalizationEngine>(relaxed = true)
     private val promptRepository = mockk<PromptRepository>(relaxed = true)
+    private val startupCoordinator = mockk<StartupCoordinator>(relaxed = true)
+    private val databaseAccessCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
     private val fakeLogger = FakeDiagnosticLogger()
     
     private val testDispatcher = UnconfinedTestDispatcher()
@@ -79,7 +83,15 @@ class LogoutCoordinatorTest {
         every { authRepository.currentUser } returns MutableStateFlow(mockUser)
         every { authRepository.currentUserId } returns "test-uid"
         coEvery { authRepository.signOutAuthorized(any(), any(), any()) } returns Result.success(Unit)
-        
+        coEvery { databaseAccessCoordinator.runCleanupOperation<Any>(any(), any()) } coAnswers {
+            val block = arg<suspend () -> Any>(1)
+            block()
+        }
+        coEvery { databaseAccessCoordinator.withAccess<Any>(any(), any(), any()) } coAnswers {
+            val block = arg<suspend () -> Any>(2)
+            block()
+        }
+
         coordinator = LogoutCoordinator(
             context,
             authRepository,
@@ -96,7 +108,11 @@ class LogoutCoordinatorTest {
             databaseEncryptionManager,
             { personalizationEngine },
             { promptRepository },
-            fakeLogger
+            fakeLogger,
+            null,
+            null,
+            { startupCoordinator },
+            { databaseAccessCoordinator }
         ).apply {
             ioDispatcher = testDispatcher
             mainDispatcher = testDispatcher
@@ -109,7 +125,7 @@ class LogoutCoordinatorTest {
     }
 
     @Test
-    fun `executeLogout performs cleanup in order`() = runTest(testDispatcher) {
+    fun `executeLogout performs cleanup in correct order including database close and encryption clear`() = runTest(testDispatcher) {
         // Prepare mock for recording session check
         every { recordingSessionManager.isRecordingActive() } returns true
 
@@ -119,7 +135,9 @@ class LogoutCoordinatorTest {
         val cleanupResult = result.getOrThrow()
         assertEquals(CleanupStatus.COMPLETED, cleanupResult.status)
 
-        // Verify Phase A: Stop
+        // Verify Phase A: Revoke readiness and Stop
+        verify { startupCoordinator.reset() }
+
         coVerify(ordering = Ordering.ALL) {
             recordingSessionManager.isRecordingActive()
             recordingSessionManager.cancelSession()
@@ -128,16 +146,19 @@ class LogoutCoordinatorTest {
             NotificationHelper.cancelAllNotifications(any())
         }
 
-        // Verify Phase B: Clear State
+        // Verify Phase B: Clear State & Database
         coVerify { sessionManager.clear() }
         coVerify { settingsRepository.signOut() }
         coVerify { playbackSettingsDataStore.clear() }
-
-        // Verify Phase C: Database
         verify { database.clearSessionTables() }
-
-        // Verify Phase C.5: Storage
         verify { storageManager.clearUserStorage(preserveDrafts = true) }
+
+        // Verify Phase C: Sequential Database Closure and Encryption Passphrase Clear
+        coVerify(ordering = Ordering.SEQUENCE) {
+            database.clearSessionTables()
+            database.close()
+            databaseEncryptionManager.clear()
+        }
 
         // Verify backup security cleanup
         coVerify { backupEncryptionManager.clear() }
@@ -152,24 +173,25 @@ class LogoutCoordinatorTest {
         // Verify prompt sync state reset
         verify { promptRepository.resetSyncState() }
 
-        // Verify database encryption passphrase is retained (not cleared)
-        coVerify(exactly = 0) { databaseEncryptionManager.clear() }
-
         // Verify Phase E: Sign Out
         coVerify { authRepository.signOutAuthorized(any(), any(), any()) }
         
+        fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_REVOKE_READINESS_SUCCESS")
+        fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_CLOSE_DB_SUCCESS")
+        fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_CLEAR_DB_ENCRYPTION_SUCCESS")
         fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_FIREBASE_SUCCESS")
         fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_COMPLETED")
     }
 
     @Test
-    fun `logout clears session tables resets prompt sync state and retains encryption key`() = runTest(testDispatcher) {
+    fun `logout closes database and clears encryption key`() = runTest(testDispatcher) {
         val result = coordinator.executeLogout()
 
         assertTrue(result.isSuccess)
         verify { database.clearSessionTables() }
         verify { promptRepository.resetSyncState() }
-        coVerify(exactly = 0) { databaseEncryptionManager.clear() }
+        verify { database.close() }
+        coVerify { databaseEncryptionManager.clear() }
     }
 
     @Test
@@ -189,13 +211,12 @@ class LogoutCoordinatorTest {
 
     @Test
     fun `executeLogout handles concurrent calls correctly`() = runTest(testDispatcher) {
-        // Single call success
         val result = coordinator.executeLogout()
         assertEquals(CleanupStatus.COMPLETED, result.getOrThrow().status)
     }
 
     @Test
-    fun `cleanup survives exceptions in individual steps`() = runTest(testDispatcher) {
+    fun `cleanup closes database and clears passphrase even if individual steps throw`() = runTest(testDispatcher) {
         coEvery { sessionManager.clear() } throws Exception("DataStore error")
         every { database.clearSessionTables() } throws Exception("Database error")
         every { storageManager.clearUserStorage(preserveDrafts = true) } throws Exception("Storage error")
@@ -215,6 +236,10 @@ class LogoutCoordinatorTest {
         // Verify storage cleanup was still attempted (Phase C.5)
         verify { storageManager.clearUserStorage(preserveDrafts = true) }
         
+        // Verify database close and passphrase clear were still executed
+        verify { database.close() }
+        coVerify { databaseEncryptionManager.clear() }
+
         // Verify sign out was still called (Final Phase)
         coVerify { authRepository.signOutAuthorized(any(), any(), any()) }
 
