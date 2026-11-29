@@ -42,6 +42,7 @@ class GetPersonalizedFeedFlowUseCase @Inject constructor(
                         visibilityFilter.observeSuppressionRestorationReady(userId),
                         visibilityFilter.observeSuppressedIds(userId)
                     ) { isReady, suppressed -> isReady to suppressed }
+                        .distinctUntilChanged()
                         .flatMapLatest { (isReady, _) ->
                             if (!isReady) {
                                 flowOf(PagingData.empty())

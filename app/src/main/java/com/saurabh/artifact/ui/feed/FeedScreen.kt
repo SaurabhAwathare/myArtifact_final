@@ -404,7 +404,7 @@ internal fun FeedContent(
     val refreshState = currentArtifacts.loadState.refresh
 
     val isTransitioning = selectedEmotion != committedEmotion
-    val isInitialLoading = (refreshState is LoadState.Loading || isRankedLoading) && currentArtifacts.itemCount == 0
+    val isInitialLoading = refreshState is LoadState.Loading && currentArtifacts.itemCount == 0
     val isError = refreshState is LoadState.Error && currentArtifacts.itemCount == 0
     val isEmpty = !isTransitioning && refreshState !is LoadState.Loading && currentArtifacts.itemCount == 0
     val showOverlay = isInitialLoading || isError || isEmpty
