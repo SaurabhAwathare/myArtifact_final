@@ -116,7 +116,7 @@ class MediaIsolationIsolationTest {
         logoutCoordinator.executeLogout()
 
         // Verify ordering: UploadService must be stopped in Phase A, clearUserStorage in Phase B
-        verifyOrder {
+        coVerifyOrder {
             context.stopService(any()) // Simplified to avoid Intent mocking issues
             storageManager.clearUserStorage(preserveDrafts = true)
         }
@@ -129,6 +129,6 @@ class MediaIsolationIsolationTest {
         
         logoutCoordinator.executeLogout()
 
-        verify { storageManager.clearUserStorage(preserveDrafts = true) }
+        coVerify { storageManager.clearUserStorage(preserveDrafts = true) }
     }
 }

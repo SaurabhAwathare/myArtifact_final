@@ -77,7 +77,7 @@ class ResourceCleanupVerificationTest {
             every { getDraftDirectory(any()) } answers { 
                 File(testDraftsDir, "draft_${it.invocation.args[0]}").apply { mkdirs() } 
             }
-            every { deleteDirectoryRecursively(any()) } answers { (it.invocation.args[0] as File).deleteRecursively() }
+            coEvery { deleteDirectoryRecursively(any()) } answers { (it.invocation.args[0] as File).deleteRecursively() }
             every { legacyDraftsDirectory } returns File(context.filesDir, "legacy_drafts")
             every { waveformsDirectory } returns File(context.filesDir, "waveforms")
             every { transcriptsDirectory } returns File(context.filesDir, "transcripts")
@@ -176,7 +176,7 @@ class ResourceCleanupVerificationTest {
 
     // 3. ORPHAN GRACE PERIOD
     @Test
-    fun `Scenario 3 - Orphan Grace Period should preserve new physical folders without DB records`() {
+    fun `Scenario 3 - Orphan Grace Period should preserve new physical folders without DB records`() = runTest {
         // Arrange
         val now = System.currentTimeMillis()
         val oldDir = File(testDraftsDir, "draft_old").apply { 
@@ -201,7 +201,7 @@ class ResourceCleanupVerificationTest {
 
     // 4. SANITY GATE
     @Test
-    fun `Scenario 4 - Sanity Gate should abort reconciliation if DB is unexpectedly empty`() {
+    fun `Scenario 4 - Sanity Gate should abort reconciliation if DB is unexpectedly empty`() = runTest {
         // Arrange
         val orphanDir = File(testDraftsDir, "draft_orphan").apply { mkdirs() }
         orphanDir.setLastModified(System.currentTimeMillis() - (5 * 60 * 60 * 1000)) // Very old
@@ -236,7 +236,7 @@ class ResourceCleanupVerificationTest {
                 override fun createWorker(appContext: Context, workerClassName: String, params: androidx.work.WorkerParameters): ListenableWorker {
                     return CleanupWorker(
                         appContext, params, Lazy { draftDao }, Lazy { artifactDao }, Lazy { uploadTaskDao }, Lazy { database },
-                        DraftDeletionManager(storageManager), storageManager, artifactRepository, startupCoordinator, diagnosticLogger
+                        DraftDeletionManager(storageManager), storageManager, artifactRepository, Lazy { authRepository }, startupCoordinator, diagnosticLogger
                     )
                 }
             })
@@ -273,7 +273,7 @@ class ResourceCleanupVerificationTest {
                 override fun createWorker(appContext: Context, workerClassName: String, params: androidx.work.WorkerParameters): ListenableWorker {
                     return CleanupWorker(
                         appContext, params, Lazy { draftDao }, Lazy { artifactDao }, Lazy { uploadTaskDao }, Lazy { database },
-                        DraftDeletionManager(storageManager), storageManager, artifactRepository, startupCoordinator, diagnosticLogger
+                        DraftDeletionManager(storageManager), storageManager, artifactRepository, Lazy { authRepository }, startupCoordinator, diagnosticLogger
                     )
                 }
             })

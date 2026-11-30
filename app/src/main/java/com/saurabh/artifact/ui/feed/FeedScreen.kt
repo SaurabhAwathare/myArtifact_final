@@ -525,6 +525,7 @@ fun FeedHeader(
     val safetyLevel by viewModel.safetyLevel.collectAsStateWithLifecycle()
     val isCrisis by viewModel.isCrisis.collectAsStateWithLifecycle()
     val isMnemonicSaved by viewModel.isMnemonicSaved.collectAsStateWithLifecycle()
+    val recoveryStatus by viewModel.recoveryStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
     
     Column(
@@ -548,7 +549,7 @@ fun FeedHeader(
         }
 
         if (selectedEmotion == null) {
-            if (!isMnemonicSaved && (stage >= StartupStage.IMMERSION)) {
+            if (!isMnemonicSaved && recoveryStatus != com.saurabh.artifact.security.AccountRecoveryStatus.UNEVALUATED && recoveryStatus != com.saurabh.artifact.security.AccountRecoveryStatus.UNAVAILABLE && (stage >= StartupStage.IMMERSION)) {
                 SecurityNudgeCard(onClick = onNavigateToSecurity)
             }
 

@@ -44,7 +44,8 @@ class ArtifactVisibilityFilter @Inject constructor(
     private val appDatabase: Lazy<AppDatabase> = Lazy { error("AppDatabase not provided") },
     private val suppressedArtifactDao: Lazy<SuppressedArtifactDao> = Lazy { error("SuppressedArtifactDao not provided") },
     private val userProfileManager: Lazy<com.saurabh.artifact.repository.UserProfileManager> = Lazy { error("UserProfileManager not provided") },
-    private val userSessionManager: Lazy<com.saurabh.artifact.data.local.UserSessionManager> = Lazy { error("UserSessionManager not provided") }
+    private val userSessionManager: Lazy<com.saurabh.artifact.data.local.UserSessionManager> = Lazy { error("UserSessionManager not provided") },
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     /**
      * Fetches a one-shot snapshot of suppressed artifact IDs from Room.
@@ -271,51 +272,59 @@ class ArtifactVisibilityFilter @Inject constructor(
     internal suspend fun processIgnoredUserSnapshotChanges(userId: String, changes: List<DocumentChange>) {
         if (changes.isEmpty()) return
         try {
-            appDatabase.get().withTransaction {
-                changes.forEach { change ->
-                    val targetUid = change.document.id
-                    if (targetUid.isBlank()) return@forEach
+            val coordinator = databaseAccessCoordinator?.get()
+            val transactionBlock = suspend {
+                appDatabase.get().withTransaction {
+                    changes.forEach { change ->
+                        val targetUid = change.document.id
+                        if (targetUid.isBlank()) return@forEach
 
-                    val pendingList = pendingInteractionDao.get().getPendingByType(
-                        artifactId = targetUid,
-                        userId = userId,
-                        type = InteractionType.IGNORE
-                    )
-                    val latestPending = pendingList.lastOrNull()
+                        val pendingList = pendingInteractionDao.get().getPendingByType(
+                            artifactId = targetUid,
+                            userId = userId,
+                            type = InteractionType.IGNORE
+                        )
+                        val latestPending = pendingList.lastOrNull()
 
-                    when (change.type) {
-                        DocumentChange.Type.ADDED, DocumentChange.Type.MODIFIED -> {
-                            if (latestPending != null && latestPending.action == InteractionAction.REMOVE) {
-                                ArtifactLogger.i(
-                                    DiagnosticCategory.SYNC,
-                                    "INBOUND_IGNORE_SNAPSHOT_SUPPRESSED",
-                                    mapOf(
-                                        "userId" to userId,
-                                        "targetUid" to targetUid,
-                                        "reason" to "Pending local UNIGNORE (REMOVE) takes precedence"
+                        when (change.type) {
+                            DocumentChange.Type.ADDED, DocumentChange.Type.MODIFIED -> {
+                                if (latestPending != null && latestPending.action == InteractionAction.REMOVE) {
+                                    ArtifactLogger.i(
+                                        DiagnosticCategory.SYNC,
+                                        "INBOUND_IGNORE_SNAPSHOT_SUPPRESSED",
+                                        mapOf(
+                                            "userId" to userId,
+                                            "targetUid" to targetUid,
+                                            "reason" to "Pending local UNIGNORE (REMOVE) takes precedence"
+                                        )
                                     )
-                                )
-                            } else {
-                                ignoredUserDao.get().insert(IgnoredUserEntity(ownerUserId = userId, userId = targetUid))
+                                } else {
+                                    ignoredUserDao.get().insert(IgnoredUserEntity(ownerUserId = userId, userId = targetUid))
+                                }
                             }
-                        }
-                        DocumentChange.Type.REMOVED -> {
-                            if (latestPending != null && latestPending.action == InteractionAction.ADD) {
-                                ArtifactLogger.i(
-                                    DiagnosticCategory.SYNC,
-                                    "INBOUND_UNIGNORE_SNAPSHOT_SUPPRESSED",
-                                    mapOf(
-                                        "userId" to userId,
-                                        "targetUid" to targetUid,
-                                        "reason" to "Pending local IGNORE (ADD) takes precedence"
+                            DocumentChange.Type.REMOVED -> {
+                                if (latestPending != null && latestPending.action == InteractionAction.ADD) {
+                                    ArtifactLogger.i(
+                                        DiagnosticCategory.SYNC,
+                                        "INBOUND_UNIGNORE_SNAPSHOT_SUPPRESSED",
+                                        mapOf(
+                                            "userId" to userId,
+                                            "targetUid" to targetUid,
+                                            "reason" to "Pending local IGNORE (ADD) takes precedence"
+                                        )
                                     )
-                                )
-                            } else {
-                                ignoredUserDao.get().delete(targetUid, userId)
+                                } else {
+                                    ignoredUserDao.get().delete(targetUid, userId)
+                                }
                             }
                         }
                     }
                 }
+            }
+            if (coordinator != null) {
+                coordinator.withAccess { transactionBlock() }
+            } else {
+                transactionBlock()
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e

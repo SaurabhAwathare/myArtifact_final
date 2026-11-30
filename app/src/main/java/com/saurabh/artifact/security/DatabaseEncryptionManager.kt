@@ -37,6 +37,7 @@ import javax.inject.Singleton
 sealed class PreloadResult {
     data object Success : PreloadResult()
     data object RecoveryRequired : PreloadResult()
+    data object UnwrappedDatabaseRestored : PreloadResult()
     data object InitialSetup : PreloadResult()
     data class FatalFailure(val throwable: Throwable) : PreloadResult()
 }
@@ -115,17 +116,26 @@ class DatabaseEncryptionManager @Inject constructor(
         }
 
         try {
+            val dbFile = context.getDatabasePath("artifact_db")
+            val dbExists = dbFile.exists()
+
             val prefs = dataStore.data.first()
             val encryptedPassphrase = prefs[DB_PASSPHRASE_KEY]
             val recoveryWrapper = prefs[RECOVERY_WRAPPER_KEY] ?: prefs.asMap().keys.firstOrNull { it.name.startsWith("recovery_passphrase_wrapper") }
 
             if (encryptedPassphrase == null) {
-                // If no passphrase but a recovery wrapper exists, this is a restore state
+                // If no passphrase but a recovery wrapper exists, this is a restore state requiring recovery
                 if (recoveryWrapper != null) {
                     return@withContext PreloadResult.RecoveryRequired
                 }
                 
-                // Pure new installation
+                // If an existing database file is present on disk without passphrase/wrapper preferences
+                if (dbExists) {
+                    diagnosticLogger.warn(DiagnosticCategory.SECURITY, "DB_UNWRAPPED_DATABASE_FOUND_MISSING_PASSPHRASE")
+                    return@withContext PreloadResult.UnwrappedDatabaseRestored
+                }
+
+                // Pure new installation with no database file on disk
                 val newPassphrase = generateAndStoreNewPassphrase()
                 synchronized(passphraseLock) {
                     if (isLocked) {
@@ -148,6 +158,9 @@ class DatabaseEncryptionManager @Inject constructor(
                     // If we have a recovery wrapper, offer recovery instead of wiping
                     if (recoveryWrapper != null) {
                         return@withContext PreloadResult.RecoveryRequired
+                    }
+                    if (dbExists) {
+                        return@withContext PreloadResult.UnwrappedDatabaseRestored
                     }
                     val newPassphrase = generateAndStoreNewPassphrase()
                     synchronized(passphraseLock) {
@@ -176,7 +189,11 @@ class DatabaseEncryptionManager @Inject constructor(
                     return@withContext PreloadResult.RecoveryRequired
                 }
                 
-                // Legacy / No recovery phrase saved: Fallback to renaming and fresh start.
+                if (dbExists) {
+                    return@withContext PreloadResult.UnwrappedDatabaseRestored
+                }
+
+                // Pure new installation or missing file: Fallback to generating new passphrase.
                 val newPassphrase = generateAndStoreNewPassphrase()
                 synchronized(passphraseLock) {
                     cachedPassphrase = newPassphrase
@@ -198,10 +215,25 @@ class DatabaseEncryptionManager @Inject constructor(
     suspend fun tryRecovery(uid: String?, mnemonic: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val prefs = dataStore.data.first()
-            val userKey = if (uid != null) userWrapperKey(uid) else null
-            val wrapper = (userKey?.let { prefs[it] }) ?: prefs[RECOVERY_WRAPPER_KEY] 
-                ?: return@withContext Result.failure(IllegalStateException("No recovery wrapper found"))
-            
+            val userKey = if (!uid.isNullOrBlank()) userWrapperKey(uid) else null
+            val hasAnyUidKey = prefs.asMap().keys.any { it.name.startsWith("recovery_passphrase_wrapper_") }
+            val wrapper: String? = when {
+                userKey != null && prefs[userKey] != null -> prefs[userKey]
+                !hasAnyUidKey && prefs[RECOVERY_WRAPPER_KEY] != null -> prefs[RECOVERY_WRAPPER_KEY]
+                else -> null
+            }
+
+            if (wrapper == null) {
+                val errorMsg = if (uid.isNullOrBlank() && hasAnyUidKey) {
+                    "Account UID required for recovery"
+                } else {
+                    "No recovery wrapper found for specified account"
+                }
+                return@withContext Result.failure(IllegalStateException(errorMsg))
+            }
+
+            val isLegacy = !uid.isNullOrBlank() && userKey != null && prefs[userKey] == null && prefs[RECOVERY_WRAPPER_KEY] != null
+
             // 1. Derive Recovery Key
             val salt = RECOVERY_SALT.toByteArray(Charsets.UTF_8)
             val recoveryKeyBytes = SecurityArchitecture.deriveKey(mnemonic, salt)
@@ -224,13 +256,29 @@ class DatabaseEncryptionManager @Inject constructor(
             }
 
             // Non-destructive legacy migration if applicable
-            if (uid != null && userKey != null && prefs[userKey] == null && prefs[RECOVERY_WRAPPER_KEY] != null) {
+            if (isLegacy && userKey != null) {
                 try {
+                    // 1. Persist UID-scoped wrapper
                     dataStore.edit { preferences ->
                         preferences[userKey] = wrapper
                         preferences[RECOVERY_VERSION_KEY] = CURRENT_RECOVERY_VERSION
                     }
-                } catch (_: Exception) {}
+                    // 2. Validate UID-scoped wrapper after persist
+                    val updatedPrefs = dataStore.data.first()
+                    val persistedWrapper = updatedPrefs[userKey]
+                    if (persistedWrapper != null) {
+                        val checkBytes = Base64.decode(persistedWrapper, Base64.DEFAULT)
+                        val checkPassphrase = cipher.decrypt(checkBytes, null)
+                        if (validatePassphrase(checkPassphrase)) {
+                            // 3. Only after confirming UID wrapper is valid, remove legacy wrapper
+                            dataStore.edit { preferences ->
+                                preferences.remove(RECOVERY_WRAPPER_KEY)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    diagnosticLogger.warn(DiagnosticCategory.SECURITY, "DB_WRAPPER_MIGRATION_FAILED", mapOf("reason" to (e.message ?: "unknown")))
+                }
             }
             
             diagnosticLogger.info(DiagnosticCategory.SECURITY, "DB_RECOVERY_SUCCESS")
@@ -251,17 +299,16 @@ class DatabaseEncryptionManager @Inject constructor(
     suspend fun validateRecoveryPhrase(uid: String?, mnemonic: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val prefs = dataStore.data.first()
-            val userKey = if (uid != null) userWrapperKey(uid) else null
+            val userKey = if (!uid.isNullOrBlank()) userWrapperKey(uid) else null
             val hasAnyUidKey = prefs.asMap().keys.any { it.name.startsWith("recovery_passphrase_wrapper_") }
-            val wrapper: String = (if (userKey != null && prefs[userKey] != null) {
-                prefs[userKey]
-            } else if (!hasAnyUidKey) {
-                prefs[RECOVERY_WRAPPER_KEY]
-            } else {
-                null
-            }) ?: return@withContext false
+            val wrapper: String? = when {
+                userKey != null && prefs[userKey] != null -> prefs[userKey]
+                !hasAnyUidKey && prefs[RECOVERY_WRAPPER_KEY] != null -> prefs[RECOVERY_WRAPPER_KEY]
+                else -> null
+            }
+            if (wrapper == null) return@withContext false
 
-            val isLegacy = userKey != null && prefs[userKey] == null && prefs[RECOVERY_WRAPPER_KEY] != null
+            val isLegacy = !uid.isNullOrBlank() && userKey != null && prefs[userKey] == null && prefs[RECOVERY_WRAPPER_KEY] != null
 
             val salt = RECOVERY_SALT.toByteArray(Charsets.UTF_8)
             val recoveryKeyBytes = SecurityArchitecture.deriveKey(mnemonic, salt)
@@ -271,7 +318,7 @@ class DatabaseEncryptionManager @Inject constructor(
             val isValid = validatePassphrase(rawPassphrase)
 
             // NON-DESTRUCTIVE LEGACY MIGRATION (Safety Condition 3)
-            if (isValid && isLegacy && uid != null && userKey != null) {
+            if (isValid && isLegacy && userKey != null) {
                 try {
                     // 1. Persist UID-scoped wrapper
                     dataStore.edit { preferences ->

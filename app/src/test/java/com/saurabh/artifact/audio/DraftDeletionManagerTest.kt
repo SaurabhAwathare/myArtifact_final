@@ -55,7 +55,7 @@ class DraftDeletionManagerTest {
 
         deletionManager.performPhysicalPurge(draft)
 
-        verify {
+        coVerify {
             storageManager.deleteDirectoryRecursively(draftDir)
             storageManager.deleteSecurely(match { it.absolutePath == legacyFile.absolutePath })
         }

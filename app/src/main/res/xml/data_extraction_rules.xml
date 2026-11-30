@@ -22,6 +22,7 @@
         <!-- Device transfer includes all preferences for a seamless move -->
         <include domain="database" path="artifact_db"/>
         <include domain="file" path="datastore/"/>
+        <exclude domain="file" path="datastore/backup_security.preferences_pb"/>
 
         <!-- Audio and metadata are excluded by omission in device-transfer -->
     </device-transfer>

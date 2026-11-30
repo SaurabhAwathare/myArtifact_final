@@ -4,6 +4,8 @@ import android.util.Log
 import com.saurabh.artifact.data.local.ArtifactDraftEntity
 import com.saurabh.artifact.util.StorageManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -35,6 +37,7 @@ class DraftDeletionManager @Inject constructor(
         ).map { File(it) }
         
         legacyFiles.forEach { file ->
+            currentCoroutineContext().ensureActive()
             if (file.exists() && !file.absolutePath.startsWith(draftDir.absolutePath)) {
                 storageManager.deleteSecurely(file)
             }

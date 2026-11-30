@@ -105,7 +105,7 @@ class LocalDraftManager @Inject constructor(
      * @param allDrafts List of all valid drafts currently in the database.
      * @param gracePeriodMs Files created within this duration will not be deleted (default 2 hours).
      */
-    fun reconcileStorage(
+    suspend fun reconcileStorage(
         allDrafts: List<com.saurabh.artifact.data.local.ArtifactDraftEntity>,
         gracePeriodMs: Long = RetentionPolicy.RECONCILIATION_GRACE_PERIOD_MS
     ) {

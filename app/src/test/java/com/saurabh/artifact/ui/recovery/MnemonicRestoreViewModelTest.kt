@@ -36,7 +36,7 @@ class MnemonicRestoreViewModelTest {
 
     @Test
     fun `attemptRecovery success transitions to Success state`() = runTest {
-        coEvery { encryptionManager.tryRecovery(any()) } returns Result.success(Unit)
+        coEvery { encryptionManager.tryRecovery(any(), any()) } returns Result.success(Unit)
         
         viewModel.onMnemonicChange("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
         
@@ -51,7 +51,7 @@ class MnemonicRestoreViewModelTest {
     @Test
     fun `attemptRecovery failure transitions to Error state`() = runTest {
         val errorMessage = "Invalid phrase"
-        coEvery { encryptionManager.tryRecovery(any()) } returns Result.failure(Exception(errorMessage))
+        coEvery { encryptionManager.tryRecovery(any(), any()) } returns Result.failure(Exception(errorMessage))
         
         viewModel.onMnemonicChange("wrong phrase")
         viewModel.attemptRecovery {}

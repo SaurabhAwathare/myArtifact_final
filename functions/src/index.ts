@@ -4620,21 +4620,32 @@ export const deleteArtifact = functions
     const db = admin.firestore();
 
     try {
+      // Fetch Admin Status
+      const adminSnap = await db.collection("users").doc(callerUid).collection("private").doc("settings").get();
+      const isAdmin = adminSnap.exists && adminSnap.data()?.isAdmin === true;
+
       // 3. Fetch Artifact Document
       const artifactRef = db.collection("artifacts").doc(cleanArtifactId);
       const artifactSnap = await artifactRef.get();
 
-      // Idempotency: If artifact does not exist, return success / already deleted
+      // Missing Document Handling: Ownership cannot be established from missing document itself.
       if (!artifactSnap.exists) {
-        return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+        // Check authoritative migration_audit binding
+        const auditSnap = await db.collection("migration_audit").doc(`artifacts_${cleanArtifactId}`).get();
+        if (auditSnap.exists) {
+          const originalUid = auditSnap.data()?.originalUid || auditSnap.data()?.userId;
+          if (originalUid && typeof originalUid === "string" && originalUid.trim() === callerUid) {
+            return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+          }
+        }
+        if (isAdmin) {
+          return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+        }
+        logger.warn(`DELETE_ARTIFACT_MISSING_DOC_UNVERIFIED | ArtifactID=${cleanArtifactId} | Caller=${callerUid}`);
+        throw new functions.https.HttpsError("permission-denied", "Unauthorized: You do not own this reflection.");
       }
 
       const artifactData = artifactSnap.data() || {};
-
-      // Check existing status: If already DELETED, idempotent success
-      if (artifactData.status === "DELETED") {
-        return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
-      }
 
       // 4. Server-Side Ownership Resolution
       let resolvedOwnerUid: string | null = null;
@@ -4673,10 +4684,6 @@ export const deleteArtifact = functions
         }
       }
 
-      // Admin Check
-      const adminSnap = await db.collection("users").doc(callerUid).collection("private").doc("settings").get();
-      const isAdmin = adminSnap.exists && adminSnap.data()?.isAdmin === true;
-
       // Conflict Check: If canonical userId exists on document, it is strictly authoritative.
       // If canonical userId is present and differs from callerUid, even if caller claims persona mapping, fail safely.
       if (artifactData.userId && typeof artifactData.userId === "string" && artifactData.userId.trim().length > 0) {
@@ -4692,7 +4699,13 @@ export const deleteArtifact = functions
         throw new functions.https.HttpsError("permission-denied", "Unauthorized: You do not own this reflection.");
       }
 
-      // 5. Soft Delete Execution via Admin SDK (Triggers onArtifactCleanupTrigger)
+      // 5. Check Idempotency AFTER Authorization Verification
+      if (artifactData.status === "DELETED") {
+        logger.info(`DELETE_ARTIFACT_ALREADY_DELETED_OWNER_CONFIRMED | ArtifactID=${cleanArtifactId} | Caller=${callerUid}`);
+        return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+      }
+
+      // 6. Soft Delete Execution via Admin SDK (Triggers onArtifactCleanupTrigger)
       await artifactRef.update({
         status: "DELETED",
         isPublic: false,

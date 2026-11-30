@@ -710,6 +710,7 @@ class ArtifactRepository @Inject constructor(
             remoteMediator = ArtifactRemoteMediator(
                 firestore = firestore, 
                 database = database.get(), 
+                artifactDao = artifactDao.get(),
                 emotion = emotion
             )
         ) { 

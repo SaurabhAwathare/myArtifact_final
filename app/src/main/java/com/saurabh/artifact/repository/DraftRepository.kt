@@ -25,8 +25,19 @@ class DraftRepository @Inject constructor(
     private val uploadTaskDao: Lazy<UploadTaskDao>,
     private val draftsDatabase: Lazy<AppDatabase>,
     private val draftToArtifactMapper: DraftToArtifactMapper,
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T {
+        val coordinator = databaseAccessCoordinator?.get()
+        return if (coordinator != null) {
+            coordinator.withAccess {
+                draftsDatabase.get().withTransaction { block() }
+            }
+        } else {
+            draftsDatabase.get().withTransaction { block() }
+        }
+    }
     suspend fun getDraft(id: String): Result<ArtifactDraftEntity> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
@@ -159,7 +170,7 @@ class DraftRepository @Inject constructor(
     suspend fun prepareForPublishing(draftId: String, initialStatus: SyncStatus): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 val draft = draftDao.get().getDraftById(draftId, userId) ?: throw Exception("Draft not found")
                 
                 // Concurrency Defense: Check for an existing active ownership lock.
@@ -209,7 +220,7 @@ class DraftRepository @Inject constructor(
     suspend fun updateDraft(draftId: String, transform: (ArtifactDraftEntity) -> ArtifactDraftEntity): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 draftDao.get().getDraftById(draftId, userId)?.let { draft ->
                     val updated = transform(draft)
                     draftDao.get().update(updated)
@@ -224,7 +235,7 @@ class DraftRepository @Inject constructor(
     suspend fun updateStatus(draftId: String, transform: (DraftStatus) -> DraftStatus): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 draftDao.get().getDraftById(draftId, userId)?.let { draft ->
                     val newStatus = transform(draft.status)
                     draftDao.get().updateStatus(draftId, userId, newStatus)
@@ -239,7 +250,7 @@ class DraftRepository @Inject constructor(
     suspend fun updateUploadProgress(draftId: String, uploaded: Long, total: Long, sessionUri: String?): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 uploadTaskDao.get().updateProgress(draftId, uploaded, total, sessionUri)
                 draftDao.get().updateSyncProgress(draftId, userId, uploaded, total, sessionUri)
             }
@@ -252,7 +263,7 @@ class DraftRepository @Inject constructor(
     suspend fun updateUploadStatus(draftId: String, status: SyncStatus): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 uploadTaskDao.get().updateStatus(draftId, status)
                 // Synchronize with Draft status for UI observers that look at the draft directly
                 draftDao.get().getDraftById(draftId, userId)?.let { draft ->
@@ -268,7 +279,7 @@ class DraftRepository @Inject constructor(
     suspend fun updateUploadedAudioUrl(draftId: String, url: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 draftDao.get().updateUploadCheckpoint(draftId, userId, url)
                 uploadTaskDao.get().updateAudioUrl(draftId, url)
             }
@@ -295,7 +306,7 @@ class DraftRepository @Inject constructor(
     suspend fun invalidateUploadSession(draftId: String, version: Int): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 draftDao.get().invalidateUploadSession(draftId, userId, version)
                 uploadTaskDao.get().invalidateTask(draftId, SyncStatus.Queued)
             }
@@ -308,7 +319,7 @@ class DraftRepository @Inject constructor(
     suspend fun markAsPublished(draftId: String, remoteId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
+            runInTransaction {
                 draftDao.get().markAsPublished(draftId, userId, remoteId)
                 uploadTaskDao.get().deleteByDraftId(draftId)
             }

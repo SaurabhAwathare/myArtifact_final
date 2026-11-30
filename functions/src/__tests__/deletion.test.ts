@@ -376,14 +376,14 @@ describe("Account Deletion Pipeline", () => {
       expect(mockDoc.update).not.toHaveBeenCalled();
     });
 
-    it("TEST 7: Artifact does not exist -> idempotent success / already deleted response", async () => {
-      const callerUid = "user_123";
-      const artifactId = "non_existent_art";
+    it("TEST 7A: Owner retries an already-DELETED Artifact -> idempotent success", async () => {
+      const callerUid = "user_owner_123";
+      const artifactId = "art_already_deleted";
       const wrapped = testEnv.wrap(myFunctions.deleteArtifact);
 
       mockFirestore.doc.mockImplementation((path: string) => {
         if (path === `artifacts/${artifactId}`) {
-          return makeSnap(false, null, path);
+          return makeSnap(true, { userId: callerUid, status: "DELETED" }, path);
         }
         if (path === `users/${callerUid}/private/settings`) {
           return makeSnap(true, { activeSessionId: "session_123" }, path);
@@ -393,6 +393,65 @@ describe("Account Deletion Pipeline", () => {
 
       const res = await wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
       expect(res).toEqual({ status: "SUCCESS", message: "Artifact already deleted.", artifactId });
+    });
+
+    it("TEST 7B: User B calls deleteArtifact on User A's already-DELETED Artifact -> permission-denied (Authorization before Idempotency)", async () => {
+      const userA = "user_A_owner";
+      const userB = "user_B_attacker";
+      const artifactId = "art_user_A_deleted";
+      const wrapped = testEnv.wrap(myFunctions.deleteArtifact);
+
+      mockFirestore.doc.mockImplementation((path: string) => {
+        if (path === `artifacts/${artifactId}`) {
+          return makeSnap(true, { userId: userA, status: "DELETED" }, path);
+        }
+        if (path === `users/${userB}/private/settings`) {
+          return makeSnap(true, { activeSessionId: "session_B" }, path);
+        }
+        return makeSnap(false, {}, path);
+      });
+
+      await expect(wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: userB, token: { activeSessionId: "session_B" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
+    });
+
+    it("TEST 7C: Missing Artifact document with matching migration_audit record -> idempotent success for owner", async () => {
+      const callerUid = "user_123";
+      const artifactId = "non_existent_art";
+      const wrapped = testEnv.wrap(myFunctions.deleteArtifact);
+
+      mockFirestore.doc.mockImplementation((path: string) => {
+        if (path === `artifacts/${artifactId}`) {
+          return makeSnap(false, null, path);
+        }
+        if (path === `migration_audit/artifacts_${artifactId}`) {
+          return makeSnap(true, { originalUid: callerUid }, path);
+        }
+        if (path === `users/${callerUid}/private/settings`) {
+          return makeSnap(true, { activeSessionId: "session_123" }, path);
+        }
+        return makeSnap(false, {}, path);
+      });
+
+      const res = await wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
+      expect(res).toEqual({ status: "SUCCESS", message: "Artifact already deleted.", artifactId });
+    });
+
+    it("TEST 7D: Missing Artifact document without ownership proof -> permission-denied (fail closed)", async () => {
+      const callerUid = "user_unverified";
+      const artifactId = "missing_art_unverified";
+      const wrapped = testEnv.wrap(myFunctions.deleteArtifact);
+
+      mockFirestore.doc.mockImplementation((path: string) => {
+        if (path === `artifacts/${artifactId}`) {
+          return makeSnap(false, null, path);
+        }
+        if (path === `users/${callerUid}/private/settings`) {
+          return makeSnap(true, { activeSessionId: "session_unverified" }, path);
+        }
+        return makeSnap(false, {}, path);
+      });
+
+      await expect(wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: callerUid, token: { activeSessionId: "session_unverified" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
     });
 
     it("TEST 8: Unauthenticated caller -> unauthenticated", async () => {

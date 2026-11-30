@@ -38,7 +38,8 @@ class RecordingRepository @Inject constructor(
     private val userSessionManager: UserSessionManager,
     private val draftsDatabase: dagger.Lazy<com.saurabh.artifact.data.local.AppDatabase>,
     private val diagnosticLogger: DiagnosticLogger,
-    private val publishingOrchestrator: Lazy<PublishingOrchestrator>
+    private val publishingOrchestrator: Lazy<PublishingOrchestrator>,
+    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     
     suspend fun createDraft(
@@ -298,29 +299,37 @@ class RecordingRepository @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
-            draftsDatabase.get().withTransaction {
-                val existing = draftDao.get().getDraftById(id, userId) ?: throw Exception("Draft not found")
+            val coordinator = databaseAccessCoordinator?.get()
+            val transactionBlock = suspend {
+                draftsDatabase.get().withTransaction {
+                    val existing = draftDao.get().getDraftById(id, userId) ?: throw Exception("Draft not found")
 
-                // Idempotency check: Don't regress or duplicate work if data already matches
-                val isSameState = existing.lifecycle == targetLifecycle && 
-                                 existing.durationMs == durationMs && 
-                                 existing.durableBytes == durableBytes
-                
-                if (isSameState) return@withTransaction
+                    // Idempotency check: Don't regress or duplicate work if data already matches
+                    val isSameState = existing.lifecycle == targetLifecycle && 
+                                     existing.durationMs == durationMs && 
+                                     existing.durableBytes == durableBytes
+                    
+                    if (isSameState) return@withTransaction
 
-                if (!existing.lifecycle.canTransitionTo(targetLifecycle)) {
-                    // Block the transition if it's a regression
-                    throw Exception("Cannot finalize recording: Invalid transition from ${existing.lifecycle} to $targetLifecycle")
+                    if (!existing.lifecycle.canTransitionTo(targetLifecycle)) {
+                        // Block the transition if it's a regression
+                        throw Exception("Cannot finalize recording: Invalid transition from ${existing.lifecycle} to $targetLifecycle")
+                    }
+
+                    // Update all finalization fields together
+                    val updated = existing.copy(
+                        durationMs = durationMs,
+                        durableBytes = durableBytes,
+                        lifecycle = targetLifecycle,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    draftDao.get().update(updated)
                 }
-
-                // Update all finalization fields together
-                val updated = existing.copy(
-                    durationMs = durationMs,
-                    durableBytes = durableBytes,
-                    lifecycle = targetLifecycle,
-                    updatedAt = System.currentTimeMillis()
-                )
-                draftDao.get().update(updated)
+            }
+            if (coordinator != null) {
+                coordinator.withAccess { transactionBlock() }
+            } else {
+                transactionBlock()
             }
             Result.success(Unit)
         } catch (e: Exception) {

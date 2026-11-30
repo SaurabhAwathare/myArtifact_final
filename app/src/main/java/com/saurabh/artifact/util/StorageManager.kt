@@ -5,6 +5,8 @@ import android.os.Environment
 import android.os.StatFs
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
@@ -119,45 +121,57 @@ class StorageManager @Inject constructor(
     /**
      * Deletes a directory and all its contents recursively.
      */
-    fun deleteDirectoryRecursively(dir: File): Boolean {
+    suspend fun deleteDirectoryRecursively(dir: File): Boolean {
+        currentCoroutineContext().ensureActive()
         if (!dir.exists()) return true
         if (dir.isDirectory) {
             val children = dir.listFiles()
             if (children != null) {
                 for (child in children) {
+                    currentCoroutineContext().ensureActive()
                     deleteDirectoryRecursively(child)
                 }
             }
         }
+        currentCoroutineContext().ensureActive()
         return dir.delete()
     }
 
     /**
      * Securely deletes a file from internal storage.
      */
-    fun deleteSecurely(file: File): Boolean {
+    suspend fun deleteSecurely(file: File): Boolean {
+        currentCoroutineContext().ensureActive()
         if (!file.exists()) return true
         
         // Overwriting with zeros before deletion for basic anti-forensics (best effort)
         try {
             if (file.canWrite() && file.isFile) {
                 val length = file.length()
-                val fos = file.outputStream()
                 val buffer = ByteArray(4096)
                 var remaining = length
-                while (remaining > 0) {
-                    val toWrite = remaining.coerceAtMost(buffer.size.toLong()).toInt()
-                    fos.write(buffer, 0, toWrite)
-                    remaining -= toWrite
+                file.outputStream().use { fos ->
+                    while (remaining > 0) {
+                        currentCoroutineContext().ensureActive()
+                        val toWrite = remaining.coerceAtMost(buffer.size.toLong()).toInt()
+                        fos.write(buffer, 0, toWrite)
+                        remaining -= toWrite
+                    }
+                    fos.flush()
                 }
-                fos.flush()
-                fos.close()
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e("StorageManager", "Failed to securely overwrite file.")
         }
         
-        return file.delete()
+        currentCoroutineContext().ensureActive()
+        var deleted = file.delete()
+        if (!deleted && file.exists()) {
+            kotlinx.coroutines.delay(50L)
+            deleted = file.delete()
+        }
+        return deleted
     }
 
     /**
@@ -181,7 +195,7 @@ class StorageManager @Inject constructor(
      * Uses a whitelisting approach for cache directories to avoid deleting 
      * infrastructure or third-party cache (like image_cache or media_cache).
      */
-    fun clearUserStorage(preserveDrafts: Boolean = true): StorageCleanupResult {
+    suspend fun clearUserStorage(preserveDrafts: Boolean = true): StorageCleanupResult {
         val deleted = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val failures = mutableListOf<CleanupFailure>()
@@ -210,6 +224,7 @@ class StorageManager @Inject constructor(
 
         targets.forEach { (name, dir) ->
             try {
+                currentCoroutineContext().ensureActive()
                 if (!dir.exists()) {
                     skipped.add(name)
                     return@forEach
@@ -221,6 +236,7 @@ class StorageManager @Inject constructor(
                     failures.add(CleanupFailure(name, "Delete operation returned false"))
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.e("StorageManager", "Failed to clear directory.")
                 failures.add(CleanupFailure(name, "Clear failed"))
             }
@@ -230,6 +246,7 @@ class StorageManager @Inject constructor(
         // Cleanup decrypted files that might have been orphaned in the root cacheDir in previous versions
         try {
             context.cacheDir.listFiles()?.forEach { file ->
+                currentCoroutineContext().ensureActive()
                 if (file.name.startsWith("decrypted_") && file.name.endsWith(".m4a")) {
                     if (file.delete()) {
                         deleted.add("Legacy Root Cache: ${file.name}")
@@ -237,12 +254,14 @@ class StorageManager @Inject constructor(
                 }
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e("StorageManager", "Failed to perform legacy root cache sweep", e)
         }
 
         // Also clear external cache if it exists
         try {
             context.externalCacheDir?.let { dir ->
+                currentCoroutineContext().ensureActive()
                 if (dir.exists()) {
                     if (deleteDirectoryRecursively(dir)) {
                         deleted.add("External Cache")
@@ -254,6 +273,7 @@ class StorageManager @Inject constructor(
                 }
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e("StorageManager", "Failed to clear external cache")
             failures.add(CleanupFailure("External Cache", "Clear failed"))
         }

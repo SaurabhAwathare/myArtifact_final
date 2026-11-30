@@ -20,6 +20,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -48,12 +49,18 @@ class ArtifactCleanupManager @Inject constructor(
      * Resumes any cleanups that were interrupted by process death or reboot.
      * Should be called on application startup.
      */
-    fun resumeUnfinishedCleanups() {
-        managerScope.launch {
+    fun resumeUnfinishedCleanups(): Job {
+        return managerScope.launch {
             try {
-                val unfinished = draftDao.get().getUnfinishedCleanups()
+                authRepository.awaitAuthRestoration(10_000L)
+                val userId = authRepository.currentUserId
+                if (userId.isEmpty()) {
+                    ArtifactLogger.w(DiagnosticCategory.WORKMANAGER, "CLEANUP_RESUME_SKIPPED", mapOf("reason" to "no_authenticated_user"))
+                    return@launch
+                }
+                val unfinished = draftDao.get().getUnfinishedCleanups(userId)
                 unfinished.forEach { draft ->
-                    ArtifactLogger.i(DiagnosticCategory.WORKMANAGER, "CLEANUP_RESUMING", mapOf("draftId" to draft.id))
+                    ArtifactLogger.i(DiagnosticCategory.WORKMANAGER, "CLEANUP_RESUMING", mapOf("draftId" to draft.id, "userId" to userId))
                     // Recover intent: If it was PENDING and has a remote ID, it was likely a manual delete.
                     // But to be fail-safe, we only purge remote if we are absolutely sure.
                     // Since deleteArtifact() now schedules with purgeRemote=true, 

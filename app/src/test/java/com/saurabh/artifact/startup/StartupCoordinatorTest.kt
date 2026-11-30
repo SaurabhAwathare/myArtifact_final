@@ -35,6 +35,7 @@ import com.google.firebase.FirebaseException
 import com.saurabh.artifact.security.PreloadResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,6 +50,7 @@ class StartupCoordinatorTest {
     private val userSessionManager = mockk<UserSessionManager>(relaxed = true)
     private val logoutCoordinator = mockk<LogoutCoordinator>(relaxed = true)
     private val qualifiedPlayRepository = mockk<com.saurabh.artifact.repository.QualifiedPlayRepository>(relaxed = true)
+    private val databaseAccessCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
     
     private val firebaseAppCheck = mockk<FirebaseAppCheck>()
     private val googleApiAvailability = mockk<GoogleApiAvailability>()
@@ -63,6 +65,8 @@ class StartupCoordinatorTest {
         every { Log.i(any(), any()) } returns 0
         every { Log.w(any<String>(), any<String>()) } returns 0
         every { Log.e(any(), any()) } returns 0
+
+        every { databaseAccessCoordinator.openSession(any(), any()) } returns true
 
         mockkStatic(TextUtils::class)
         every { TextUtils.isEmpty(any()) } answers { firstArg<CharSequence?>().isNullOrEmpty() }
@@ -107,7 +111,8 @@ class StartupCoordinatorTest {
             maintenanceRepository,
             userSessionManager,
             { logoutCoordinator },
-            { qualifiedPlayRepository }
+            { qualifiedPlayRepository },
+            { databaseAccessCoordinator }
         )
     }
 
@@ -438,5 +443,257 @@ class StartupCoordinatorTest {
             qualifiedPlayRepository.deletePlaysForUser(pendingUid)
             maintenanceRepository.setPendingDeletion(null)
         }
+    }
+
+    @Test
+    fun `cold start when openSession returns false aborts startup without signaling database readiness`() = runTest(testDispatcher) {
+        val mockCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockCoordinator.openSession(any(), any()) } returns false
+        coEvery { encryptionManager.preload() } returns PreloadResult.Success
+        coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
+
+        val startupWithCoordinator = StartupCoordinator(
+            context,
+            workManager,
+            encryptionManager,
+            environmentProvider,
+            { cleanupManager },
+            maintenanceRepository,
+            userSessionManager,
+            { logoutCoordinator },
+            { qualifiedPlayRepository },
+            { mockCoordinator }
+        )
+
+        startupWithCoordinator.start()
+        advanceUntilIdle()
+
+        assertEquals(false, startupWithCoordinator.readyComponents.value.contains(StartupComponent.DATABASE))
+        assertEquals(false, startupWithCoordinator.readyComponents.value.contains(StartupComponent.CORE))
+        assertEquals(StartupStage.ARRIVAL, startupWithCoordinator.stage.value)
+        assert(startupWithCoordinator.terminalError.value is StartupSessionAdmissionException)
+        verify(exactly = 0) { encryptionManager.unlockForSession() }
+    }
+
+    @Test
+    fun `warm start when openSession returns false aborts startup without signaling database readiness`() = runTest(testDispatcher) {
+        val mockCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockCoordinator.openSession(any(), any()) } returns true
+        coEvery { encryptionManager.preload() } returns PreloadResult.Success
+        coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
+
+        val startupWithCoordinator = StartupCoordinator(
+            context,
+            workManager,
+            encryptionManager,
+            environmentProvider,
+            { cleanupManager },
+            maintenanceRepository,
+            userSessionManager,
+            { logoutCoordinator },
+            { qualifiedPlayRepository },
+            { mockCoordinator }
+        )
+
+        // Initial cold start succeeds to STABLE
+        startupWithCoordinator.start()
+        startupWithCoordinator.emitReadiness(StartupComponent.AUTH)
+        advanceUntilIdle()
+        assertEquals(StartupStage.STABLE, startupWithCoordinator.stage.value)
+
+        // Now mock openSession to return false on warm start
+        every { mockCoordinator.openSession(any(), any()) } returns false
+
+        val isStartedField = startupWithCoordinator.javaClass.getDeclaredField("isStarted")
+        isStartedField.isAccessible = true
+        isStartedField.set(startupWithCoordinator, false)
+
+        startupWithCoordinator.start()
+        advanceUntilIdle()
+
+        assert(startupWithCoordinator.terminalError.value is StartupSessionAdmissionException)
+        verify(exactly = 1) { encryptionManager.unlockForSession() } // Only from initial cold start
+    }
+
+    @Test
+    fun `cold-start admission rejection does not log STARTUP_SUCCESS and records explicit outcome`() = runTest(testDispatcher) {
+        val mockLogger = mockk<com.saurabh.artifact.diagnostics.DiagnosticLogger>(relaxed = true)
+        com.saurabh.artifact.diagnostics.ArtifactLogger.init(mockLogger)
+
+        val mockCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockCoordinator.openSession(any(), any()) } returns false
+        coEvery { encryptionManager.preload() } returns PreloadResult.Success
+        coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
+
+        val startupWithCoordinator = StartupCoordinator(
+            context,
+            workManager,
+            encryptionManager,
+            environmentProvider,
+            { cleanupManager },
+            maintenanceRepository,
+            userSessionManager,
+            { logoutCoordinator },
+            { qualifiedPlayRepository },
+            { mockCoordinator }
+        )
+
+        startupWithCoordinator.start()
+        advanceUntilIdle()
+
+        verify(exactly = 0) { mockLogger.log(com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, "STARTUP_SUCCESS", any(), any(), any()) }
+        verify(exactly = 1) { mockLogger.log(com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, "STARTUP_SESSION_OPEN_REJECTED_COLD_START", any(), any(), any()) }
+
+        val error = startupWithCoordinator.terminalError.value
+        assert(error is StartupSessionAdmissionException)
+        assertEquals("Database session admission rejected during cold start.", error?.message)
+    }
+
+    @Test
+    fun `warm-start admission rejection does not log STARTUP_SUCCESS and records explicit outcome`() = runTest(testDispatcher) {
+        val mockLogger = mockk<com.saurabh.artifact.diagnostics.DiagnosticLogger>(relaxed = true)
+        com.saurabh.artifact.diagnostics.ArtifactLogger.init(mockLogger)
+
+        val mockCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockCoordinator.openSession(any(), any()) } returns true
+        coEvery { encryptionManager.preload() } returns PreloadResult.Success
+        coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
+
+        val startupWithCoordinator = StartupCoordinator(
+            context,
+            workManager,
+            encryptionManager,
+            environmentProvider,
+            { cleanupManager },
+            maintenanceRepository,
+            userSessionManager,
+            { logoutCoordinator },
+            { qualifiedPlayRepository },
+            { mockCoordinator }
+        )
+
+        // Initial cold start succeeds to STABLE
+        startupWithCoordinator.start()
+        startupWithCoordinator.emitReadiness(StartupComponent.AUTH)
+        advanceUntilIdle()
+        assertEquals(StartupStage.STABLE, startupWithCoordinator.stage.value)
+
+        // Clear logger verification for initial cold start
+        clearMocks(mockLogger)
+
+        // Mock openSession to return false on warm start
+        every { mockCoordinator.openSession(any(), any()) } returns false
+
+        val isStartedField = startupWithCoordinator.javaClass.getDeclaredField("isStarted")
+        isStartedField.isAccessible = true
+        isStartedField.set(startupWithCoordinator, false)
+
+        startupWithCoordinator.start()
+        advanceUntilIdle()
+
+        verify(exactly = 0) { mockLogger.log(com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, "STARTUP_SUCCESS", any(), any(), any()) }
+        verify(exactly = 1) { mockLogger.log(com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, "STARTUP_SESSION_OPEN_REJECTED_WARM_START", any(), any(), any()) }
+
+        val error = startupWithCoordinator.terminalError.value
+        assert(error is StartupSessionAdmissionException)
+        assertEquals("Database session admission rejected during warm start.", error?.message)
+    }
+
+    @Test
+    fun `awaitComponent unblocks with defined exception outcome when session admission is rejected`() = runTest(testDispatcher) {
+        val mockCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockCoordinator.openSession(any(), any()) } returns false
+        coEvery { encryptionManager.preload() } returns PreloadResult.Success
+        coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
+
+        val startupWithCoordinator = StartupCoordinator(
+            context,
+            workManager,
+            encryptionManager,
+            environmentProvider,
+            { cleanupManager },
+            maintenanceRepository,
+            userSessionManager,
+            { logoutCoordinator },
+            { qualifiedPlayRepository },
+            { mockCoordinator }
+        )
+
+        var dbException: Throwable? = null
+        var coreException: Throwable? = null
+
+        val dbJob = launch {
+            try {
+                startupWithCoordinator.awaitComponent(StartupComponent.DATABASE)
+            } catch (e: Throwable) {
+                dbException = e
+            }
+        }
+
+        val coreJob = launch {
+            try {
+                startupWithCoordinator.awaitComponent(StartupComponent.CORE)
+            } catch (e: Throwable) {
+                coreException = e
+            }
+        }
+
+        startupWithCoordinator.start()
+        advanceUntilIdle()
+
+        assert(dbJob.isCompleted)
+        assert(coreJob.isCompleted)
+        assert(dbException is StartupSessionAdmissionException)
+        assert(coreException is StartupSessionAdmissionException)
+        assertEquals(false, startupWithCoordinator.readyComponents.value.contains(StartupComponent.DATABASE))
+        assertEquals(false, startupWithCoordinator.readyComponents.value.contains(StartupComponent.CORE))
+    }
+
+    @Test
+    fun `reset and retry after session admission rejection restores clean startup execution`() = runTest(testDispatcher) {
+        val mockCoordinator = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockCoordinator.openSession(any(), any()) } returns false
+        coEvery { encryptionManager.preload() } returns PreloadResult.Success
+        coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
+
+        val startupWithCoordinator = StartupCoordinator(
+            context,
+            workManager,
+            encryptionManager,
+            environmentProvider,
+            { cleanupManager },
+            maintenanceRepository,
+            userSessionManager,
+            { logoutCoordinator },
+            { qualifiedPlayRepository },
+            { mockCoordinator }
+        )
+
+        // 1. Initial attempt rejected
+        startupWithCoordinator.start()
+        advanceUntilIdle()
+
+        assert(startupWithCoordinator.terminalError.value is StartupSessionAdmissionException)
+        assertEquals(false, startupWithCoordinator.readyComponents.value.contains(StartupComponent.DATABASE))
+
+        // 2. Reset coordinator state
+        startupWithCoordinator.reset()
+
+        assertEquals(null, startupWithCoordinator.terminalError.value)
+        assertEquals(emptySet<StartupComponent>(), startupWithCoordinator.readyComponents.value)
+        assertEquals(StartupStage.ARRIVAL, startupWithCoordinator.stage.value)
+
+        // 3. Retry after previous session reaches CLOSED (openSession returns true)
+        every { mockCoordinator.openSession(any(), any()) } returns true
+
+        startupWithCoordinator.start()
+        startupWithCoordinator.emitReadiness(StartupComponent.AUTH)
+        advanceUntilIdle()
+
+        assertEquals(null, startupWithCoordinator.terminalError.value)
+        assertEquals(true, startupWithCoordinator.readyComponents.value.contains(StartupComponent.DATABASE))
+        assertEquals(true, startupWithCoordinator.readyComponents.value.contains(StartupComponent.CORE))
+        assertEquals(StartupStage.STABLE, startupWithCoordinator.stage.value)
+        verify(exactly = 1) { encryptionManager.unlockForSession() }
     }
 }

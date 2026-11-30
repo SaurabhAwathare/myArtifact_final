@@ -259,7 +259,27 @@ class PublishingManager @Inject constructor(
         return stackTrace?.lineNumber?.toString() ?: "unknown"
     }
 
+    private fun containsFileNotFoundException(e: Throwable?): Boolean {
+        var current: Throwable? = e
+        val visited = mutableSetOf<Throwable>()
+        while (current != null && visited.add(current)) {
+            if (current is java.io.FileNotFoundException) {
+                return true
+            }
+            if (current is AppError.Unknown) {
+                current = current.original
+            } else {
+                current = try { current.cause } catch (_: Throwable) { null }
+            }
+        }
+        return false
+    }
+
     fun isPermanentError(e: Throwable): Boolean {
+        if (containsFileNotFoundException(e)) {
+            return true
+        }
+
         if (e is AppError.Unknown) {
             return isPermanentError(e.original)
         }
@@ -314,6 +334,9 @@ class PublishingManager @Inject constructor(
     }
 
     fun isNetworkError(e: Throwable): Boolean {
+        if (containsFileNotFoundException(e)) {
+            return false
+        }
         if (e is AppError.Unknown) {
             return isNetworkError(e.original)
         }

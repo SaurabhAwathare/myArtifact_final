@@ -159,6 +159,18 @@ fun AppRoot(
         }
         is AppStartupState.Recovery -> {
             MnemonicRestoreScreen(
+                isUnwrappedWithoutRecovery = false,
+                onSuccess = {
+                    mainViewModel.retryStartup()
+                },
+                onStartFresh = {
+                    mainViewModel.retryStartup()
+                }
+            )
+        }
+        is AppStartupState.UnwrappedDatabase -> {
+            MnemonicRestoreScreen(
+                isUnwrappedWithoutRecovery = true,
                 onSuccess = {
                     mainViewModel.retryStartup()
                 },

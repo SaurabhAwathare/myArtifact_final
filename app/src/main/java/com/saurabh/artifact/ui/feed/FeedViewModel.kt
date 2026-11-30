@@ -32,6 +32,7 @@ import com.saurabh.artifact.service.FeedComposer
 import com.saurabh.artifact.service.PersonalizationEngine
 import com.saurabh.artifact.service.SafetyLevel
 import com.saurabh.artifact.service.FeedSeparatorMapper
+import com.saurabh.artifact.security.AccountRecoveryStatus
 import com.saurabh.artifact.security.DatabaseEncryptionManager
 import com.saurabh.artifact.security.UploadGuard
 import com.saurabh.artifact.startup.StartupCoordinator
@@ -80,7 +81,8 @@ data class FeedUiState(
     val isCrisis: Boolean = false,
     val isRefreshing: Boolean = false,
     val hasNewContent: Boolean = false,
-    val isMnemonicSaved: Boolean = true,
+    val recoveryStatus: AccountRecoveryStatus = AccountRecoveryStatus.UNEVALUATED,
+    val isMnemonicSaved: Boolean = false,
     val atmosphereStatement: String? = null,
     val error: UiError? = null,
 )
@@ -145,29 +147,105 @@ class FeedViewModel @Inject constructor(
     val selectedEmotion = savedStateHandle.getStateFlow<String?>(KEY_SELECTED_EMOTION, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val isMnemonicSavedFlow: Flow<Boolean> = authRepository.currentUser
+    val recoveryStatus: StateFlow<AccountRecoveryStatus> = authRepository.currentUser
         .flatMapLatest { user ->
-            if (user != null) {
-                onboardingManager.isMnemonicSaved(user.uid)
+            val uid = user?.uid?.takeIf { it.isNotBlank() }
+            if (uid == null) {
+                flowOf(AccountRecoveryStatus.UNAVAILABLE)
             } else {
-                onboardingManager.isMnemonicSaved
+                val mnemonicSavedFlow = onboardingManager.isMnemonicSaved(uid)
+                    .map<Boolean, Boolean?> { it }
+                    .retryWhen { cause, attempt ->
+                        if (cause is CancellationException) false
+                        else {
+                            diagnosticLogger.warn(
+                                DiagnosticCategory.SECURITY,
+                                "RECOVERY_STATUS_EVALUATION_FAILED",
+                                mapOf("reason" to (cause.message ?: "unknown"), "source" to "mnemonic", "attempt" to attempt.toString())
+                            )
+                            emit(null)
+                            val backoffMs = if (attempt < 3) {
+                                (100L * (1L shl attempt.toInt())).coerceAtMost(1000L)
+                            } else {
+                                5000L
+                            }
+                            delay(backoffMs)
+                            true
+                        }
+                    }
+                    .catch { e ->
+                        if (e is CancellationException) throw e
+                        emit(null)
+                    }
+
+                val wrapperPresentFlow = if (databaseEncryptionManager != null) {
+                    databaseEncryptionManager.isRecoverySetupForUser(uid)
+                        .map<Boolean, Boolean?> { it }
+                        .retryWhen { cause, attempt ->
+                            if (cause is CancellationException) false
+                            else {
+                                diagnosticLogger.warn(
+                                    DiagnosticCategory.SECURITY,
+                                    "RECOVERY_STATUS_EVALUATION_FAILED",
+                                    mapOf("reason" to (cause.message ?: "unknown"), "source" to "wrapper", "attempt" to attempt.toString())
+                                )
+                                emit(null)
+                                val backoffMs = if (attempt < 3) {
+                                    (100L * (1L shl attempt.toInt())).coerceAtMost(1000L)
+                                } else {
+                                    5000L
+                                }
+                                delay(backoffMs)
+                                true
+                            }
+                        }
+                        .catch { e ->
+                            if (e is CancellationException) throw e
+                            emit(null)
+                        }
+                } else {
+                    flowOf(null)
+                }
+
+                combine(mnemonicSavedFlow, wrapperPresentFlow) { mnemonicSaved, wrapperPresent ->
+                    if (mnemonicSaved == null || wrapperPresent == null) {
+                        AccountRecoveryStatus.UNAVAILABLE
+                    } else if (wrapperPresent && mnemonicSaved) {
+                        AccountRecoveryStatus.CONFIGURED
+                    } else if (!wrapperPresent && !mnemonicSaved) {
+                        AccountRecoveryStatus.SETUP_REQUIRED
+                    } else if (wrapperPresent) {
+                        AccountRecoveryStatus.VALIDATION_REQUIRED
+                    } else {
+                        AccountRecoveryStatus.INCONSISTENT
+                    }
+                }
+            }.onStart {
+                emit(AccountRecoveryStatus.UNEVALUATED)
             }
         }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountRecoveryStatus.UNEVALUATED)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val isMnemonicSavedFlow: Flow<Boolean> = recoveryStatus
+        .map { status -> status == AccountRecoveryStatus.CONFIGURED }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val isMnemonicSaved: StateFlow<Boolean> = isMnemonicSavedFlow
         .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = combine(
         _uiState,
         selectedEmotion,
-        isMnemonicSavedFlow
-    ) { current, emotion, isMnemonicSaved ->
+        recoveryStatus
+    ) { current, emotion, status ->
         current.copy(
             selectedEmotion = emotion,
-            isMnemonicSaved = isMnemonicSaved
+            recoveryStatus = status,
+            isMnemonicSaved = (status == AccountRecoveryStatus.CONFIGURED)
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, FeedUiState())
 

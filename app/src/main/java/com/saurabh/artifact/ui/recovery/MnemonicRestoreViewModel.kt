@@ -24,7 +24,9 @@ sealed class RecoveryUiState {
 @HiltViewModel
 class MnemonicRestoreViewModel @Inject constructor(
     private val encryptionManager: DatabaseEncryptionManager,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val authRepository: com.saurabh.artifact.repository.AuthRepository? = null,
+    private val userSessionManager: com.saurabh.artifact.data.local.UserSessionManager? = null
 ) : ViewModel() {
 
     private val _mnemonic = MutableStateFlow("")
@@ -47,7 +49,14 @@ class MnemonicRestoreViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = RecoveryUiState.Processing
             
-            encryptionManager.tryRecovery(phrase)
+            val uid = try {
+                authRepository?.currentUserId?.ifEmpty { null }
+                    ?: userSessionManager?.getOwningUid()
+            } catch (_: Exception) {
+                null
+            }?.takeIf { it.isNotBlank() }
+
+            encryptionManager.tryRecovery(uid, phrase)
                 .onSuccess {
                     _uiState.value = RecoveryUiState.Success
                     diagnosticLogger.info(DiagnosticCategory.SECURITY, "UI_RECOVERY_SUCCESS")

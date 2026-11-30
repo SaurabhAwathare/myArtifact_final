@@ -89,8 +89,20 @@ open class UserRepository @Inject constructor(
     private val functions: Lazy<FirebaseFunctions> = Lazy { FirebaseFunctions.getInstance() },
     private val authRepository: Lazy<AuthRepository>,
     private val deadLetterInteractionDao: Lazy<DeadLetterInteractionDao> = Lazy { error("DeadLetterInteractionDao not provided") },
-    private val appDatabase: Lazy<com.saurabh.artifact.data.local.AppDatabase> = Lazy { error("AppDatabase not provided") }
+    private val appDatabase: Lazy<com.saurabh.artifact.data.local.AppDatabase> = Lazy { error("AppDatabase not provided") },
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T {
+        val coordinator = databaseAccessCoordinator?.get()
+        return if (coordinator != null) {
+            coordinator.withAccess {
+                appDatabase.get().withTransaction { block() }
+            }
+        } else {
+            appDatabase.get().withTransaction { block() }
+        }
+    }
+
     companion object {
         const val CREATOR_PROFILE_CACHE_TTL_MS: Long = 24 * 60 * 60 * 1000L // 24 hours
     }
@@ -2094,8 +2106,8 @@ open class UserRepository @Inject constructor(
         }
 
         try {
-            // Atomic local persistence within Room transaction
-            appDatabase.get().withTransaction {
+            // Atomic local persistence within Room transaction with admission control
+            runInTransaction {
                 ignoredUserDao.get().insert(
                     com.saurabh.artifact.data.local.IgnoredUserEntity(ownerUserId = currentUserId, userId = resolvedPersonaId)
                 )
@@ -2155,8 +2167,8 @@ open class UserRepository @Inject constructor(
         }
 
         try {
-            // Atomic local persistence within Room transaction
-            appDatabase.get().withTransaction {
+            // Atomic local persistence within Room transaction with admission control
+            runInTransaction {
                 ignoredUserDao.get().delete(resolvedPersonaId, currentUserId)
                 val pending = PendingInteractionEntity(
                     userId = currentUserId,
@@ -2301,8 +2313,8 @@ open class UserRepository @Inject constructor(
 
             val remoteIgnoredUserIds = snapshot.documents.map { it.id }.toSet()
 
-            // Atomic Refresh protecting pending operations
-            appDatabase.get().withTransaction {
+            // Atomic Refresh protecting pending operations with admission control
+            runInTransaction {
                 val pendingIgnores = pendingInteractionDao.get().getPendingForUser(userId)
                     .filter { it.interactionType == InteractionType.IGNORE }
                 val pendingAdds = pendingIgnores.filter { it.action == InteractionAction.ADD }.map { it.artifactId }.toSet()

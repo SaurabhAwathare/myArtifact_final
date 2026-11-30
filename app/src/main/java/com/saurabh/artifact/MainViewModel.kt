@@ -59,6 +59,7 @@ sealed class AppStartupState {
     object Registering : AppStartupState()
     object Rescue : AppStartupState()
     object Recovery : AppStartupState()
+    object UnwrappedDatabase : AppStartupState()
     data class DeletionRecovery(val pendingUid: String) : AppStartupState()
     data class SessionConflict(val activeDeviceName: String) : AppStartupState()
     data class Ready(
@@ -326,6 +327,11 @@ class MainViewModel @Inject constructor(
                         _startupState.value = AppStartupState.Recovery
                         return@launch
                     }
+                    if (result is PreloadResult.UnwrappedDatabaseRestored) {
+                        diagnosticLogger.warn(DiagnosticCategory.STARTUP, "RESTORATION_UNWRAPPED_DB_TRIGGERED")
+                        _startupState.value = AppStartupState.UnwrappedDatabase
+                        return@launch
+                    }
 
                     // Guard 3: Database Readiness
                     startupCoordinator.awaitComponent(StartupComponent.DATABASE)
@@ -502,6 +508,10 @@ class MainViewModel @Inject constructor(
                 val result = startupCoordinator.preloadResult.first { it != null }
                 if (result is PreloadResult.RecoveryRequired) {
                     _startupState.value = AppStartupState.Recovery
+                    return@launch
+                }
+                if (result is PreloadResult.UnwrappedDatabaseRestored) {
+                    _startupState.value = AppStartupState.UnwrappedDatabase
                     return@launch
                 }
 

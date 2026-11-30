@@ -39,6 +39,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 class StartupTimeoutException(message: String) : Exception(message)
+class StartupSessionAdmissionException(message: String) : Exception(message)
 
 /**
  * Defines the technical components that must be ready for the app to function.
@@ -77,7 +78,7 @@ class StartupCoordinator @Inject constructor(
     private val userSessionManager: com.saurabh.artifact.data.local.UserSessionManager,
     private val logoutCoordinator: dagger.Lazy<com.saurabh.artifact.domain.auth.LogoutCoordinator>,
     private val qualifiedPlayRepository: dagger.Lazy<com.saurabh.artifact.repository.QualifiedPlayRepository>,
-    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>
 ) {
     // Secondary constructor for backward compatibility with existing tests
     constructor(
@@ -88,7 +89,8 @@ class StartupCoordinator @Inject constructor(
         cleanupManager: dagger.Lazy<com.saurabh.artifact.audio.ArtifactCleanupManager>,
         maintenanceRepository: com.saurabh.artifact.repository.MaintenanceRepository,
         userSessionManager: com.saurabh.artifact.data.local.UserSessionManager,
-        logoutCoordinator: dagger.Lazy<com.saurabh.artifact.domain.auth.LogoutCoordinator>
+        logoutCoordinator: dagger.Lazy<com.saurabh.artifact.domain.auth.LogoutCoordinator>,
+        databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>
     ) : this(
         context = context,
         workManager = workManager,
@@ -109,7 +111,8 @@ class StartupCoordinator @Inject constructor(
                 override suspend fun deletePlaysForUser(userId: String) = 0
                 override suspend fun reclaimOrphanedSyncs() = 0
             }
-        }
+        },
+        databaseAccessCoordinator = databaseAccessCoordinator
     )
     private val scope = CoroutineScope(
         Dispatchers.Main + 
@@ -124,6 +127,7 @@ class StartupCoordinator @Inject constructor(
     val securityStatus = _securityStatus.asStateFlow()
 
     private val _readyComponents = MutableStateFlow<Set<StartupComponent>>(emptySet())
+    val readyComponents = _readyComponents.asStateFlow()
     
     private val _terminalError = MutableStateFlow<Throwable?>(null)
     val terminalError = _terminalError.asStateFlow()
@@ -180,7 +184,12 @@ class StartupCoordinator @Inject constructor(
      * Suspends until the specified technical component is ready.
      */
     suspend fun awaitComponent(component: StartupComponent) {
-        _readyComponents.first { it.contains(component) }
+        combine(_readyComponents, _terminalError) { readySet, error ->
+            if (error != null) {
+                throw error
+            }
+            readySet.contains(component)
+        }.first { isReady -> isReady }
     }
 
     private suspend fun awaitReadiness(component: StartupComponent) {
@@ -278,7 +287,7 @@ class StartupCoordinator @Inject constructor(
             }
 
             try {
-                withTimeout(GLOBAL_STARTUP_TIMEOUT) {
+                val isSuccessful = withTimeout(GLOBAL_STARTUP_TIMEOUT) {
                     val isWarmStart = _stage.value == StartupStage.STABLE
                     
                     if (isWarmStart) {
@@ -295,14 +304,19 @@ class StartupCoordinator @Inject constructor(
                         awaitAppCheckReadiness()
                         
                         val result = encryptionManager.preload()
-                        if (result is PreloadResult.RecoveryRequired) {
+                        if (result is PreloadResult.RecoveryRequired || result is PreloadResult.UnwrappedDatabaseRestored) {
                             emitReadiness(StartupComponent.CORE)
-                            return@withTimeout
+                            return@withTimeout false
                         }
                         
                         val warmSessionId = try { userSessionManager.localSessionId.first() } catch (_: Exception) { null } ?: UUID.randomUUID().toString()
                         val warmUserId = try { userSessionManager.owningUid.first() } catch (_: Exception) { null } ?: "ANONYMOUS"
-                        databaseAccessCoordinator?.get()?.openSession(warmSessionId, warmUserId)
+                        val warmSessionOpened = databaseAccessCoordinator.get().openSession(warmSessionId, warmUserId)
+                        if (!warmSessionOpened) {
+                            ArtifactLogger.w(DiagnosticCategory.STARTUP, "STARTUP_SESSION_OPEN_REJECTED_WARM_START")
+                            _terminalError.value = StartupSessionAdmissionException("Database session admission rejected during warm start.")
+                            return@withTimeout false
+                        }
                         encryptionManager.unlockForSession()
 
                         emitReadiness(StartupComponent.DATABASE)
@@ -313,6 +327,7 @@ class StartupCoordinator @Inject constructor(
                         delay(200.milliseconds)
                         _stage.value = StartupStage.STABLE
                         StartupTracer.mark("Warm Start Complete")
+                        true
                     } else {
                         // PHASE 1: Mandatory Core Security (Critical for UI and Backend)
                         // Note: initializeAppCheck() must be called in Application.onCreate()
@@ -327,12 +342,12 @@ class StartupCoordinator @Inject constructor(
                         val result = encryptionManager.preload()
                         _preloadResult.value = result
 
-                        if (result is PreloadResult.RecoveryRequired) {
-                            ArtifactLogger.w(DiagnosticCategory.STARTUP, "DATABASE_RECOVERY_REQUIRED")
+                        if (result is PreloadResult.RecoveryRequired || result is PreloadResult.UnwrappedDatabaseRestored) {
+                            ArtifactLogger.w(DiagnosticCategory.STARTUP, "DATABASE_RECOVERY_REQUIRED", mapOf("result" to result.javaClass.simpleName))
                             // UNBLOCK UI: Signal that core technical evaluation is done
                             emitReadiness(StartupComponent.CORE)
                             // Do NOT signal DATABASE readiness yet. UI will handle navigation to Recovery.
-                            return@withTimeout 
+                            return@withTimeout false
                         }
 
                         if (result is PreloadResult.FatalFailure) {
@@ -341,7 +356,12 @@ class StartupCoordinator @Inject constructor(
 
                         val coldSessionId = try { userSessionManager.localSessionId.first() } catch (_: Exception) { null } ?: UUID.randomUUID().toString()
                         val coldUserId = try { userSessionManager.owningUid.first() } catch (_: Exception) { null } ?: "ANONYMOUS"
-                        databaseAccessCoordinator?.get()?.openSession(coldSessionId, coldUserId)
+                        val coldSessionOpened = databaseAccessCoordinator.get().openSession(coldSessionId, coldUserId)
+                        if (!coldSessionOpened) {
+                            ArtifactLogger.w(DiagnosticCategory.STARTUP, "STARTUP_SESSION_OPEN_REJECTED_COLD_START")
+                            _terminalError.value = StartupSessionAdmissionException("Database session admission rejected during cold start.")
+                            return@withTimeout false
+                        }
                         encryptionManager.unlockForSession()
 
                         emitReadiness(StartupComponent.DATABASE)
@@ -386,18 +406,21 @@ class StartupCoordinator @Inject constructor(
                         delay(500.milliseconds)
                         _stage.value = StartupStage.STABLE
                         StartupTracer.mark("Transition: STABLE")
+                        true
                     }
                 }
 
-                // PHASE 4: Late Post-UI (Execution outside global timeout safety net)
-                initializePostUI()
-                
-                val totalDuration = com.saurabh.artifact.util.StartupTracer.getElapsed()
-                com.saurabh.artifact.diagnostics.ArtifactLogger.i(
-                    com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, 
-                    "STARTUP_SUCCESS", 
-                    mapOf("totalDuration" to totalDuration)
-                )
+                if (isSuccessful) {
+                    // PHASE 4: Late Post-UI (Execution outside global timeout safety net)
+                    initializePostUI()
+                    
+                    val totalDuration = com.saurabh.artifact.util.StartupTracer.getElapsed()
+                    com.saurabh.artifact.diagnostics.ArtifactLogger.i(
+                        com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, 
+                        "STARTUP_SUCCESS", 
+                        mapOf("totalDuration" to totalDuration)
+                    )
+                }
             } catch (e: TimeoutCancellationException) {
                 // RACE GUARD: If we reached STABLE but the timeout triggered just as the block was exiting,
                 // we prioritize the success state to prevent false error screens.

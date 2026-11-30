@@ -444,9 +444,9 @@ interface DraftDao {
     @Query("UPDATE artifact_drafts SET cleanupRetryCount = :count, updatedAt = :timestamp WHERE remoteArtifactId = :artifactId AND userId = :userId")
     suspend fun updateCleanupRetryCountByArtifactId(artifactId: String, userId: String, count: Int, timestamp: Long = System.currentTimeMillis())
 
-    /** System-maintenance: Fetch unfinished cleanups for storage maintenance. */
-    @Query("SELECT * FROM artifact_drafts WHERE localCleanupStatus IS NOT NULL AND localCleanupStatus != 'COMPLETED'")
-    suspend fun getUnfinishedCleanups(): List<ArtifactDraftEntity>
+    /** User-scoped: Fetch unfinished cleanups for storage maintenance. */
+    @Query("SELECT * FROM artifact_drafts WHERE localCleanupStatus IS NOT NULL AND localCleanupStatus != 'COMPLETED' AND userId = :userId")
+    suspend fun getUnfinishedCleanups(userId: String): List<ArtifactDraftEntity>
 
     /** User-scoped: Delete a draft by ID and owner. */
     @Query("DELETE FROM artifact_drafts WHERE id = :id AND userId = :userId")

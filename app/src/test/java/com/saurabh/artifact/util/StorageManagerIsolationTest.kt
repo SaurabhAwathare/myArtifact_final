@@ -28,7 +28,7 @@ class StorageManagerIsolationTest {
     }
 
     @Test
-    fun `clearUserStorage purges legacy decrypted files from root cache`() {
+    fun `clearUserStorage purges legacy decrypted files from root cache`() = kotlinx.coroutines.test.runTest {
         // Setup legacy files in root cache
         val legacyFile1 = File(cacheDir, "decrypted_draft1.m4a").apply { createNewFile() }
         val legacyFile2 = File(cacheDir, "decrypted_draft2.m4a").apply { createNewFile() }
@@ -48,7 +48,7 @@ class StorageManagerIsolationTest {
     }
 
     @Test
-    fun `clearUserStorage purges tempUploadDirectory`() {
+    fun `clearUserStorage purges tempUploadDirectory`() = kotlinx.coroutines.test.runTest {
         // Setup temp upload directory and files
         val uploadTempDir = storageManager.tempUploadDirectory
         val tempUploadFile = File(uploadTempDir, "decrypted_active.m4a").apply { createNewFile() }

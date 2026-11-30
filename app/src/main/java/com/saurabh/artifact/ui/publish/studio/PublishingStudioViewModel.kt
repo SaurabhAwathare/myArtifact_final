@@ -26,7 +26,9 @@ import com.saurabh.artifact.repository.UserRepository
 import com.saurabh.artifact.util.OnboardingManager
 import com.saurabh.artifact.util.SecureString
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -163,7 +165,48 @@ class PublishingStudioViewModel @Inject constructor(
                 ReviewAndPlayback(review, pos, isPlaying, speed)
             }
             val recoveryFlow = recordingRepository.observeRecoveryState(id, workManager)
-            val isRecoverySetupFlow = onboardingManager.isMnemonicSaved(user.uid)
+            val isRecoverySetupFlow = combine(
+                onboardingManager.isMnemonicSaved(user.uid)
+                    .map<Boolean, Boolean?> { it }
+                    .retryWhen { cause, attempt ->
+                        if (cause is CancellationException) false
+                        else {
+                            emit(false)
+                            val backoffMs = if (attempt < 3) {
+                                (100L * (1L shl attempt.toInt())).coerceAtMost(1000L)
+                            } else {
+                                5000L
+                            }
+                            delay(backoffMs)
+                            true
+                        }
+                    }
+                    .catch { e ->
+                        if (e is CancellationException) throw e
+                        emit(false)
+                    },
+                databaseEncryptionManager.isRecoverySetupForUser(user.uid)
+                    .map<Boolean, Boolean?> { it }
+                    .retryWhen { cause, attempt ->
+                        if (cause is CancellationException) false
+                        else {
+                            emit(false)
+                            val backoffMs = if (attempt < 3) {
+                                (100L * (1L shl attempt.toInt())).coerceAtMost(1000L)
+                            } else {
+                                5000L
+                            }
+                            delay(backoffMs)
+                            true
+                        }
+                    }
+                    .catch { e ->
+                        if (e is CancellationException) throw e
+                        emit(false)
+                    }
+            ) { mnemonicSaved, wrapperPresent ->
+                (mnemonicSaved == true) && (wrapperPresent == true)
+            }
             val episodePreviewFlow: Flow<Long?> = combine(
                 artifactRepository.getMaxPublishedEpisodeNumber(user.uid).onStart { emit(null) },
                 userRepository.streamUserProfile(user.uid).onStart { emit(null) }
@@ -238,19 +281,38 @@ class PublishingStudioViewModel @Inject constructor(
             initialValue = StudioSessionState()
         )
 
-    private var pendingPublishAfterRecovery = false
+    private data class PendingPublishIntent(
+        val uid: String,
+        val draftId: String
+    )
+
+    private var pendingPublishIntent: PendingPublishIntent? = null
 
     init {
         diagnosticLogger.info(DiagnosticCategory.STUDIO, "VM_CREATED", mapOf("instanceId" to this.hashCode()))
         playbackCoordinator.stop()
 
         viewModelScope.launch {
-            sessionState
-                .map { it.isRecoverySetup }
-                .distinctUntilChanged()
-                .collect { isSetup ->
-                    if (isSetup && pendingPublishAfterRecovery) {
-                        pendingPublishAfterRecovery = false
+            combine(
+                sessionState,
+                authRepository.currentUser
+            ) { state, user -> state to user }
+                .collect { (state, user) ->
+                    val intent = pendingPublishIntent ?: return@collect
+                    val currentUid = user?.uid
+
+                    // Mismatch or logged out: invalidate pending intent immediately
+                    if (currentUid.isNullOrEmpty() || currentUid != intent.uid) {
+                        pendingPublishIntent = null
+                        if (_currentStepOverride.value == StudioStep.SECURITY_REQUIRED) {
+                            _currentStepOverride.value = null
+                        }
+                        return@collect
+                    }
+
+                    // Matching user AND matching draft AND recovery is setup
+                    if (state.isRecoverySetup && state.draftId == intent.draftId) {
+                        pendingPublishIntent = null
                         if (_currentStepOverride.value == StudioStep.SECURITY_REQUIRED) {
                             _currentStepOverride.value = null
                         }
@@ -268,7 +330,7 @@ class PublishingStudioViewModel @Inject constructor(
         // Reset buffers when loading new draft
         _titleInput.value = null
         _currentStepOverride.value = null
-        pendingPublishAfterRecovery = false
+        pendingPublishIntent = null
         _uiState.value = StudioUiState()
 
         viewModelScope.launch {
@@ -405,7 +467,7 @@ class PublishingStudioViewModel @Inject constructor(
 
         if (currentStep == StudioStep.SECURITY_REQUIRED) {
             _currentStepOverride.value = null
-            pendingPublishAfterRecovery = false
+            pendingPublishIntent = null
             return
         }
         
@@ -489,11 +551,14 @@ class PublishingStudioViewModel @Inject constructor(
         }
         val state = sessionState.value
         val draftId = state.draftId ?: return
+        val currentUid = authRepository.currentUserId
         
         // SECURITY ENFORCEMENT: Requirement from Phase 3 Chapter 25
         if (!state.isRecoverySetup) {
             diagnosticLogger.info(DiagnosticCategory.SECURITY, "PUBLISH_REDIRECT_TO_MNEMONIC", mapOf(LogKeys.DRAFT_ID to draftId))
-            pendingPublishAfterRecovery = true
+            if (currentUid.isNotEmpty()) {
+                pendingPublishIntent = PendingPublishIntent(uid = currentUid, draftId = draftId)
+            }
             _currentStepOverride.value = StudioStep.SECURITY_REQUIRED
             return
         }
@@ -501,7 +566,7 @@ class PublishingStudioViewModel @Inject constructor(
         if (_currentStepOverride.value == StudioStep.SECURITY_REQUIRED) {
             _currentStepOverride.value = null
         }
-        pendingPublishAfterRecovery = false
+        pendingPublishIntent = null
 
         // Use reviewSatisfied to allow publishing when bypass is active
         if (state.title.isBlank() || state.effectiveEmotions.isEmpty() || !state.reviewSatisfied) {

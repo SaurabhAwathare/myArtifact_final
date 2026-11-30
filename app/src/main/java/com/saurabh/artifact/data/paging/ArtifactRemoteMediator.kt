@@ -15,14 +15,15 @@ import com.saurabh.artifact.model.Emotion
 import com.saurabh.artifact.util.NetworkUtils
 import kotlinx.coroutines.tasks.await
 
+import com.saurabh.artifact.data.local.ArtifactDao
+
 @OptIn(ExperimentalPagingApi::class)
 class ArtifactRemoteMediator(
     private val firestore: FirebaseFirestore,
     private val database: AppDatabase,
+    private val artifactDao: ArtifactDao = database.artifactDao(),
     private val emotion: String? = null
 ) : RemoteMediator<Int, ArtifactEntity>() {
-
-    private val artifactDao = database.artifactDao()
 
     override suspend fun initialize(): InitializeAction {
         // Targeted Fix: If an emotion category is selected, ALWAYS force a refresh

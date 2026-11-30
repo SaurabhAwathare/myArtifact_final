@@ -15,7 +15,8 @@ class DatabaseMaintenanceManager @Inject constructor(
     private val deadLetterDao: Lazy<DeadLetterInteractionDao>,
     private val draftDao: dagger.Lazy<DraftDao>,
     private val authRepository: com.saurabh.artifact.repository.AuthRepository,
-    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+    private val displayedNotificationDao: Lazy<DisplayedNotificationDao> = Lazy { database.get().displayedNotificationDao() }
 ) {
     companion object {
         private const val TAG = "DatabaseMaintenance"
@@ -55,7 +56,7 @@ class DatabaseMaintenanceManager @Inject constructor(
         // entry is purged from the local Room database (7 days). This guarantees that redelivered or delayed
         // offline FCM messages are safely suppressed upon device reconnection.
         val notificationDeduplicationThreshold = now - (7 * 24 * 60 * 60 * 1000L)
-        val deletedCount = database.get().displayedNotificationDao().deleteExpired(notificationDeduplicationThreshold)
+        val deletedCount = displayedNotificationDao.get().deleteExpired(notificationDeduplicationThreshold)
         Log.d(TAG, "Pruned $deletedCount displayed notification deduplication records older than 7 days")
 
         val userId = authRepository.currentUserId

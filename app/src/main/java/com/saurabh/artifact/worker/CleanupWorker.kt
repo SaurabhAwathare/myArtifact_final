@@ -46,16 +46,19 @@ class CleanupWorker @AssistedInject constructor(
     private val deletionManager: DraftDeletionManager,
     private val storageManager: StorageManager,
     private val artifactRepository: ArtifactRepository,
+    private val authRepository: Lazy<com.saurabh.artifact.repository.AuthRepository>,
     private val startupCoordinator: com.saurabh.artifact.startup.StartupCoordinator,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        // WORKER LOCK: Ensure database encryption is ready before proceeding with a safety timeout
+        // WORKER LOCK: Ensure database encryption and auth restoration are ready before proceeding
         try {
             withTimeout(30.seconds) {
                 startupCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.DATABASE)
             }
+            authRepository.get().awaitAuthRestoration(10_000L)
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             diagnosticLogger.warn(
                 DiagnosticCategory.WORKMANAGER, 
@@ -99,52 +102,106 @@ class CleanupWorker @AssistedInject constructor(
                 return Result.success()
             }
 
-            // 2. Ensure remote deletion is complete for published artifacts
-            // Only perform remote delete if explicitly requested (Manual Delete path)
-            if (purgeRemote && draft.remoteArtifactId != null) {
-                diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "CLEANUP_REMOTE_VERIFY", mapOf(LogKeys.ARTIFACT_ID to artifactId))
-                val remoteResult = artifactRepository.performRemoteDelete(draft.remoteArtifactId)
-                if (remoteResult.isFailure) {
-                    diagnosticLogger.warn(DiagnosticCategory.WORKMANAGER, "CLEANUP_REMOTE_RETRY_FAILED", mapOf(LogKeys.ARTIFACT_ID to artifactId))
-                    return Result.retry()
-                }
-            } else if (!purgeRemote && draft.remoteArtifactId != null) {
-                // Retention Cleanup path: Explicitly avoid remote deletion
-                diagnosticLogger.info(
-                    DiagnosticCategory.WORKMANAGER, 
-                    "CLEANUP_REMOTE_SKIP_RETENTION", 
-                    mapOf(LogKeys.ARTIFACT_ID to artifactId)
+            // AUTHORITATIVE OWNERSHIP GATE (INITIAL CHECK)
+            val authenticatedUid = authRepository.get().currentUserId
+            if (authenticatedUid.isEmpty()) {
+                diagnosticLogger.warn(
+                    DiagnosticCategory.WORKMANAGER,
+                    "CLEANUP_UNAUTHENTICATED",
+                    mapOf(
+                        LogKeys.ARTIFACT_ID to artifactId,
+                        "draftOwner" to draft.userId,
+                        "reason" to "no_authenticated_user"
+                    )
                 )
+                // Safe abort: do not retry endlessly under empty session, preserve draft for when user logs in
+                return Result.failure()
             }
 
-            // 3. Transition to CLEANING state
-            draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.CLEANING)
-
-            // 4. Authoritative physical purge
-            deletionManager.performPhysicalPurge(draft)
-
-            // 5. Purge MediaCache if URL is present
-            MediaCache.removeResource(draft.uploadedAudioUrl)
-
-            // 6. Hard Delete: Finalize state and remove DB records
-            database.get().withTransaction {
-                draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.COMPLETED)
-                uploadTaskDao.get().deleteByDraftId(draft.id)
-                artifactDao.get().deleteById(artifactId) // Clear feed record
-                draftDao.get().internalDeleteByIdAgnostic(draft.id)
+            if (authenticatedUid != draft.userId) {
+                diagnosticLogger.warn(
+                    DiagnosticCategory.WORKMANAGER,
+                    "CLEANUP_UNAUTHORIZED_ACCOUNT_MISMATCH",
+                    mapOf(
+                        LogKeys.ARTIFACT_ID to artifactId,
+                        "draftOwner" to draft.userId,
+                        "authenticatedUid" to authenticatedUid,
+                        "reason" to "wrong_account_ownership"
+                    )
+                )
+                // Safe abort: wrong account execution must not mutate another user's draft or execute destructive side effects
+                return Result.failure()
             }
 
-            diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "CLEANUP_SUCCESS", mapOf(LogKeys.ARTIFACT_ID to artifactId))
-            Result.success()
+            // 2. Wrap physical purge and state transitions inside DatabaseAccessCoordinator lease for user
+            val coordinator = databaseAccessCoordinator?.get()
+            if (coordinator != null) {
+                coordinator.withAccess(userId = authenticatedUid) {
+                    executeCleanupPurge(draft, artifactId, purgeRemote)
+                }
+            } else {
+                executeCleanupPurge(draft, artifactId, purgeRemote)
+            }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is com.saurabh.artifact.security.DatabaseLockedException) {
+                diagnosticLogger.warn(
+                    DiagnosticCategory.WORKMANAGER,
+                    "CLEANUP_DATABASE_LOCKED",
+                    mapOf(LogKeys.ARTIFACT_ID to artifactId, "reason" to (e.message ?: "database_locked"))
+                )
+                return Result.failure()
+            }
             diagnosticLogger.error(DiagnosticCategory.WORKMANAGER, "CLEANUP_FAILED", mapOf(LogKeys.ARTIFACT_ID to artifactId), e)
             
-            // 6. Handle Retries
+            // 6. Handle Retries with Ownership Protection
             val draft = draftDao.get().internalGetDraftByIdAgnostic(artifactId) 
                 ?: draftDao.get().internalGetDraftByArtifactIdAgnostic(artifactId)
             
             if (draft != null) {
+                val currentUid = authRepository.get().currentUserId
+                if (currentUid.isNotEmpty() && currentUid == draft.userId) {
+                    val newRetryCount = draft.cleanupRetryCount + 1
+                    if (newRetryCount >= MAX_RETRIES) {
+                        draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.FAILED_TERMINAL)
+                        return Result.failure()
+                    } else {
+                        draftDao.get().updateCleanupRetryCount(draft.id, draft.userId, newRetryCount)
+                        draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.FAILED_RETRYABLE)
+                        return Result.retry()
+                    }
+                } else {
+                    diagnosticLogger.warn(
+                        DiagnosticCategory.WORKMANAGER,
+                        "CLEANUP_RETRY_SKIPPED_WRONG_ACCOUNT",
+                        mapOf(LogKeys.ARTIFACT_ID to artifactId, "draftOwner" to draft.userId, "currentUid" to currentUid)
+                    )
+                    return Result.failure()
+                }
+            }
+            Result.failure()
+        }
+    }
+
+    private suspend fun executeCleanupPurge(
+        draft: com.saurabh.artifact.data.local.ArtifactDraftEntity,
+        artifactId: String,
+        purgeRemote: Boolean
+    ): Result {
+        // Ensure remote deletion is complete for published artifacts
+        // Only perform remote delete if explicitly requested (Manual Delete path)
+        if (purgeRemote && draft.remoteArtifactId != null) {
+            if (!isOwnershipValid(draft.userId)) {
+                return handleSessionChangedAbort("before_remote_delete", artifactId, draft.userId)
+            }
+
+            diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "CLEANUP_REMOTE_VERIFY", mapOf(LogKeys.ARTIFACT_ID to artifactId))
+            val remoteResult = artifactRepository.performRemoteDelete(draft.remoteArtifactId)
+            if (remoteResult.isFailure) {
+                diagnosticLogger.warn(DiagnosticCategory.WORKMANAGER, "CLEANUP_REMOTE_RETRY_FAILED", mapOf(LogKeys.ARTIFACT_ID to artifactId))
+                if (!isOwnershipValid(draft.userId)) {
+                    return handleSessionChangedAbort("after_remote_delete_failure", artifactId, draft.userId)
+                }
                 val newRetryCount = draft.cleanupRetryCount + 1
                 if (newRetryCount >= MAX_RETRIES) {
                     draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.FAILED_TERMINAL)
@@ -155,8 +212,62 @@ class CleanupWorker @AssistedInject constructor(
                     return Result.retry()
                 }
             }
-            Result.failure()
+        } else if (!purgeRemote && draft.remoteArtifactId != null) {
+            // Retention Cleanup path: Explicitly avoid remote deletion
+            diagnosticLogger.info(
+                DiagnosticCategory.WORKMANAGER, 
+                "CLEANUP_REMOTE_SKIP_RETENTION", 
+                mapOf(LogKeys.ARTIFACT_ID to artifactId)
+            )
         }
+
+        // 3. Transition to CLEANING state
+        if (!isOwnershipValid(draft.userId)) {
+            return handleSessionChangedAbort("before_status_cleaning", artifactId, draft.userId)
+        }
+        draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.CLEANING)
+
+        // 4. Authoritative physical purge
+        val currentUid = authRepository.get().currentUserId
+        diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "CLEANUP_OWNERSHIP_CHECK", mapOf("draftId" to draft.id, "draftOwner" to draft.userId, "currentUid" to currentUid))
+        if (!isOwnershipValid(draft.userId)) {
+            return handleSessionChangedAbort("before_physical_purge", artifactId, draft.userId)
+        }
+        deletionManager.performPhysicalPurge(draft)
+
+        // 5. Purge MediaCache if URL is present
+        if (!isOwnershipValid(draft.userId)) {
+            return handleSessionChangedAbort("before_media_cache_eviction", artifactId, draft.userId)
+        }
+        MediaCache.removeResource(draft.uploadedAudioUrl)
+
+        // 6. Hard Delete: Finalize state and remove DB records
+        if (!isOwnershipValid(draft.userId)) {
+            return handleSessionChangedAbort("before_db_hard_delete", artifactId, draft.userId)
+        }
+        database.get().withTransaction {
+            draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.COMPLETED)
+            uploadTaskDao.get().deleteByDraftId(draft.id)
+            artifactDao.get().deleteById(artifactId) // Clear feed record
+            draftDao.get().deleteById(draft.id, draft.userId)
+        }
+
+        diagnosticLogger.info(DiagnosticCategory.WORKMANAGER, "CLEANUP_SUCCESS", mapOf(LogKeys.ARTIFACT_ID to artifactId))
+        return Result.success()
+    }
+
+    private fun isOwnershipValid(draftUserId: String): Boolean {
+        val currentUid = authRepository.get().currentUserId
+        return currentUid.isNotEmpty() && currentUid == draftUserId
+    }
+
+    private fun handleSessionChangedAbort(phase: String, artifactId: String, draftUserId: String): Result {
+        diagnosticLogger.warn(
+            DiagnosticCategory.WORKMANAGER,
+            "CLEANUP_ABORTED_SESSION_CHANGED",
+            mapOf(LogKeys.ARTIFACT_ID to artifactId, "phase" to phase, "draftOwner" to draftUserId)
+        )
+        return Result.failure()
     }
 
     private suspend fun performEmergencyCleanup(): Result {
@@ -174,7 +285,15 @@ class CleanupWorker @AssistedInject constructor(
             diagnosticLogger.info(DiagnosticCategory.STORAGE, "EMERGENCY_CLEANUP_PURGING", mapOf("count" to publishedDrafts.size))
             
             publishedDrafts.forEach { draft ->
-                deletionManager.performPhysicalPurge(draft)
+                val coordinator = databaseAccessCoordinator?.get()
+                val purgeBlock = suspend {
+                    deletionManager.performPhysicalPurge(draft)
+                }
+                if (coordinator != null) {
+                    coordinator.withAccess(userId = draft.userId) { purgeBlock() }
+                } else {
+                    purgeBlock()
+                }
             }
             
             diagnosticLogger.info(DiagnosticCategory.STORAGE, "EMERGENCY_CLEANUP_SUCCESS")

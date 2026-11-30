@@ -53,7 +53,7 @@ class CleanupDiscoveryOrderingTest {
         componentDeferreds.clear()
         coEvery { draftDao.getAllDrafts() } returns emptyList()
         coEvery { recordingRepository.recoverInterruptedDrafts() } returns Result.success(emptyList())
-        every { localDraftManager.reconcileStorage(any(), any()) } returns Unit
+        coEvery { localDraftManager.reconcileStorage(any(), any()) } returns Unit
         
         coEvery { startupCoordinator.awaitComponent(any()) } coAnswers {
             val component = it.invocation.args[0] as StartupComponent
@@ -98,7 +98,7 @@ class CleanupDiscoveryOrderingTest {
         cleanupJob.join()
         
         // 5. Verify reconciliation happened AFTER discovery
-        verify(exactly = 1) { localDraftManager.reconcileStorage(any(), 7_200_000L) }
+        coVerify(exactly = 1) { localDraftManager.reconcileStorage(any(), 7_200_000L) }
     }
 
     @Test
@@ -118,6 +118,6 @@ class CleanupDiscoveryOrderingTest {
         val result = cleanupWorker.doWork()
         
         assertEquals(ListenableWorker.Result.retry(), result)
-        verify(exactly = 0) { localDraftManager.reconcileStorage(any()) }
+        coVerify(exactly = 0) { localDraftManager.reconcileStorage(any()) }
     }
 }

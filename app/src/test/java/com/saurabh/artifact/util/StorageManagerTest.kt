@@ -40,7 +40,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage with preserveDrafts true preserves drafts`() {
+    fun `test clearUserStorage with preserveDrafts true preserves drafts`() = kotlinx.coroutines.test.runTest {
         val draftsDir = File(filesDir, "Artifact/Drafts").apply { mkdirs() }
         val recordingTemp = File(cacheDir, "recording_temp").apply { mkdirs() }
 
@@ -56,7 +56,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage with preserveDrafts false deletes target directories`() {
+    fun `test clearUserStorage with preserveDrafts false deletes target directories`() = kotlinx.coroutines.test.runTest {
         // Setup targets
         val draftsDir = File(filesDir, "Artifact/Drafts").apply { mkdirs() }
         val waveformsDir = File(filesDir, "waveforms").apply { mkdirs() }
@@ -79,7 +79,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage deletes media cache`() {
+    fun `test clearUserStorage deletes media cache`() = kotlinx.coroutines.test.runTest {
         val mediaCache = File(cacheDir, "media_cache").apply { mkdirs() }
         File(mediaCache, "cached_audio.exo").writeText("audio data")
         
@@ -90,7 +90,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage skips missing directories`() {
+    fun `test clearUserStorage skips missing directories`() = kotlinx.coroutines.test.runTest {
         val result = storageManager.clearUserStorage()
         
         assertTrue(result.skippedDirectories.contains("Drafts Root"))
@@ -99,7 +99,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage protects system whitelisted cache directories`() {
+    fun `test clearUserStorage protects system whitelisted cache directories`() = kotlinx.coroutines.test.runTest {
         val imageCache = File(cacheDir, "image_cache").apply { mkdirs() }
         val otherCache = File(cacheDir, "other_cache").apply { mkdirs() }
         
@@ -110,7 +110,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage nested directory deletion`() {
+    fun `test clearUserStorage nested directory deletion`() = kotlinx.coroutines.test.runTest {
         val draftsRoot = File(filesDir, "Artifact/Drafts").apply { mkdirs() }
         val draft1 = File(draftsRoot, "draft_1").apply { mkdirs() }
         val draft1Audio = File(draft1, "audio.m4a").apply { writeText("audio") }
@@ -127,7 +127,7 @@ class StorageManagerTest {
     }
 
     @Test
-    fun `test clearUserStorage handles partial failures`() {
+    fun `test clearUserStorage handles partial failures`() = kotlinx.coroutines.test.runTest {
         val waveformsDir = File(filesDir, "waveforms").apply { mkdirs() }
         
         val result = storageManager.clearUserStorage(preserveDrafts = true)

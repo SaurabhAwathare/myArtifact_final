@@ -101,6 +101,7 @@ class PublishingStudioNavigationTest {
         every { playbackCoordinator.duration } returns flowOf(0.milliseconds)
         every { recordingRepository.observeRecoveryState(any(), any()) } returns flowOf(false)
         every { databaseEncryptionManager.isRecoverySetup } returns flowOf(true)
+        every { databaseEncryptionManager.isRecoverySetupForUser(any()) } returns flowOf(true)
         every { onboardingManager.isMnemonicSaved(any()) } returns flowOf(true)
         every { playbackCoordinator.currentPosition } returns flowOf(0.milliseconds)
         

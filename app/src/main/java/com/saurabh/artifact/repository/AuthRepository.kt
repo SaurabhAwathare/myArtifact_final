@@ -90,6 +90,7 @@ class AuthRepository @Inject constructor(
     private val startupCoordinator: StartupCoordinator,
     private val firebaseFunctions: FirebaseFunctions? = null,
     private val userSessionManager: UserSessionManager? = null,
+    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     val authMutex = Mutex()
 
@@ -141,8 +142,11 @@ class AuthRepository @Inject constructor(
 
     private var lastToken: String? = null
 
+    @set:androidx.annotation.VisibleForTesting
+    var customOverrideUid: String? = null
+
     val currentUserId: String
-        get() = firebaseAuth.currentUser?.uid ?: ""
+        get() = customOverrideUid ?: firebaseAuth.currentUser?.uid ?: ""
 
     val currentAnonymousId: String
         get() = userData.value?.anonymousId ?: ""
@@ -170,8 +174,40 @@ class AuthRepository @Inject constructor(
                     }
                 }
                 repositoryScope.launch {
+                    val isLoggingOut = try {
+                        userSessionManager?.isLoggingOut?.first() ?: false
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (isLoggingOut) {
+                        ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_STATE_CHANGED_IGNORED_LOGGING_OUT")
+                        return@launch
+                    }
+                    val coordinator = databaseAccessCoordinator?.get()
+                    val currentActiveUser = coordinator?.getActiveUserId()
+                    if (currentActiveUser == null || currentActiveUser == "ANONYMOUS" || currentActiveUser != user.uid) {
+                        val sessionId = try {
+                            userSessionManager?.localSessionId?.first()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        } ?: java.util.UUID.randomUUID().toString()
+
+                        val sessionOpened = coordinator?.openSession(sessionId, user.uid) ?: false
+                        if (!sessionOpened) {
+                            ArtifactLogger.w(
+                                DiagnosticCategory.AUTH,
+                                "AUTH_SESSION_OPEN_REJECTED_ABORTING_INITIALIZATION"
+                            )
+                            return@launch
+                        }
+                        userSessionManager?.syncFromRemote(User(id = user.uid, anonymousId = user.uid, anonymousName = "User_${user.uid.take(4)}"))
+                    }
                     startupCoordinator.awaitComponent(StartupComponent.CORE)
-                    android.util.Log.d("RACE_CHECK", "AUTH_LISTENERS_STARTED")
+                    ArtifactLogger.d(DiagnosticCategory.AUTH, "AUTH_LISTENERS_STARTED")
                     observeUserData(user.uid)
                     observePrivateSettings(user.uid)
                 }

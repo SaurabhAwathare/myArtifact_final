@@ -149,13 +149,100 @@ class DatabaseRecoveryTest {
     }
 
     @Test
-    fun `preload renames database only when no recovery option exists`() = runTest {
+    fun `preload returns UnwrappedDatabaseRestored when existing database file has no recovery wrapper and Keystore fails`() = runTest {
+        // Setup: Create physical database file on disk to simulate restored / existing database
+        val dbFile = context.getDatabasePath("artifact_db")
+        dbFile.parentFile?.mkdirs()
+        dbFile.createNewFile()
+        
         every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
         every { mockAead.decrypt(any(), any()) } throws Exception("Keystore fail")
         
         val result = encryptionManager.preload()
         
-        assertEquals(PreloadResult.InitialSetup, result) 
-        coVerify { encryptionManager.renameCorruptedDatabase() }
+        assertEquals(PreloadResult.UnwrappedDatabaseRestored, result)
+        coVerify(exactly = 0) { encryptionManager.renameCorruptedDatabase() }
+        coVerify(exactly = 0) { encryptionManager.generateAndStoreNewPassphrase() }
+        assertTrue("Database file must be preserved", dbFile.exists())
+    }
+
+    @Test
+    fun `preload returns UnwrappedDatabaseRestored when database file exists but no passphrase in preferences`() = runTest {
+        val dbFile = context.getDatabasePath("artifact_db")
+        dbFile.parentFile?.mkdirs()
+        dbFile.createNewFile()
+
+        val result = encryptionManager.preload()
+
+        assertEquals(PreloadResult.UnwrappedDatabaseRestored, result)
+        coVerify(exactly = 0) { encryptionManager.renameCorruptedDatabase() }
+        coVerify(exactly = 0) { encryptionManager.generateAndStoreNewPassphrase() }
+        assertTrue("Database file must be preserved", dbFile.exists())
+    }
+
+    @Test
+    fun `preload returns InitialSetup only when database file does not exist`() = runTest {
+        val dbFile = context.getDatabasePath("artifact_db")
+        if (dbFile.exists()) dbFile.delete()
+
+        every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
+
+        val result = encryptionManager.preload()
+
+        assertEquals(PreloadResult.InitialSetup, result)
+    }
+
+    @Test
+    fun `tryRecovery succeeds with UID-scoped wrapper`() = runTest {
+        val uid = "user_abc_123"
+        every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
+        every { mockAead.decrypt(any(), any()) } returns testPassphrase
+
+        encryptionManager.preload()
+        encryptionManager.createRecoveryWrapper(uid, testMnemonic)
+
+        val field = DatabaseEncryptionManager::class.java.getDeclaredField("cachedPassphrase")
+        field.isAccessible = true
+        field.set(encryptionManager, null)
+
+        val recoveryResult = encryptionManager.tryRecovery(uid, testMnemonic)
+        assertTrue(recoveryResult.isSuccess)
+    }
+
+    @Test
+    fun `tryRecovery fails when wrong UID is supplied`() = runTest {
+        val uid1 = "user_1"
+        val uid2 = "user_2"
+        every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
+        every { mockAead.decrypt(any(), any()) } returns testPassphrase
+
+        encryptionManager.preload()
+        encryptionManager.createRecoveryWrapper(uid1, testMnemonic)
+
+        val field = DatabaseEncryptionManager::class.java.getDeclaredField("cachedPassphrase")
+        field.isAccessible = true
+        field.set(encryptionManager, null)
+
+        val recoveryResult = encryptionManager.tryRecovery(uid2, testMnemonic)
+        assertTrue(recoveryResult.isFailure)
+        assertEquals("No recovery wrapper found for specified account", recoveryResult.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun `tryRecovery fails when UID is missing and UID-scoped wrappers exist`() = runTest {
+        val uid = "user_1"
+        every { mockAead.encrypt(any(), any()) } returns "encrypted".toByteArray()
+        every { mockAead.decrypt(any(), any()) } returns testPassphrase
+
+        encryptionManager.preload()
+        encryptionManager.createRecoveryWrapper(uid, testMnemonic)
+
+        val field = DatabaseEncryptionManager::class.java.getDeclaredField("cachedPassphrase")
+        field.isAccessible = true
+        field.set(encryptionManager, null)
+
+        val recoveryResult = encryptionManager.tryRecovery(null, testMnemonic)
+        assertTrue(recoveryResult.isFailure)
+        assertEquals("Account UID required for recovery", recoveryResult.exceptionOrNull()?.message)
     }
 }
