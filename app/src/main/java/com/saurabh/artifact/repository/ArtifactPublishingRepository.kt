@@ -28,6 +28,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -53,7 +54,8 @@ class ArtifactPublishingRepository @Inject constructor(
     private val functions: FirebaseFunctions,
     private val draftRepository: dagger.Lazy<DraftRepository>,
     private val storageManager: com.saurabh.artifact.util.StorageManager,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val userSessionManager: com.saurabh.artifact.data.local.UserSessionManager
 ) {
 
     suspend fun uploadArtifactResumable(
@@ -355,6 +357,40 @@ class ArtifactPublishingRepository @Inject constructor(
             if (!transcriptDigest.isNullOrBlank()) {
                 data["transcriptDigest"] = transcriptDigest
             }
+
+            // Phase 3 Tier 3 P-256 Device Signature Integration — Fail-Closed Mandatory Signing
+            val deviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
+            val currentSessionId = userSessionManager.localSessionId.firstOrNull() ?: ""
+            val currentDeviceKeyId = userSessionManager.activeDeviceKeyId.firstOrNull() ?: "key_default"
+
+            val timestamp = System.currentTimeMillis().toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+            val payloadHash = com.saurabh.artifact.security.crypto.CanonicalJsonSerializer.computeDigest(data)
+
+            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
+                uid = uid,
+                activeSessionId = currentSessionId,
+                deviceKeyId = currentDeviceKeyId,
+                operationName = "PREPARE_PUBLISH",
+                operationVersion = "v1",
+                endpoint = "preparePublish",
+                timestamp = timestamp,
+                nonce = nonce,
+                payloadHash = payloadHash
+            )
+            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
+            val sigBytes = deviceSigner.signCanonicalTlv(tlvBytes)
+            val signatureBase64 = android.util.Base64.encodeToString(sigBytes, android.util.Base64.NO_WRAP)
+
+            data["signature"] = signatureBase64
+            data["signatureMetadata"] = hashMapOf(
+                "deviceKeyId" to currentDeviceKeyId,
+                "timestamp" to timestamp,
+                "nonce" to nonce,
+                "payloadHash" to payloadHash
+            )
+
             val result = functions.getHttpsCallable("preparePublish").call(data).await()
             val rawData = result.data
             diagnosticLogger.info(
@@ -424,6 +460,39 @@ class ArtifactPublishingRepository @Inject constructor(
                 "primaryStyle" to (draft.primaryStyle?.name ?: "REFLECTIVE"),
                 "reactionVisibility" to (draft.reactionVisibility?.name ?: ReactionVisibilityMode.APPROXIMATE.name),
                 "isPublic" to draft.isPublic
+            )
+
+            // Phase 3 Tier 3 P-256 Device Signature Integration — Fail-Closed Mandatory Signing
+            val deviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
+            val uid = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid ?: ""
+            val currentSessionId = userSessionManager.localSessionId.firstOrNull() ?: ""
+            val currentDeviceKeyId = userSessionManager.activeDeviceKeyId.firstOrNull() ?: "key_default"
+
+            val timestamp = System.currentTimeMillis().toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+            val payloadHash = com.saurabh.artifact.security.crypto.CanonicalJsonSerializer.computeDigest(payload)
+
+            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
+                uid = uid,
+                activeSessionId = currentSessionId,
+                deviceKeyId = currentDeviceKeyId,
+                operationName = "FINALIZE_PUBLISH",
+                operationVersion = "v1",
+                endpoint = "finalizePublish",
+                timestamp = timestamp,
+                nonce = nonce,
+                payloadHash = payloadHash
+            )
+            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
+            val sigBytes = deviceSigner.signCanonicalTlv(tlvBytes)
+            val signatureBase64 = android.util.Base64.encodeToString(sigBytes, android.util.Base64.NO_WRAP)
+
+            payload["signature"] = signatureBase64
+            payload["signatureMetadata"] = hashMapOf(
+                "deviceKeyId" to currentDeviceKeyId,
+                "timestamp" to timestamp,
+                "nonce" to nonce,
+                "payloadHash" to payloadHash
             )
 
             functions.getHttpsCallable("finalizePublish").call(payload).await()

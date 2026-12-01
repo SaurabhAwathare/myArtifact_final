@@ -78,6 +78,16 @@ sealed class TransferResult {
     data class Failure(val error: Throwable) : TransferResult()
 }
 
+sealed class EnrollResult {
+    object Success : EnrollResult()
+    data class Failure(val error: Throwable) : EnrollResult()
+}
+
+sealed class RecoveryResult {
+    data class Success(val recoveryFreezeUntil: Long) : RecoveryResult()
+    data class Failure(val error: Throwable) : RecoveryResult()
+}
+
 sealed class SessionGateResult {
     object Approved : SessionGateResult()
     data class Conflict(val activeDeviceName: String) : SessionGateResult()
@@ -1075,19 +1085,108 @@ class AuthRepository @Inject constructor(
         }
     }
 
-    suspend fun transferActiveSession(deviceName: String, clientCorrelationId: String): Result<TransferResult> = authMutex.withLock {
+    suspend fun enrollDevice(
+        deviceName: String,
+        deviceSigner: com.saurabh.artifact.security.crypto.DeviceSigner
+    ): Result<EnrollResult> = authMutex.withLock {
         if (firebaseAuth.currentUser == null) return@withLock Result.failure(AppError.Unauthenticated())
         try {
+            val keyPair = deviceSigner.getOrGenerateKeyPair()
+            val publicKeyBase64 = deviceSigner.getPublicKeySpkiBase64()
+            val deviceKeyId = "key_" + com.saurabh.artifact.security.crypto.DeviceSigner.bytesToHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(keyPair.public.encoded)
+            ).take(16)
+
             val data = hashMapOf<String, Any>(
                 "deviceName" to deviceName,
-                "clientCorrelationId" to clientCorrelationId
+                "deviceKeyId" to deviceKeyId,
+                "devicePublicKey" to publicKeyBase64
             )
+
+            val resultMap = callCallable("enrollDevice", data)
+            val status = resultMap?.get("status") as? String
+            val activeSessionId = resultMap?.get("activeSessionId") as? String
+
+            if (status == "ENROLLED" && !activeSessionId.isNullOrEmpty()) {
+                userSessionManager?.setLocalSessionId(activeSessionId)
+                userSessionManager?.setActiveDeviceKeyInfo(deviceKeyId, publicKeyBase64)
+                val refreshResult = refreshSession()
+                if (refreshResult.isSuccess) {
+                    _sessionState.value = SessionState.Active
+                    Result.success(EnrollResult.Success)
+                } else {
+                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                    _sessionState.value = SessionState.TokenRefreshFailed(cause)
+                    Result.failure(cause)
+                }
+            } else {
+                Result.failure(Exception("Enrollment failed: status=$status"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ArtifactLogger.e(DiagnosticCategory.AUTH, "ENROLL_DEVICE_FAILED", throwable = e)
+            Result.failure(AppError.from(e))
+        }
+    }
+
+    suspend fun transferActiveSession(
+        deviceName: String,
+        clientCorrelationId: String,
+        deviceSigner: com.saurabh.artifact.security.crypto.DeviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
+    ): Result<TransferResult> = authMutex.withLock {
+        val currentUser = firebaseAuth.currentUser ?: return@withLock Result.failure(AppError.Unauthenticated())
+        try {
+            val uid = currentUser.uid
+            val currentSessionId = userSessionManager?.localSessionId?.first() ?: ""
+
+            val keyPair = deviceSigner.getOrGenerateKeyPair()
+            val publicKeyBase64 = deviceSigner.getPublicKeySpkiBase64()
+            val deviceKeyId = "key_" + com.saurabh.artifact.security.crypto.DeviceSigner.bytesToHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(keyPair.public.encoded)
+            ).take(16)
+
+            val currentDeviceKeyId = userSessionManager?.activeDeviceKeyId?.first() ?: deviceKeyId
+            val timestamp = System.currentTimeMillis().toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+
+            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
+                uid = uid,
+                activeSessionId = currentSessionId,
+                deviceKeyId = currentDeviceKeyId,
+                operationName = "TRANSFER_ACTIVE_SESSION",
+                operationVersion = "v1",
+                endpoint = "transferActiveSession",
+                timestamp = timestamp,
+                nonce = nonce,
+                payloadHash = null
+            )
+
+            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
+            val signatureBytes = deviceSigner.signCanonicalTlv(tlvBytes)
+            val signatureBase64 = base64Encode(signatureBytes)
+
+            val data = hashMapOf<String, Any>(
+                "deviceName" to deviceName,
+                "clientCorrelationId" to clientCorrelationId,
+                "deviceKeyId" to deviceKeyId,
+                "devicePublicKey" to publicKeyBase64,
+                "signature" to signatureBase64,
+                "signatureMetadata" to hashMapOf(
+                    "deviceKeyId" to currentDeviceKeyId,
+                    "timestamp" to timestamp,
+                    "nonce" to nonce,
+                    "payloadHash" to null
+                )
+            )
+
             val resultMap = callCallable("transferActiveSession", data)
             val status = resultMap?.get("status") as? String
             val activeSessionId = resultMap?.get("activeSessionId") as? String
 
             if (status == "TRANSFER_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
                 userSessionManager?.setLocalSessionId(activeSessionId)
+                userSessionManager?.setActiveDeviceKeyInfo(deviceKeyId, publicKeyBase64)
                 val refreshResult = refreshSession()
                 if (refreshResult.isSuccess) {
                     _sessionState.value = SessionState.Active
@@ -1104,6 +1203,83 @@ class AuthRepository @Inject constructor(
             throw e
         } catch (e: Exception) {
             ArtifactLogger.e(DiagnosticCategory.AUTH, "TRANSFER_ACTIVE_SESSION_FAILED", throwable = e)
+            Result.failure(AppError.from(e))
+        }
+    }
+
+    suspend fun recoverActiveSession(
+        deviceName: String,
+        clientCorrelationId: String,
+        deviceSigner: com.saurabh.artifact.security.crypto.DeviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
+    ): Result<RecoveryResult> = authMutex.withLock {
+        val currentUser = firebaseAuth.currentUser ?: return@withLock Result.failure(AppError.Unauthenticated())
+        try {
+            val uid = currentUser.uid
+            val currentSessionId = userSessionManager?.localSessionId?.first() ?: ""
+            val keyPair = deviceSigner.generateKeyPair()
+            val publicKeyBase64 = deviceSigner.getPublicKeySpkiBase64()
+            val deviceKeyId = "key_" + com.saurabh.artifact.security.crypto.DeviceSigner.bytesToHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(keyPair.public.encoded)
+            ).take(16)
+
+            val timestamp = System.currentTimeMillis().toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+
+            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
+                uid = uid,
+                activeSessionId = currentSessionId,
+                deviceKeyId = deviceKeyId,
+                operationName = "RECOVER_ACTIVE_SESSION",
+                operationVersion = "v1",
+                endpoint = "recoverActiveSession",
+                timestamp = timestamp,
+                nonce = nonce,
+                payloadHash = null
+            )
+
+            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
+            val signatureBytes = deviceSigner.signCanonicalTlv(tlvBytes)
+            val signatureBase64 = base64Encode(signatureBytes)
+
+            val data = hashMapOf<String, Any>(
+                "deviceName" to deviceName,
+                "clientCorrelationId" to clientCorrelationId,
+                "deviceKeyId" to deviceKeyId,
+                "devicePublicKey" to publicKeyBase64,
+                "signature" to signatureBase64,
+                "signatureMetadata" to hashMapOf(
+                    "deviceKeyId" to deviceKeyId,
+                    "timestamp" to timestamp,
+                    "nonce" to nonce,
+                    "payloadHash" to null
+                )
+            )
+
+            val resultMap = callCallable("recoverActiveSession", data)
+            val status = resultMap?.get("status") as? String
+            val activeSessionId = resultMap?.get("activeSessionId") as? String
+            val recoveryFreezeUntil = (resultMap?.get("recoveryFreezeUntil") as? Number)?.toLong() ?: (System.currentTimeMillis() + 86400000L)
+
+            if (status == "RECOVERY_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
+                userSessionManager?.setLocalSessionId(activeSessionId)
+                userSessionManager?.setActiveDeviceKeyInfo(deviceKeyId, publicKeyBase64)
+                userSessionManager?.setRecoveryFreezeUntil(recoveryFreezeUntil)
+                val refreshResult = refreshSession()
+                if (refreshResult.isSuccess) {
+                    _sessionState.value = SessionState.Active
+                    Result.success(RecoveryResult.Success(recoveryFreezeUntil))
+                } else {
+                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                    _sessionState.value = SessionState.TokenRefreshFailed(cause)
+                    Result.failure(cause)
+                }
+            } else {
+                Result.failure(Exception("Recovery failed: status=$status"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ArtifactLogger.e(DiagnosticCategory.AUTH, "RECOVER_ACTIVE_SESSION_FAILED", throwable = e)
             Result.failure(AppError.from(e))
         }
     }
@@ -1144,6 +1320,15 @@ class AuthRepository @Inject constructor(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             ArtifactLogger.e(DiagnosticCategory.AUTH, "FCM_TOKEN_CLEAR_FAILED", throwable = e)
+        }
+    }
+
+    @Suppress("NewApi")
+    private fun base64Encode(bytes: ByteArray): String {
+        return try {
+            java.util.Base64.getEncoder().encodeToString(bytes)
+        } catch (e: Throwable) {
+            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         }
     }
 

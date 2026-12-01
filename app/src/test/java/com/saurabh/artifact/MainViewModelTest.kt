@@ -1331,14 +1331,14 @@ class MainViewModelTest {
     fun `transferActiveSession user action invokes repository`() = runTest {
         coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
         coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
-        coEvery { authRepository.transferActiveSession(any(), any()) } returns Result.success(
+        coEvery { authRepository.transferActiveSession(any(), any(), any()) } returns Result.success(
             TransferResult.Success)
         coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Approved
 
         viewModel.transferActiveSession()
         advanceUntilIdle()
 
-        coVerify { authRepository.transferActiveSession(any(), any()) }
+        coVerify { authRepository.transferActiveSession(any(), any(), any()) }
     }
 
     @Test
@@ -1348,7 +1348,7 @@ class MainViewModelTest {
 
         val correlationIdSlot1 = slot<String>()
         coEvery {
-            authRepository.transferActiveSession(any(), capture(correlationIdSlot1))
+            authRepository.transferActiveSession(any(), capture(correlationIdSlot1), any())
         } returns Result.failure(Exception("Transfer failed"))
 
         viewModel.transferActiveSession()
@@ -1358,7 +1358,7 @@ class MainViewModelTest {
 
         val correlationIdSlot2 = slot<String>()
         coEvery {
-            authRepository.transferActiveSession(any(), capture(correlationIdSlot2))
+            authRepository.transferActiveSession(any(), capture(correlationIdSlot2), any())
         } returns Result.success(TransferResult.Success)
 
         viewModel.transferActiveSession()
@@ -1375,7 +1375,7 @@ class MainViewModelTest {
         coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
 
         val tokenRefreshErr = Exception("Token refresh failed after transfer")
-        coEvery { authRepository.transferActiveSession(any(), any()) } returns Result.failure(tokenRefreshErr)
+        coEvery { authRepository.transferActiveSession(any(), any(), any()) } returns Result.failure(tokenRefreshErr)
 
         viewModel.transferActiveSession()
         advanceUntilIdle()

@@ -35,6 +35,9 @@ class UserSessionManager @Inject constructor(
         val IS_LOGGING_OUT = booleanPreferencesKey("is_logging_out")
         val LOCAL_SESSION_ID = stringPreferencesKey("local_session_id")
         val AVATAR_CONFIG_JSON = stringPreferencesKey("avatar_config_json")
+        val ACTIVE_DEVICE_KEY_ID = stringPreferencesKey("active_device_key_id")
+        val ACTIVE_DEVICE_PUBLIC_KEY = stringPreferencesKey("active_device_public_key")
+        val RECOVERY_FREEZE_UNTIL = longPreferencesKey("recovery_freeze_until")
     }
 
     internal val rawPreferences: Flow<Preferences> = dataStore.data
@@ -51,6 +54,37 @@ class UserSessionManager @Inject constructor(
                 preferences.remove(PreferencesKeys.LOCAL_SESSION_ID)
             } else {
                 preferences[PreferencesKeys.LOCAL_SESSION_ID] = sessionId
+            }
+        }
+    }
+
+    val activeDeviceKeyId: Flow<String?> = dataStore.data
+        .map { preferences -> preferences[PreferencesKeys.ACTIVE_DEVICE_KEY_ID] }
+
+    suspend fun setActiveDeviceKeyInfo(keyId: String?, publicKeyBase64: String?) {
+        dataStore.edit { preferences ->
+            if (keyId == null) {
+                preferences.remove(PreferencesKeys.ACTIVE_DEVICE_KEY_ID)
+            } else {
+                preferences[PreferencesKeys.ACTIVE_DEVICE_KEY_ID] = keyId
+            }
+            if (publicKeyBase64 == null) {
+                preferences.remove(PreferencesKeys.ACTIVE_DEVICE_PUBLIC_KEY)
+            } else {
+                preferences[PreferencesKeys.ACTIVE_DEVICE_PUBLIC_KEY] = publicKeyBase64
+            }
+        }
+    }
+
+    val recoveryFreezeUntil: Flow<Long?> = dataStore.data
+        .map { preferences -> preferences[PreferencesKeys.RECOVERY_FREEZE_UNTIL] }
+
+    suspend fun setRecoveryFreezeUntil(freezeUntilMillis: Long?) {
+        dataStore.edit { preferences ->
+            if (freezeUntilMillis == null) {
+                preferences.remove(PreferencesKeys.RECOVERY_FREEZE_UNTIL)
+            } else {
+                preferences[PreferencesKeys.RECOVERY_FREEZE_UNTIL] = freezeUntilMillis
             }
         }
     }
