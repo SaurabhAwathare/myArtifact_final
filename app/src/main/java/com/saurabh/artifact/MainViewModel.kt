@@ -163,6 +163,7 @@ class MainViewModel @Inject constructor(
 
     private val pendingStartupEvents = mutableListOf<Any>()
     private var deferredNavigationJob: Job? = null
+    private var executeStartupJob: Job? = null
 
     private val started = AtomicBoolean(false)
 
@@ -473,12 +474,14 @@ class MainViewModel @Inject constructor(
     fun retryStartup() {
         diagnosticLogger.info(DiagnosticCategory.STARTUP, "STARTUP_RETRY_TRIGGERED")
         _startupState.value = AppStartupState.Initializing
+        executeStartupJob?.cancel()
         startupCoordinator.reset()
         executeStartup()
     }
 
     private fun executeStartup() {
-        viewModelScope.launch {
+        executeStartupJob?.cancel()
+        executeStartupJob = viewModelScope.launch {
             try {
                 // BLOCKER FIX: Proactively detect and clear stale local state or interrupted deletions
                 // before any system initialization occurs. This ensures no data leakage to new accounts.

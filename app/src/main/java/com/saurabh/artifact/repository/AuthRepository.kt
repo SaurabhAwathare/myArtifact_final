@@ -16,6 +16,8 @@ import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.model.User
 import com.saurabh.artifact.startup.StartupCoordinator
 import com.saurabh.artifact.startup.StartupComponent
+import com.saurabh.artifact.startup.StartupSessionAdmissionException
+import com.saurabh.artifact.startup.StartupTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -136,6 +138,8 @@ class AuthRepository @Inject constructor(
     internal var privateSettingsListener: ListenerRegistration? = null
     internal var privateSettingsRetryJob: Job? = null
     internal val activePrivateSettingsListenerGeneration = AtomicInteger(0)
+    internal var authInitializationJob: Job? = null
+    internal var activeAuthUid: String? = null
     private val listenerLock = Any()
 
     private val listenerIdGenerator = java.util.concurrent.atomic.AtomicInteger(0)
@@ -164,7 +168,8 @@ class AuthRepository @Inject constructor(
             _isRestored.value = true
             if (user != null) {
                 synchronized(listenerLock) {
-                    if (previousUser != null && previousUser.uid != user.uid) {
+                    val isNewUser = previousUser?.uid != user.uid || activeAuthUid != user.uid
+                    if (isNewUser) {
                         _userData.value = null
                         _remoteProfileState.value = RemoteProfileState.Loading(user.uid)
                         cleanupListeners()
@@ -172,49 +177,113 @@ class AuthRepository @Inject constructor(
                         _userData.value = null
                         _remoteProfileState.value = RemoteProfileState.Loading(user.uid)
                     }
-                }
-                repositoryScope.launch {
-                    val isLoggingOut = try {
-                        userSessionManager?.isLoggingOut?.first() ?: false
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        false
+
+                    if (!isNewUser && (authInitializationJob?.isActive == true || (activeAuthUid == user.uid && userDataListener != null))) {
+                        ArtifactLogger.d(
+                            DiagnosticCategory.AUTH,
+                            "AUTH_STATE_CHANGED_DUPLICATE_CALLBACK_IGNORED",
+                            mapOf("uid" to user.uid)
+                        )
+                        return@addAuthStateListener
                     }
-                    if (isLoggingOut) {
-                        ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_STATE_CHANGED_IGNORED_LOGGING_OUT")
-                        return@launch
-                    }
-                    val coordinator = databaseAccessCoordinator?.get()
-                    val currentActiveUser = coordinator?.getActiveUserId()
-                    if (currentActiveUser == null || currentActiveUser == "ANONYMOUS" || currentActiveUser != user.uid) {
-                        val sessionId = try {
-                            userSessionManager?.localSessionId?.first()
+
+                    activeAuthUid = user.uid
+                    authInitializationJob?.cancel()
+                    val targetUid = user.uid
+                    authInitializationJob = repositoryScope.launch {
+                        val isLoggingOut = try {
+                            userSessionManager?.isLoggingOut?.first() ?: false
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
-                            null
-                        } ?: java.util.UUID.randomUUID().toString()
-
-                        val sessionOpened = coordinator?.openSession(sessionId, user.uid) ?: false
-                        if (!sessionOpened) {
-                            ArtifactLogger.w(
-                                DiagnosticCategory.AUTH,
-                                "AUTH_SESSION_OPEN_REJECTED_ABORTING_INITIALIZATION"
-                            )
+                            false
+                        }
+                        if (isLoggingOut) {
+                            ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_STATE_CHANGED_IGNORED_LOGGING_OUT")
                             return@launch
                         }
-                        userSessionManager?.syncFromRemote(User(id = user.uid, anonymousId = user.uid, anonymousName = "User_${user.uid.take(4)}"))
+                        val coordinator = databaseAccessCoordinator?.get()
+                        val currentActiveUser = coordinator?.getActiveUserId()
+                        if (currentActiveUser == null || currentActiveUser == "ANONYMOUS" || currentActiveUser != targetUid) {
+                            val sessionId = try {
+                                userSessionManager?.localSessionId?.first()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            } ?: java.util.UUID.randomUUID().toString()
+
+                            val sessionOpened = coordinator?.openSession(sessionId, targetUid) ?: false
+                            if (!sessionOpened) {
+                                ArtifactLogger.w(
+                                    DiagnosticCategory.AUTH,
+                                    "AUTH_SESSION_OPEN_REJECTED_ABORTING_INITIALIZATION"
+                                )
+                                return@launch
+                            }
+                            userSessionManager?.syncFromRemote(User(id = targetUid, anonymousId = targetUid, anonymousName = "User_${targetUid.take(4)}"))
+                        }
+                        var coreReady = false
+                        while (true) {
+                            try {
+                                startupCoordinator.awaitComponent(StartupComponent.CORE)
+                                coreReady = true
+                                break
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                val terminalErr = startupCoordinator.terminalError.value
+                                val isExpectedTerminalError = terminalErr != null ||
+                                    e is StartupSessionAdmissionException ||
+                                    e is StartupTimeoutException
+
+                                if (isExpectedTerminalError) {
+                                    ArtifactLogger.w(
+                                        DiagnosticCategory.AUTH,
+                                        "AUTH_WAIT_FOR_CORE_FAILED",
+                                        mapOf("terminalError" to (terminalErr?.message ?: e.message ?: "null")),
+                                        e
+                                    )
+                                    if (startupCoordinator.terminalError.value != null) {
+                                        startupCoordinator.terminalError.first { it == null }
+                                    }
+                                } else {
+                                    ArtifactLogger.e(
+                                        DiagnosticCategory.AUTH,
+                                        "AUTH_WAIT_FOR_CORE_UNEXPECTED_FAILURE",
+                                        mapOf("error" to (e.message ?: "null")),
+                                        e
+                                    )
+                                    break
+                                }
+                            }
+                        }
+
+                        if (!coreReady) {
+                            ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_INITIALIZATION_ABORTED_CORE_NOT_READY")
+                            return@launch
+                        }
+
+                        synchronized(listenerLock) {
+                            if (firebaseAuth.currentUser?.uid != targetUid || activeAuthUid != targetUid) {
+                                ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_LISTENERS_ABORTED_STALE_IDENTITY")
+                                return@launch
+                            }
+                        }
+
+                        ArtifactLogger.d(DiagnosticCategory.AUTH, "AUTH_LISTENERS_STARTED")
+                        observeUserData(targetUid)
+                        observePrivateSettings(targetUid)
                     }
-                    startupCoordinator.awaitComponent(StartupComponent.CORE)
-                    ArtifactLogger.d(DiagnosticCategory.AUTH, "AUTH_LISTENERS_STARTED")
-                    observeUserData(user.uid)
-                    observePrivateSettings(user.uid)
                 }
             } else {
-                cleanupListeners()
-                _userData.value = null
-                _privateSettings.value = null
+                synchronized(listenerLock) {
+                    authInitializationJob?.cancel()
+                    authInitializationJob = null
+                    activeAuthUid = null
+                    cleanupListeners()
+                    _userData.value = null
+                    _privateSettings.value = null
+                }
             }
         }
 
@@ -798,6 +867,10 @@ class AuthRepository @Inject constructor(
 
     internal fun cleanupListeners() {
         synchronized(listenerLock) {
+            authInitializationJob?.cancel()
+            authInitializationJob = null
+            activeAuthUid = null
+
             userDataRetryJob?.cancel()
             userDataRetryJob = null
 

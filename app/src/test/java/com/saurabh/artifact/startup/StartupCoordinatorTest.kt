@@ -508,6 +508,10 @@ class StartupCoordinatorTest {
         isStartedField.isAccessible = true
         isStartedField.set(startupWithCoordinator, false)
 
+        val startupJobField = startupWithCoordinator.javaClass.getDeclaredField("startupJob")
+        startupJobField.isAccessible = true
+        startupJobField.set(startupWithCoordinator, null)
+
         startupWithCoordinator.start()
         advanceUntilIdle()
 

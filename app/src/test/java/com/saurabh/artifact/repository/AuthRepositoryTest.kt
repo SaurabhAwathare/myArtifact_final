@@ -18,6 +18,7 @@ import com.saurabh.artifact.diagnostics.TestNoOpDiagnosticLogger
 import com.saurabh.artifact.startup.StartupCoordinator
 import io.mockk.*
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
@@ -336,5 +337,308 @@ class AuthRepositoryTest {
         job.join()
         assertTrue(job.isCancelled)
         assertTrue(caughtCancellation)
+    }
+
+    @Test
+    fun `terminal CORE wait failure does not permanently kill repository initialization and reset resumes it`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true)
+        every { mockUser.uid } returns "user_recovery_123"
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUser
+
+        val terminalErrorFlow = MutableStateFlow<Throwable?>(com.saurabh.artifact.startup.StartupSessionAdmissionException("Admission denied"))
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        every { mockCoordinator.terminalError } returns terminalErrorFlow
+
+        var awaitCount = 0
+        coEvery { mockCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.CORE) } coAnswers {
+            awaitCount++
+            val err: Throwable? = terminalErrorFlow.value
+            if (err != null) throw err
+        }
+
+        val userDoc = mockk<DocumentReference>(relaxed = true)
+        val privateColl = mockk<CollectionReference>(relaxed = true)
+        val settingsDoc = mockk<DocumentReference>(relaxed = true)
+        every { firestore.collection("users").document("user_recovery_123") } returns userDoc
+        every { userDoc.collection("private") } returns privateColl
+        every { privateColl.document("settings") } returns settingsDoc
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_recovery_123"
+
+        AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        // Fire auth state listener with authenticated user
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        // 1st attempt threw admission exception, coroutine suspended waiting for terminalError to clear
+        org.junit.Assert.assertEquals(1, awaitCount)
+
+        // Clear terminal error (simulating reset())
+        terminalErrorFlow.value = null
+        testScheduler.runCurrent()
+
+        // 2nd attempt at awaitComponent succeeds and proceeds to observeUserData
+        org.junit.Assert.assertTrue(awaitCount >= 2)
+        verify { firestore.collection("users").document("user_recovery_123") }
+    }
+
+    @Test
+    fun `CancellationException in awaitComponent CORE propagates without being swallowed`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true)
+        every { mockUser.uid } returns "user_cancel_123"
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUser
+
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        coEvery { mockCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.CORE) } throws kotlinx.coroutines.CancellationException("Job cancelled")
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_cancel_123"
+
+        AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        // Listener should not be attached because cancellation aborted the coroutine
+        verify(exactly = 0) { firestore.collection("users").document("user_cancel_123") }
+    }
+
+    @Test
+    fun `unexpected exception with terminalError null does not cause repeated immediate retries`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true)
+        every { mockUser.uid } returns "user_unexpected_123"
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUser
+
+        val terminalErrorFlow = MutableStateFlow<Throwable?>(null)
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        every { mockCoordinator.terminalError } returns terminalErrorFlow
+
+        var awaitCount = 0
+        coEvery { mockCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.CORE) } coAnswers {
+            awaitCount++
+            throw IllegalStateException("Unexpected internal failure")
+        }
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_unexpected_123"
+
+        AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        // Should abort on unexpected failure without tight retries (awaitCount == 1)
+        org.junit.Assert.assertEquals(1, awaitCount)
+    }
+
+    @Test
+    fun `user A startup-waiting coroutine is cancelled when User B becomes current`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUserA = mockk<FirebaseUser>(relaxed = true)
+        every { mockUserA.uid } returns "user_A"
+        val mockUserB = mockk<FirebaseUser>(relaxed = true)
+        every { mockUserB.uid } returns "user_B"
+
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUserA
+
+        val terminalErrorFlow = MutableStateFlow<Throwable?>(com.saurabh.artifact.startup.StartupSessionAdmissionException("Pending"))
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        every { mockCoordinator.terminalError } returns terminalErrorFlow
+        coEvery { mockCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.CORE) } coAnswers {
+            val err = terminalErrorFlow.value
+            if (err != null) throw err
+        }
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_A"
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        // User A signs in
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        val userAJob = repo.authInitializationJob
+        org.junit.Assert.assertNotNull(userAJob)
+
+        // User B signs in
+        every { mockAuth.currentUser } returns mockUserB
+        every { mockDac.getActiveUserId() } returns "user_B"
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        // User A job should be cancelled
+        org.junit.Assert.assertTrue(userAJob!!.isCancelled)
+    }
+
+    @Test
+    fun `sign-out cancels previous user's startup-waiting coroutine`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true)
+        every { mockUser.uid } returns "user_signout_123"
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUser
+
+        val terminalErrorFlow = MutableStateFlow<Throwable?>(com.saurabh.artifact.startup.StartupSessionAdmissionException("Pending"))
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        every { mockCoordinator.terminalError } returns terminalErrorFlow
+        coEvery { mockCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.CORE) } coAnswers {
+            val err = terminalErrorFlow.value
+            if (err != null) throw err
+        }
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_signout_123"
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        val userJob = repo.authInitializationJob
+        org.junit.Assert.assertNotNull(userJob)
+
+        // User signs out
+        every { mockAuth.currentUser } returns null
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        // User job must be cancelled and nullified
+        org.junit.Assert.assertTrue(userJob!!.isCancelled)
+        org.junit.Assert.assertNull(repo.authInitializationJob)
+    }
+
+    @Test
+    fun `stale coroutine cannot attach listeners after identity change`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUserA = mockk<FirebaseUser>(relaxed = true)
+        every { mockUserA.uid } returns "user_stale_A"
+        val mockUserB = mockk<FirebaseUser>(relaxed = true)
+        every { mockUserB.uid } returns "user_stale_B"
+
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUserA
+
+        val awaitSignalA = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        coEvery { mockCoordinator.awaitComponent(com.saurabh.artifact.startup.StartupComponent.CORE) } coAnswers {
+            awaitSignalA.await()
+        }
+
+        val userADoc = mockk<DocumentReference>(relaxed = true)
+        every { firestore.collection("users").document("user_stale_A") } returns userADoc
+
+        val userBDoc = mockk<DocumentReference>(relaxed = true)
+        every { firestore.collection("users").document("user_stale_B") } returns userBDoc
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_stale_A"
+
+        AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        // User A signs in and suspends at awaitComponent(CORE)
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+
+        // Switch auth to User B while User A is suspended
+        every { mockAuth.currentUser } returns mockUserB
+        every { mockDac.getActiveUserId() } returns "user_stale_B"
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+
+        // Unblock awaitComponent for User A
+        awaitSignalA.complete(Unit)
+        testScheduler.runCurrent()
+
+        // User A's doc listener must not be attached by User A's stale coroutine
+        verify(exactly = 0) { userADoc.addSnapshotListener(any()) }
+    }
+
+    @Test
+    fun `repeated same-user auth callbacks do not create duplicate listeners`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true)
+        every { mockUser.uid } returns "user_same_123"
+
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true)
+        every { mockAuth.addAuthStateListener(capture(listenerSlot)) } just Runs
+        every { mockAuth.currentUser } returns mockUser
+
+        val mockCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        val userDoc = mockk<DocumentReference>(relaxed = true)
+        every { firestore.collection("users").document("user_same_123") } returns userDoc
+
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        every { mockDac.getActiveUserId() } returns "user_same_123"
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockCoordinator,
+            databaseAccessCoordinator = { mockDac }
+        )
+
+        // Fire auth state listener 1st time
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        val firstJob = repo.authInitializationJob
+
+        // Fire auth state listener 2nd time for same user
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        testScheduler.runCurrent()
+
+        // Same job instance should remain active without being replaced or duplicated
+        org.junit.Assert.assertSame(firstJob, repo.authInitializationJob)
     }
 }

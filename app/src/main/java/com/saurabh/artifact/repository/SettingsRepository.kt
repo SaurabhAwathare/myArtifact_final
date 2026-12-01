@@ -11,6 +11,9 @@ import com.saurabh.artifact.model.UserSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.saurabh.artifact.startup.StartupCoordinator
 import com.saurabh.artifact.startup.StartupComponent
+import com.saurabh.artifact.startup.StartupSessionAdmissionException
+import com.saurabh.artifact.startup.StartupTimeoutException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,7 +106,35 @@ class SettingsRepository @Inject constructor(
     init {
         repositoryScope.launch {
             // Wait for security (App Check) to be ready before starting any remote sync
-            startupCoordinator.awaitComponent(StartupComponent.CORE)
+            var coreReady = false
+            while (true) {
+                try {
+                    startupCoordinator.awaitComponent(StartupComponent.CORE)
+                    coreReady = true
+                    break
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    val terminalErr = startupCoordinator.terminalError.value
+                    val isExpectedTerminalError = terminalErr != null ||
+                        e is StartupSessionAdmissionException ||
+                        e is StartupTimeoutException
+
+                    if (isExpectedTerminalError) {
+                        Log.w("SettingsRepository", "Failed waiting for CORE component readiness: ${e.message}", e)
+                        if (startupCoordinator.terminalError.value != null) {
+                            startupCoordinator.terminalError.first { it == null }
+                        }
+                    } else {
+                        Log.e("SettingsRepository", "Unexpected failure waiting for CORE component readiness: ${e.message}", e)
+                        break
+                    }
+                }
+            }
+            
+            if (!coreReady) {
+                Log.w("SettingsRepository", "Settings synchronization aborted: CORE component not ready.")
+                return@launch
+            }
             
             authRepository.currentUser.collectLatest { user ->
                 remoteListener?.remove()

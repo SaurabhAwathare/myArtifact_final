@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
@@ -1516,5 +1517,34 @@ class MainViewModelTest {
             "Cancellation during claimFirstDevice must not produce AppStartupState.Error",
             viewModel.startupState.value !is AppStartupState.Error
         )
+    }
+
+    @Test
+    fun `JOB OWNERSHIP TEST - retryStartup cancels previous executeStartup coroutine and prevents duplicate initial route execution`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Approved
+
+        // Suspend initial startup execution at awaitComponent(DATABASE)
+        val readyComponentsFlow = MutableStateFlow<Set<StartupComponent>>(setOf(StartupComponent.CORE))
+        every { startupCoordinator.readyComponents } returns readyComponentsFlow
+        coEvery { startupCoordinator.awaitComponent(StartupComponent.DATABASE) } coAnswers {
+            readyComponentsFlow.first { it.contains(StartupComponent.DATABASE) }
+        }
+
+        viewModel.start()
+
+        // Trigger retryStartup while executeStartup 1 is still suspended
+        viewModel.retryStartup()
+
+        // Unblock DATABASE component
+        readyComponentsFlow.value = setOf(StartupComponent.CORE, StartupComponent.DATABASE)
+        advanceUntilIdle()
+
+        // Verify determineInitialRoute (via getInitialDestinationUseCase) was called only once for the active attempt
+        coVerify(exactly = 1) { getInitialDestinationUseCase() }
     }
 }
