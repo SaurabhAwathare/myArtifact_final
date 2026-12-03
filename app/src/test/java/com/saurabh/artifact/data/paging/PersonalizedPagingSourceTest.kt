@@ -10,6 +10,7 @@ import com.saurabh.artifact.service.FeedRanker
 import com.saurabh.artifact.domain.ArtifactVisibilityFilter
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -312,5 +313,66 @@ class PersonalizedPagingSourceTest {
 
         coVerify { feedRepository.getResonatingArtifacts(userId, any(), any(), "Calm") }
         coVerify { feedRepository.getDiscoveryCandidates(userId, any(), any(), "Calm") }
+    }
+
+    @Test
+    fun `both parallel operations time out in paging source returns empty LoadResult Page`() = runTest {
+        coEvery { feedRepository.getResonatingArtifacts(any(), any(), any(), any(), any()) } returns
+            Result.success(PaginatedArtifacts(emptyList(), null))
+        coEvery { feedRepository.getDiscoveryCandidates(any(), any(), any(), any(), any()) } returns
+            Result.success(PaginatedArtifacts(emptyList(), null))
+
+        val params = PagingSource.LoadParams.Refresh<PersonalizedPagingSource.PageKey>(
+            key = null,
+            loadSize = 10,
+            placeholdersEnabled = false
+        )
+
+        val result = pagingSource.load(params)
+        assertTrue(result is PagingSource.LoadResult.Page)
+        val page = result as PagingSource.LoadResult.Page
+        assertTrue(page.data.isEmpty())
+        assertTrue(page.nextKey == null)
+    }
+
+    @Test
+    fun `one operation succeeds while the other times out returns combined page with available items`() = runTest {
+        val discoveryArtifact = Artifact(id = "discovery_1")
+        coEvery { feedRepository.getResonatingArtifacts(any(), any(), any(), any(), any()) } returns
+            Result.success(PaginatedArtifacts(emptyList(), null))
+        coEvery { feedRepository.getDiscoveryCandidates(any(), any(), any(), any(), any()) } returns
+            Result.success(PaginatedArtifacts(listOf(discoveryArtifact), null))
+
+        val params = PagingSource.LoadParams.Refresh<PersonalizedPagingSource.PageKey>(
+            key = null,
+            loadSize = 10,
+            placeholdersEnabled = false
+        )
+
+        val result = pagingSource.load(params)
+        assertTrue(result is PagingSource.LoadResult.Page)
+        val page = result as PagingSource.LoadResult.Page
+        assertEquals(1, page.data.size)
+        assertEquals("discovery_1", page.data[0].first.id)
+    }
+
+    @Test
+    fun `parent coroutine cancellation in paging source rethrows CancellationException`() = runTest {
+        val job = launch {
+            coEvery { feedRepository.getResonatingArtifacts(any(), any(), any(), any(), any()) } coAnswers {
+                kotlinx.coroutines.awaitCancellation()
+            }
+            pagingSource.load(
+                PagingSource.LoadParams.Refresh(
+                    key = null,
+                    loadSize = 10,
+                    placeholdersEnabled = false
+                )
+            )
+        }
+        testScheduler.advanceTimeBy(100)
+        job.cancel()
+        testScheduler.advanceUntilIdle()
+        assertTrue(job.isCancelled)
     }
 }

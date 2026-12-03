@@ -114,7 +114,8 @@ class FeedViewModel @Inject constructor(
     private val feedRepository: FeedRepository? = null,
     private val userRepository: UserRepository? = null,
     private val feedErrorClassifier: FeedErrorClassifier? = null,
-    private val databaseEncryptionManager: DatabaseEncryptionManager? = null
+    private val databaseEncryptionManager: DatabaseEncryptionManager? = null,
+    private val userProfileManager: com.saurabh.artifact.repository.UserProfileManager? = null
 ) : ViewModel(), MemoryTrimable {
 
     suspend fun classifyFeedError(error: Throwable): FeedErrorClassification {
@@ -282,6 +283,11 @@ class FeedViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val currentPublishState: StateFlow<PublishState?> = publishStateManager.currentPublishState
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val isSuppressionReady: StateFlow<Boolean> = (userProfileManager?.suppressionRestorationState ?: flowOf(com.saurabh.artifact.repository.SuppressionRestorationState.Idle))
+        .map { state -> state is com.saurabh.artifact.repository.SuppressionRestorationState.Completed }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _refreshTrigger = MutableStateFlow(0)
     private var previousTopFiveIds: Set<String> = emptySet()
@@ -584,6 +590,7 @@ class FeedViewModel @Inject constructor(
             }.onFailure {
                 diagnosticLogger.error(DiagnosticCategory.FEED, "FEED_LOAD_FAILED", throwable = it)
             }
+            _refreshTrigger.value += 1
             _uiState.update { it.copy(isRankedLoading = false) }
         }
     }
@@ -593,6 +600,14 @@ class FeedViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, hasNewContent = false) }
             lastLoadedTimestamp = System.currentTimeMillis()
+
+            val userId = currentUserId
+            if (!userId.isNullOrBlank()) {
+                val restorationState = userProfileManager?.suppressionRestorationState?.value
+                if (restorationState == null || restorationState is com.saurabh.artifact.repository.SuppressionRestorationState.Failed || restorationState is com.saurabh.artifact.repository.SuppressionRestorationState.Idle) {
+                    userProfileManager?.initializeSafetySync(userId)
+                }
+            }
             
             val rankedJob = loadRankedFeed()
             val promptJob = refreshReflectionPrompt()

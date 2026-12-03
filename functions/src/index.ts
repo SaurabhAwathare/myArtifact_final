@@ -26,8 +26,8 @@ import { resolveAvatarConfiguration } from "./util/validation/avatar";
 import { aggregatePlayEventTx } from "./play_aggregation";
 import { aggregateSavedArtifactTx } from "./saved_aggregation";
 import { runPlayReconciliationScanner } from "./play_reconciliation_scanner";
-import { retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords } from "./recovery_scanner";
-export { resolveStorageBucket, runPlayReconciliationScanner, retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords };
+import { retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth } from "./recovery_scanner";
+export { resolveStorageBucket, runPlayReconciliationScanner, retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth };
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -472,7 +472,9 @@ export async function processFollowTx(
   intentCreatedAtMs: number,
   expectedBaseGeneration: number = 0,
   nowMs: number = Date.now(),
-  nonce?: string | null
+  nonce?: string | null,
+  verifiedDeviceKeyId?: string | null,
+  verifiedSessionId?: string | null
 ): Promise<ProcessFollowResult> {
   // 1. Input Validation
   if (!actorUid || typeof actorUid !== "string" || actorUid.trim() === "") {
@@ -533,25 +535,37 @@ export async function processFollowTx(
         return { status: "INVALID_INPUT", generation: 0 };
       }
 
+      if (!nonce || !verifiedDeviceKeyId || !verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Tier 3 authorization context required.");
+      }
+
       const actorSettingsSnap = await transaction.get(actorSettingsRef);
-      if (actorSettingsSnap.exists) {
-        const actorSettings = actorSettingsSnap.data() || {};
-        if (actorSettings.recoveryFreezeUntil) {
-          let freezeUntilMs = 0;
-          if (typeof actorSettings.recoveryFreezeUntil.toMillis === "function") {
-            freezeUntilMs = actorSettings.recoveryFreezeUntil.toMillis();
-          } else {
-            freezeUntilMs = Number(actorSettings.recoveryFreezeUntil);
-          }
-          if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
-            throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
-          }
+      if (!actorSettingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+      const actorSettings = actorSettingsSnap.data() || {};
+      if (!actorSettings.activeSessionId || actorSettings.activeSessionId !== verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+      if (!actorSettings.activeDeviceKeyId || actorSettings.activeDeviceKeyId !== verifiedDeviceKeyId) {
+        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
+      }
+      if (actorSettings.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof actorSettings.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = actorSettings.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(actorSettings.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
         }
       }
 
       const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
-      if (nonceRef && nonceSnap) {
-        if (nonceSnap.exists) {
+      if (nonceRef && nonceSnap && nonceSnap.exists) {
+        const existingNonce = nonceSnap.data();
+        if (existingNonce?.operationId !== operationId) {
           throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
         }
       }
@@ -705,6 +719,16 @@ export async function processFollowTx(
           ttlExpireAt: ttlExpireAt,
           executedAt: ts,
         });
+
+        if (nonceRef) {
+          transaction.set(nonceRef, {
+            uid: actorUid,
+            consumedAt: ts,
+            operation: "TOGGLE_FOLLOW",
+            operationId: operationId,
+          });
+        }
+
         return { status: "ACCEPTED_ALREADY_ACTIVE", generation: currentGen };
       }
 
@@ -803,12 +827,363 @@ export async function processFollowTx(
   }
 }
 
+export interface ProcessUnfollowResult {
+  status:
+    | "SUCCESS"
+    | "DUPLICATE_SUCCESS"
+    | "ACCEPTED_ALREADY_INACTIVE"
+    | "REJECTED_STALE_BASE_GENERATION"
+    | "INVALID_BASE_GENERATION"
+    | "INVALID_INPUT"
+    | "REJECTED_EXPIRED_INTENT"
+    | "REJECTED_USER_MISSING"
+    | "REJECTED_SELF_ACTION"
+    | "TRANSIENT_INFRASTRUCTURE_FAILURE"
+    | "OPERATION_ID_PAYLOAD_MISMATCH";
+  generation: number;
+}
+
+/**
+ * Authoritative SMGA Unfollow Transaction Implementation.
+ */
+export async function processUnfollowTx(
+  actorUid: string,
+  targetAnonId: string,
+  operationId: string,
+  intentCreatedAtMs: number,
+  expectedBaseGeneration: number = 0,
+  nowMs: number = Date.now(),
+  nonce?: string | null,
+  verifiedDeviceKeyId?: string | null,
+  verifiedSessionId?: string | null
+): Promise<ProcessUnfollowResult> {
+  if (!actorUid || typeof actorUid !== "string" || actorUid.trim() === "") {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (!targetAnonId || typeof targetAnonId !== "string" || targetAnonId.trim() === "") {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (!operationId || typeof operationId !== "string" || operationId.trim() === "") {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (typeof intentCreatedAtMs !== "number" || isNaN(intentCreatedAtMs) || intentCreatedAtMs <= 0) {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (typeof expectedBaseGeneration !== "number" || isNaN(expectedBaseGeneration) || expectedBaseGeneration < 0) {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+
+  if (intentCreatedAtMs > nowMs + 5 * 60 * 1000) {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+
+  const db = admin.firestore();
+
+  let targetUid: string | null = null;
+  const mappingDoc = await db.collection("persona_mapping").doc(targetAnonId).get();
+  if (mappingDoc.exists) {
+    targetUid = mappingDoc.data()?.userId || null;
+  }
+  if (!targetUid) {
+    const userQuery = await db.collection("users").where("anonymousId", "==", targetAnonId).limit(1).get();
+    if (!userQuery.empty) {
+      targetUid = userQuery.docs[0].id;
+    }
+  }
+
+  const actorUserDocPre = await db.collection("users").doc(actorUid).get();
+  const actorAnonId: string | null = actorUserDocPre.exists ? (actorUserDocPre.data()?.anonymousId || null) : null;
+
+  const relMasterRef = db.collection("users").doc(actorUid).collection("relationships").doc(targetAnonId);
+  const opLedgerRef = relMasterRef.collection("operations").doc(operationId);
+
+  try {
+    return await db.runTransaction(async (transaction) => {
+      const actorTombstoneRef = db.collection("deleted_users").doc(actorUid);
+      const actorSettingsRef = db.doc(`users/${actorUid}/private/settings`);
+      const nonceRef = nonce ? db.doc(`users/${actorUid}/private/nonces/${nonce}`) : null;
+
+      const actorTombstoneSnap = await transaction.get(actorTombstoneRef);
+      if (actorTombstoneSnap.exists) {
+        return { status: "INVALID_INPUT", generation: 0 };
+      }
+
+      if (!nonce || !verifiedDeviceKeyId || !verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Tier 3 authorization context required.");
+      }
+
+      const actorSettingsSnap = await transaction.get(actorSettingsRef);
+      if (!actorSettingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+      const actorSettings = actorSettingsSnap.data() || {};
+      if (!actorSettings.activeSessionId || actorSettings.activeSessionId !== verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+      if (!actorSettings.activeDeviceKeyId || actorSettings.activeDeviceKeyId !== verifiedDeviceKeyId) {
+        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
+      }
+      if (actorSettings.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof actorSettings.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = actorSettings.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(actorSettings.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
+      if (nonceRef && nonceSnap && nonceSnap.exists) {
+        const existingNonce = nonceSnap.data();
+        if (existingNonce?.operationId !== operationId) {
+          throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
+        }
+      }
+
+      const opSnap = await transaction.get(opLedgerRef);
+      const relSnap = await transaction.get(relMasterRef);
+
+      const relData = relSnap.exists ? relSnap.data() : null;
+      const currentGen: number = typeof relData?.generation === "number" ? relData.generation : 0;
+      const currentState: string = relData?.state || "INACTIVE";
+
+      if (opSnap.exists) {
+        const opData = opSnap.data();
+        if (opData?.action !== "UNFOLLOW") {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        if (opData?.expectedBaseGeneration !== undefined && opData.expectedBaseGeneration !== expectedBaseGeneration) {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        if (opData?.actorUid !== undefined && opData.actorUid !== actorUid) {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        if (opData?.targetAnonId !== undefined && opData.targetAnonId !== targetAnonId) {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        const recordedGen = typeof opData?.generation === "number" ? opData.generation : currentGen;
+        return { status: "DUPLICATE_SUCCESS", generation: recordedGen };
+      }
+
+      if (nowMs - intentCreatedAtMs > 90 * 24 * 60 * 60 * 1000) {
+        return { status: "REJECTED_EXPIRED_INTENT", generation: currentGen };
+      }
+
+      if (!targetUid || !actorAnonId) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
+      if (actorUid === targetUid || actorAnonId === targetAnonId) {
+        return { status: "REJECTED_SELF_ACTION", generation: currentGen };
+      }
+
+      const actorUserRef = db.collection("users").doc(actorUid);
+      const targetUserRef = db.collection("users").doc(targetUid);
+      const resonanceOutRef = actorUserRef.collection("resonance_out").doc(targetAnonId);
+      const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
+
+      const nextGen = currentGen + 1;
+
+      const [
+        actorUserSnap,
+        targetUserSnap,
+        outSnap,
+        inSnap,
+      ] = await Promise.all([
+        transaction.get(actorUserRef),
+        transaction.get(targetUserRef),
+        transaction.get(resonanceOutRef),
+        transaction.get(resonanceInRef),
+      ]);
+
+      if (!actorUserSnap.exists || !targetUserSnap.exists) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
+
+      if (expectedBaseGeneration !== currentGen) {
+        if (expectedBaseGeneration < currentGen) {
+          return { status: "REJECTED_STALE_BASE_GENERATION", generation: currentGen };
+        } else {
+          return { status: "INVALID_BASE_GENERATION", generation: currentGen };
+        }
+      }
+
+      const ts = FieldValue.serverTimestamp();
+      const ttlExpireAt = new Date(nowMs + 90 * 24 * 60 * 60 * 1000);
+
+      if (currentState === "INACTIVE") {
+        const isOutPresent = outSnap.exists;
+        const isInPresent = inSnap.exists;
+
+        if (isOutPresent) {
+          transaction.delete(resonanceOutRef);
+          transaction.update(actorUserRef, {
+            resonanceOutCount: FieldValue.increment(-1),
+            followingCount: FieldValue.increment(-1),
+          });
+        }
+        if (isInPresent) {
+          transaction.delete(resonanceInRef);
+          transaction.update(targetUserRef, {
+            resonanceInCount: FieldValue.increment(-1),
+            followersCount: FieldValue.increment(-1),
+          });
+        }
+
+        transaction.set(opLedgerRef, {
+          operationId: operationId,
+          action: "UNFOLLOW",
+          status: "ALREADY_INACTIVE",
+          generation: currentGen,
+          expectedBaseGeneration: expectedBaseGeneration,
+          actorUid: actorUid,
+          targetAnonId: targetAnonId,
+          ttlExpireAt: ttlExpireAt,
+          executedAt: ts,
+        });
+
+        if (nonceRef) {
+          transaction.set(nonceRef, {
+            uid: actorUid,
+            consumedAt: ts,
+            operation: "TOGGLE_FOLLOW",
+            operationId: operationId,
+          });
+        }
+
+        return { status: "ACCEPTED_ALREADY_INACTIVE", generation: currentGen };
+      }
+
+      transaction.set(relMasterRef, {
+        targetAnonymousId: targetAnonId,
+        state: "INACTIVE",
+        generation: nextGen,
+        lastOperationId: operationId,
+        lastAction: "UNFOLLOW",
+        intentCreatedAt: intentCreatedAtMs,
+        stateUpdatedAt: ts,
+        createdAt: relSnap.exists ? (relData?.createdAt || ts) : ts,
+      });
+
+      transaction.set(opLedgerRef, {
+        operationId: operationId,
+        action: "UNFOLLOW",
+        status: "EXECUTED",
+        generation: nextGen,
+        expectedBaseGeneration: expectedBaseGeneration,
+        actorUid: actorUid,
+        targetAnonId: targetAnonId,
+        ttlExpireAt: ttlExpireAt,
+        executedAt: ts,
+      });
+
+      if (outSnap.exists) {
+        transaction.delete(resonanceOutRef);
+      }
+      if (inSnap.exists) {
+        transaction.delete(resonanceInRef);
+      }
+
+      transaction.update(actorUserRef, {
+        resonanceOutCount: FieldValue.increment(-1),
+        followingCount: FieldValue.increment(-1),
+        relationshipMutationSeq: FieldValue.increment(1),
+      });
+
+      transaction.update(targetUserRef, {
+        resonanceInCount: FieldValue.increment(-1),
+        followersCount: FieldValue.increment(-1),
+        relationshipMutationSeq: FieldValue.increment(1),
+      });
+
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid: actorUid,
+          consumedAt: ts,
+          operation: "TOGGLE_FOLLOW",
+          operationId: operationId,
+        });
+      }
+
+      return { status: "SUCCESS", generation: nextGen };
+    });
+  } catch (err: any) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    logger.error(`[PROCESS_UNFOLLOW_TX_ERROR] Actor=${actorUid} | Target=${targetAnonId} | Error=${err?.message || err}`);
+    return { status: "TRANSIENT_INFRASTRUCTURE_FAILURE", generation: 0 };
+  }
+}
+
 /**
  * Callable Cloud Function: processFollow
- * Authoritatively handles SMGA follow requests from authenticated clients.
+ * Authoritatively handles SMGA follow and unfollow requests from authenticated clients.
  */
 export const processFollow = functions.runWith({ enforceAppCheck: true }).https.onCall(
-  async (data: any, context: functions.https.CallableContext): Promise<ProcessFollowResult> => {
+  async (data: any, context: functions.https.CallableContext): Promise<ProcessFollowResult | ProcessUnfollowResult> => {
+    assertAppCheck(context);
+    if (!context.auth) {
+      throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
+    }
+    const targetAnonId = data?.targetAnonId;
+    const operationId = data?.operationId;
+    const intentCreatedAtMs = data?.intentCreatedAtMs;
+    const expectedBaseGeneration = data?.expectedBaseGeneration ?? 0;
+    const action = data?.action;
+
+    const verified = await verifyTier3DeviceSignature(
+      context,
+      "TOGGLE_FOLLOW",
+      "processFollow",
+      data?.signature,
+      data?.signatureMetadata,
+      data
+    );
+
+    if (typeof action !== "string" || (action !== "FOLLOW" && action !== "UNFOLLOW")) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Invalid or missing action. Action must be explicitly 'FOLLOW' or 'UNFOLLOW'."
+      );
+    }
+
+    if (action === "UNFOLLOW") {
+      return await processUnfollowTx(
+        verified.uid,
+        targetAnonId,
+        operationId,
+        intentCreatedAtMs,
+        expectedBaseGeneration,
+        Date.now(),
+        verified.nonce,
+        verified.deviceKeyId,
+        verified.activeSessionId
+      );
+    }
+
+    return await processFollowTx(
+      verified.uid,
+      targetAnonId,
+      operationId,
+      intentCreatedAtMs,
+      expectedBaseGeneration,
+      Date.now(),
+      verified.nonce,
+      verified.deviceKeyId,
+      verified.activeSessionId
+    );
+  }
+);
+
+export const toggleFollow = processFollow;
+
+/**
+ * Callable Cloud Function: processUnfollow
+ * Authoritatively handles SMGA unfollow requests from authenticated clients.
+ */
+export const processUnfollow = functions.runWith({ enforceAppCheck: true }).https.onCall(
+  async (data: any, context: functions.https.CallableContext): Promise<ProcessUnfollowResult> => {
     assertAppCheck(context);
     if (!context.auth) {
       throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
@@ -818,20 +1193,28 @@ export const processFollow = functions.runWith({ enforceAppCheck: true }).https.
     const intentCreatedAtMs = data?.intentCreatedAtMs;
     const expectedBaseGeneration = data?.expectedBaseGeneration ?? 0;
 
-    const { uid: verifiedUid, nonce } = await verifyTier3DeviceSignature(
+    const verified = await verifyTier3DeviceSignature(
       context,
       "TOGGLE_FOLLOW",
-      "processFollow",
+      "processUnfollow",
       data?.signature,
       data?.signatureMetadata,
       data
     );
 
-    return await processFollowTx(verifiedUid, targetAnonId, operationId, intentCreatedAtMs, expectedBaseGeneration, Date.now(), nonce);
+    return await processUnfollowTx(
+      verified.uid,
+      targetAnonId,
+      operationId,
+      intentCreatedAtMs,
+      expectedBaseGeneration,
+      Date.now(),
+      verified.nonce,
+      verified.deviceKeyId,
+      verified.activeSessionId
+    );
   }
 );
-
-export const toggleFollow = processFollow;
 
 /**
  * Callable Cloud Function: toggleResonation
@@ -840,7 +1223,7 @@ export const toggleFollow = processFollow;
 export const toggleResonation = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext) => {
     assertAppCheck(context);
-    const { uid, nonce } = await verifyTier3DeviceSignature(
+    const verified = await verifyTier3DeviceSignature(
       context,
       "TOGGLE_RESONATION",
       "toggleResonation",
@@ -848,6 +1231,7 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
       data?.signatureMetadata,
       data
     );
+    const { uid, nonce } = verified;
 
     const artifactId = typeof data?.artifactId === "string" ? data.artifactId.trim() : null;
     if (!artifactId) {
@@ -857,27 +1241,68 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
     const db = admin.firestore();
 
     return await db.runTransaction(async (transaction) => {
-      // Consume Nonce Atomically
       const nonceRef = db.doc(`users/${uid}/private/nonces/${nonce}`);
-      const nonceSnap = await transaction.get(nonceRef);
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const artifactRef = db.doc(`artifacts/${artifactId}`);
+      const reactionRef = db.doc(`artifacts/${artifactId}/reactions/${uid}`);
+
+      // ALL READS FIRST
+      const [nonceSnap, tombstoneSnap, settingsSnap, artifactSnap, reactionSnap] = await Promise.all([
+        transaction.get(nonceRef),
+        transaction.get(tombstoneRef),
+        transaction.get(settingsRef),
+        transaction.get(artifactRef),
+        transaction.get(reactionRef),
+      ]);
+
+      // CHECKS SECOND
       if (nonceSnap.exists) {
         throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
       }
+
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
+      }
+
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
+        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
+      }
+
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      if (!artifactSnap.exists) {
+        throw new functions.https.HttpsError("not-found", "Artifact document not found.");
+      }
+
+      // WRITES THIRD
       transaction.set(nonceRef, {
         uid,
         consumedAt: FieldValue.serverTimestamp(),
         operation: "TOGGLE_RESONATION",
         artifactId,
       });
-
-      const artifactRef = db.doc(`artifacts/${artifactId}`);
-      const artifactSnap = await transaction.get(artifactRef);
-      if (!artifactSnap.exists) {
-        throw new functions.https.HttpsError("not-found", "Artifact document not found.");
-      }
-
-      const reactionRef = db.doc(`artifacts/${artifactId}/reactions/${uid}`);
-      const reactionSnap = await transaction.get(reactionRef);
 
       let isResonated: boolean;
       if (reactionSnap.exists) {
@@ -910,7 +1335,7 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
 export const postComment = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext) => {
     assertAppCheck(context);
-    const { uid, nonce } = await verifyTier3DeviceSignature(
+    const verified = await verifyTier3DeviceSignature(
       context,
       "POST_COMMENT",
       "postComment",
@@ -918,6 +1343,7 @@ export const postComment = functions.runWith({ enforceAppCheck: true }).https.on
       data?.signatureMetadata,
       data
     );
+    const { uid, nonce } = verified;
 
     const artifactId = typeof data?.artifactId === "string" ? data.artifactId.trim() : null;
     const text = typeof data?.text === "string" ? data.text.trim() : null;
@@ -929,24 +1355,66 @@ export const postComment = functions.runWith({ enforceAppCheck: true }).https.on
     const db = admin.firestore();
 
     return await db.runTransaction(async (transaction) => {
-      // Consume Nonce Atomically
       const nonceRef = db.doc(`users/${uid}/private/nonces/${nonce}`);
-      const nonceSnap = await transaction.get(nonceRef);
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const artifactRef = db.doc(`artifacts/${artifactId}`);
+
+      // ALL READS FIRST
+      const [nonceSnap, tombstoneSnap, settingsSnap, artifactSnap] = await Promise.all([
+        transaction.get(nonceRef),
+        transaction.get(tombstoneRef),
+        transaction.get(settingsRef),
+        transaction.get(artifactRef),
+      ]);
+
+      // CHECKS SECOND
       if (nonceSnap.exists) {
         throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
       }
+
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
+      }
+
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
+        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
+      }
+
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      if (!artifactSnap.exists) {
+        throw new functions.https.HttpsError("not-found", "Artifact document not found.");
+      }
+
+      // WRITES THIRD
       transaction.set(nonceRef, {
         uid,
         consumedAt: FieldValue.serverTimestamp(),
         operation: "POST_COMMENT",
         artifactId,
       });
-
-      const artifactRef = db.doc(`artifacts/${artifactId}`);
-      const artifactSnap = await transaction.get(artifactRef);
-      if (!artifactSnap.exists) {
-        throw new functions.https.HttpsError("not-found", "Artifact document not found.");
-      }
 
       const commentId = crypto.randomUUID();
       const commentRef = db.doc(`artifacts/${artifactId}/comments/${commentId}`);
@@ -969,299 +1437,7 @@ export const postComment = functions.runWith({ enforceAppCheck: true }).https.on
   }
 );
 
-export async function processFollowIntentTx(
-  uid: string,
-  targetAnonId: string,
-  nowMs: number = Date.now()
-): Promise<void> {
-  const db = admin.firestore();
-  const intentRef = db.collection("users").doc(uid)
-    .collection("private").doc("intents")
-    .collection("follow").doc(targetAnonId);
 
-  // 1. Read Intent Document
-  const intentSnap = await intentRef.get();
-  if (!intentSnap.exists) {
-    logger.warn(`[FOLLOW_INTENT] Intent document missing | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    return;
-  }
-  const intentData = intentSnap.data() || {};
-  const currentStatus = intentData.status;
-
-  // Terminal states check
-  if (
-    currentStatus === "PROCESSED" ||
-    currentStatus === "REJECTED_NOT_FOUND" ||
-    currentStatus === "REJECTED_INVALID" ||
-    currentStatus === "REJECTED_STALE_LEGACY_INTENT"
-  ) {
-    logger.info(`[FOLLOW_INTENT] Terminal state (${currentStatus}) - no-op | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    return;
-  }
-
-  if (intentData.action && intentData.action !== "FOLLOW") {
-    logger.warn(`[FOLLOW_INTENT] Unhandled action (${intentData.action}) | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    return;
-  }
-
-  // 2. Establish Trustworthy Intent Creation Timestamp and Stable Operation ID
-  let intentCreatedAtMs: number | null = null;
-  if (typeof intentData.intentCreatedAtMs === "number" && !isNaN(intentData.intentCreatedAtMs) && intentData.intentCreatedAtMs > 0) {
-    intentCreatedAtMs = intentData.intentCreatedAtMs;
-  } else if (typeof intentData.createdAt === "number" && !isNaN(intentData.createdAt) && intentData.createdAt > 0) {
-    intentCreatedAtMs = intentData.createdAt;
-  } else if (intentData.createdAt && typeof intentData.createdAt.toMillis === "function") {
-    intentCreatedAtMs = intentData.createdAt.toMillis();
-  } else if (typeof intentData.createdAt === "string") {
-    const parsed = new Date(intentData.createdAt).getTime();
-    if (!isNaN(parsed) && parsed > 0) {
-      intentCreatedAtMs = parsed;
-    }
-  }
-
-  if (!intentCreatedAtMs && intentSnap.createTime && typeof intentSnap.createTime.toMillis === "function") {
-    intentCreatedAtMs = intentSnap.createTime.toMillis();
-  }
-
-  if (!intentCreatedAtMs || isNaN(intentCreatedAtMs) || intentCreatedAtMs <= 0) {
-    logger.error(`[FOLLOW_INTENT] Cannot establish safe intent creation identity | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    const intentUpdate: any = {
-      status: "REJECTED_INVALID",
-      rejectionReason: "Missing trustworthy creation timestamp/identity",
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    await intentRef.update(intentUpdate);
-    return;
-  }
-
-  let operationId: string;
-  if (typeof intentData.clientOperationId === "string" && intentData.clientOperationId.trim().length > 0) {
-    operationId = intentData.clientOperationId.trim();
-  } else {
-    operationId = `legacy_follow_${uid}_${targetAnonId}_${intentCreatedAtMs}`;
-  }
-
-  // 3. Read Current Master Relationship State
-  const relMasterRef = db.collection("users").doc(uid).collection("relationships").doc(targetAnonId);
-  const relSnap = await relMasterRef.get();
-  const relData = relSnap.exists ? relSnap.data() : null;
-  const currentGen: number = typeof relData?.generation === "number" ? relData.generation : 0;
-  const currentState: string = relData?.state || "INACTIVE";
-
-  // 4. Legacy Compatibility Rules
-  // Rule A: Inactive relationship at generation > 0 -> Mark as REJECTED_STALE_LEGACY_INTENT
-  if (currentState !== "ACTIVE" && currentGen > 0) {
-    logger.warn(`[FOLLOW_INTENT] Rejecting stale legacy intent for inactive relationship at gen ${currentGen} | UID=${uid} | Target=${targetAnonId}`);
-    const intentUpdate: any = {
-      status: "REJECTED_STALE_LEGACY_INTENT",
-      rejectionReason: `Legacy intent cannot reactivate relationship at generation ${currentGen}`,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-    return;
-  }
-
-  // Rule B: Active relationship or Gen 0 Inactive -> Delegate to authoritative processFollowTx
-  const expectedBaseGen = currentState === "ACTIVE" ? currentGen : 0;
-  const res = await processFollowTx(uid, targetAnonId, operationId, intentCreatedAtMs, expectedBaseGen, nowMs);
-
-  // 5. Update Intent Document based on processFollowTx Result
-  if (res.status === "SUCCESS" || res.status === "DUPLICATE_SUCCESS" || res.status === "ACCEPTED_ALREADY_ACTIVE") {
-    const intentUpdate: any = {
-      status: "PROCESSED",
-      processedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  } else if (res.status === "RATE_LIMITED") {
-    logger.warn(`[FOLLOW_INTENT] Rate limit exceeded for UID=${uid} | Wait=${res.waitTimeMs}ms`);
-    const intentUpdate: any = {
-      status: "RATE_LIMITED",
-      rateLimitResetAt: res.rateLimitResetAt || (nowMs + 60000),
-      waitTimeMs: res.waitTimeMs || 60000,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  } else if (res.status === "REJECTED_STALE_BASE_GENERATION" || res.status === "INVALID_BASE_GENERATION") {
-    const intentUpdate: any = {
-      status: "REJECTED_STALE_LEGACY_INTENT",
-      rejectionReason: `Base generation mismatch (${res.status})`,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  } else if (res.status === "REJECTED_USER_MISSING") {
-    await intentRef.update({
-      status: "REJECTED_NOT_FOUND",
-      rejectionReason: `Target persona or user missing: ${targetAnonId}`,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  } else if (res.status === "REJECTED_SELF_ACTION" || res.status === "INVALID_INPUT" || res.status === "REJECTED_EXPIRED_INTENT") {
-    await intentRef.update({
-      status: "REJECTED_INVALID",
-      rejectionReason: `Invalid legacy follow intent (${res.status})`,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  } else if (res.status === "REJECTED_IGNORED") {
-    const intentUpdate: any = {
-      status: "PROCESSED",
-      processedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  }
-}
-
-/**
- * Core handler logic for follow intent onWrite trigger.
- */
-export async function handleFollowIntentWrite(change: any, context: any) {
-  const uid = context.params.uid;
-  const targetAnonId = context.params.targetAnonId;
-
-  const beforeData = change.before.exists ? change.before.data() : null;
-  const afterData = change.after.exists ? change.after.data() : null;
-
-  // 1. Ignore document deletions
-  if (!afterData) return null;
-
-  // 2. Initial Submission
-  if (!change.before.exists) {
-    const status = afterData.status || "PENDING";
-    if (
-      status === "PROCESSED" ||
-      status === "REJECTED_NOT_FOUND" ||
-      status === "REJECTED_INVALID" ||
-      status === "REJECTED_STALE_LEGACY_INTENT"
-    ) {
-      logger.info(`[FOLLOW_TRIGGER] Initial document in terminal state (${status}) - skipping`);
-      return null;
-    }
-    return processFollowIntentTx(uid, targetAnonId);
-  }
-
-  // 3. Authorized Retry Check
-  const prevStatus = beforeData?.status;
-  const isRateLimited = prevStatus === "RATE_LIMITED";
-  const newRetryReq = afterData.clientRetryRequestedAt;
-  const oldRetryReq = beforeData?.clientRetryRequestedAt;
-  const lastConsumed = afterData.lastConsumedRetryAt || 0;
-
-  const isRetryRequested = (
-    isRateLimited &&
-    typeof newRetryReq === "number" &&
-    (typeof oldRetryReq !== "number" || newRetryReq > oldRetryReq) &&
-    newRetryReq > lastConsumed
-  );
-
-  if (isRetryRequested) {
-    logger.info(`[FOLLOW_TRIGGER] Authorized retry requested | UID=${uid} | TargetAnonID=${targetAnonId} | RetryAt=${newRetryReq}`);
-    return processFollowIntentTx(uid, targetAnonId);
-  }
-
-  // Skip backend-generated status updates or unhandled field modifications
-  return null;
-}
-
-/**
- * Authoritatively handles follow creation and retries using an onWrite trigger.
- */
-export const onFollowIntentWritten = functions
-  .runWith({ failurePolicy: true })
-  .firestore
-  .document("users/{uid}/private/intents/follow/{targetAnonId}")
-  .onWrite(handleFollowIntentWrite);
-
-/**
- * Handles unfollow intent.
- */
-export const onFollowIntentDeleted = functions
-  .runWith({ failurePolicy: true })
-  .firestore
-  .document("users/{uid}/private/intents/follow/{targetAnonId}")
-  .onDelete(async (snapshot, context) => {
-    const uid = context.params.uid;
-    const targetAnonId = context.params.targetAnonId;
-
-    const db = admin.firestore();
-
-    // 1. Resolve recipient UID
-    const mappingDoc = await db.collection("persona_mapping").doc(targetAnonId).get();
-    let finalTargetUserId = mappingDoc.data()?.userId;
-
-    if (!finalTargetUserId) {
-      const userQuery = await db.collection("users").where("anonymousId", "==", targetAnonId).limit(1).get();
-      if (userQuery.empty) {
-        throw new Error(`[UNFOLLOW_ERROR] Recipient identity cannot be resolved for targetAnonId=${targetAnonId}`);
-      }
-      finalTargetUserId = userQuery.docs[0].id;
-    }
-
-    // 2. Resolve follower's persona (to find the resonance_in record)
-    const actorDoc = await db.collection("users").doc(uid).get();
-    const actorAnonId = actorDoc.data()?.anonymousId;
-    if (!actorAnonId) {
-      throw new Error(`[UNFOLLOW_ERROR] Actor identity or anonymousId missing for UID=${uid}`);
-    }
-
-    const currentUserRef = db.collection("users").doc(uid);
-    const targetUserRef = db.collection("users").doc(finalTargetUserId);
-
-    const resonanceOutRef = currentUserRef.collection("resonance_out").doc(targetAnonId);
-    const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
-
-    await db.runTransaction(async (transaction) => {
-      // Perform all reads before writes inside transaction
-      const currentUserDoc = await transaction.get(currentUserRef);
-      const targetUserDoc = await transaction.get(targetUserRef);
-      const outDoc = await transaction.get(resonanceOutRef);
-      const inDoc = await transaction.get(resonanceInRef);
-
-      // Exit idempotently if neither marker exists
-      if (!outDoc.exists && !inDoc.exists) {
-        return;
-      }
-
-      // Process resonance_out marker independently
-      if (outDoc.exists) {
-        transaction.delete(resonanceOutRef);
-        if (currentUserDoc.exists) {
-          transaction.update(currentUserRef, {
-            resonanceOutCount: FieldValue.increment(-1),
-            followingCount: FieldValue.increment(-1),
-          });
-        }
-      }
-
-      // Process resonance_in marker independently
-      if (inDoc.exists) {
-        transaction.delete(resonanceInRef);
-        if (targetUserDoc.exists) {
-          transaction.update(targetUserRef, {
-            resonanceInCount: FieldValue.increment(-1),
-            followersCount: FieldValue.increment(-1),
-          });
-        }
-      }
-    });
-
-    logger.info(`UNFOLLOW_SUCCESS | Follower=${uid} | Target=${finalTargetUserId}`);
-    return null;
-  });
 
 /**
  * Triggers on reaction intent to authoritatively create notification and markers.
@@ -4114,7 +4290,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
         );
       }
 
-      // Transaction-level Active Session Check
+      // Transaction-level Active Session & Verified Device Key Check
       if (!settingsSnap.exists) {
         throw new functions.https.HttpsError(
           "permission-denied",
@@ -4124,10 +4300,17 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
       const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
         throw new functions.https.HttpsError(
           "permission-denied",
           "Session revoked or active session mismatch."
+        );
+      }
+
+      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Device key missing, revoked, or device key mismatch."
         );
       }
 
@@ -4561,15 +4744,19 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
         throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
       }
 
-      // Active Session Check
+      // Active Session & Verified Device Key Check
       if (!settingsSnap.exists) {
         throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
       }
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
       const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
+        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
 
       // Recovery Freeze Check inside Tx 1
@@ -4699,15 +4886,19 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
         throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
       }
 
-      // Active Session Check
+      // Active Session & Verified Device Key Check
       if (!settingsSnap.exists) {
         throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
       }
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
       const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
+        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
 
       // Recovery Freeze Check inside Tx 2
@@ -5638,6 +5829,16 @@ export const sweepUploadCancellationRetries = functions.pubsub
     const db = admin.firestore();
     await retryFailedUploadCancellations(db);
     await cleanupExpiredUploadRegistryRecords(db);
+  });
+
+/**
+ * Scheduled Query D stale upload intent cancellation sweeper worker running every 15 minutes.
+ */
+export const sweepQueryDStaleUploadIntentsScheduled = functions.pubsub
+  .schedule("every 15 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    await sweepQueryDStaleUploadIntents({ db });
   });
 
 

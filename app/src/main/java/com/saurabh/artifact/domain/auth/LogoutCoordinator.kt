@@ -381,13 +381,24 @@ class LogoutCoordinator @Inject constructor(
         }
 
         // STEP 2: Begin DatabaseAccessCoordinator Shutdown
+        val effectiveToken = if (key.sessionInstanceId == "UNKNOWN" || key.sessionInstanceId.isBlank()) {
+            databaseAccessCoordinator?.get()?.getActiveSessionToken() ?: key.sessionInstanceId
+        } else {
+            key.sessionInstanceId
+        }
+        var shutdownInitiated = true
         try {
-            databaseAccessCoordinator?.get()?.beginShutdown(key.sessionInstanceId)
-            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_BEGIN_SHUTDOWN_SUCCESS")
+            shutdownInitiated = databaseAccessCoordinator?.get()?.beginShutdown(effectiveToken) ?: true
+            if (shutdownInitiated) {
+                diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_BEGIN_SHUTDOWN_SUCCESS")
+            } else {
+                diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_BEGIN_SHUTDOWN_REJECTED")
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_BEGIN_SHUTDOWN_FAILED", throwable = e)
+            shutdownInitiated = false
         }
 
         // STEP 3: Revoke StartupCoordinator Database Readiness
@@ -497,6 +508,9 @@ class LogoutCoordinator @Inject constructor(
         // STEP 5: Cancel and Join Registered Session Collectors, and Drain Normal DB Operations
         try {
             sessionScopeManager?.get()?.cancelAndJoinSessionCollectors()
+            if (!shutdownInitiated) {
+                throw IllegalStateException("Database shutdown rejected: beginShutdown failed due to session token mismatch")
+            }
             databaseAccessCoordinator?.get()?.awaitShutdown(10000L)
             diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_DRAIN_DB_SUCCESS")
         } catch (e: CancellationException) {
@@ -510,8 +524,8 @@ class LogoutCoordinator @Inject constructor(
         diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_B")
         try {
             val coordinator = databaseAccessCoordinator?.get()
-            if (coordinator != null) {
-                coordinator.runCleanupOperation(key.sessionInstanceId) {
+            if (coordinator != null && coordinator.currentState() != com.saurabh.artifact.security.DatabaseAccessState.CLOSED) {
+                coordinator.runCleanupOperation(effectiveToken) {
                     database.get().clearSessionTables()
                 }
             } else {
@@ -637,7 +651,7 @@ class LogoutCoordinator @Inject constructor(
 
         // STEP 10: Transition DatabaseAccessCoordinator to CLOSED
         try {
-            databaseAccessCoordinator?.get()?.completeShutdown(key.sessionInstanceId)
+            databaseAccessCoordinator?.get()?.completeShutdown(effectiveToken)
             diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_COORDINATOR_COMPLETE_SHUTDOWN_SUCCESS")
         } catch (e: CancellationException) {
             throw e

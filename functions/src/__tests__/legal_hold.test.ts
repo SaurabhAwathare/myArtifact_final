@@ -9,6 +9,7 @@ const testEnv = functionsTest();
 jest.mock("firebase-admin/firestore", () => ({
   FieldValue: {
     serverTimestamp: () => ({ timestamp: "now" }),
+    delete: () => ({ isDelete: true }),
   },
 }));
 
@@ -57,6 +58,12 @@ jest.mock("firebase-admin", () => {
     get: jest.fn(),
     recursiveDelete: jest.fn(() => Promise.resolve()),
     bulkWriter: jest.fn(() => mockBulkWriter),
+    runTransaction: jest.fn(async (cb: any) => cb({
+      get: jest.fn(async (ref: any) => ({ exists: false, data: () => ({}) })),
+      set: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
+    })),
   };
 
   return {

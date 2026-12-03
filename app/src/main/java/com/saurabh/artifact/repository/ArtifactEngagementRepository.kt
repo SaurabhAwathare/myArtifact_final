@@ -258,10 +258,55 @@ class ArtifactEngagementRepository @Inject constructor(
             val pendingRemoveBefore = pendingBeforeFetch.filter { it.action == InteractionAction.REMOVE }.map { it.artifactId }.toSet()
 
             // STEP 2: Fetch remote Firestore snapshot
-            val snapshot = firestore.collection("users").document(userId)
-                .collection("private").document("suppressions")
-                .collection("artifacts")
-                .get().await()
+            val snapshot = kotlinx.coroutines.withTimeoutOrNull(5000L) {
+                try {
+                    firestore.collection("users").document(userId)
+                        .collection("private").document("suppressions")
+                        .collection("artifacts")
+                        .get().await()
+                } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                    if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        ArtifactLogger.w(
+                            DiagnosticCategory.FIRESTORE,
+                            "SUPPRESSION_RESTORE_PERMISSION_DENIED_RETRYING",
+                            mapOf("userId" to userId)
+                        )
+                        val currentUser = FirebaseAuth.getInstance().currentUser
+                        if (currentUser != null) {
+                            runCatching { currentUser.getIdToken(true).await() }
+                        }
+                        try {
+                            firestore.collection("users").document(userId)
+                                .collection("private").document("suppressions")
+                                .collection("artifacts")
+                                .get().await()
+                        } catch (retryException: com.google.firebase.firestore.FirebaseFirestoreException) {
+                            if (retryException.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                                ArtifactLogger.w(
+                                    DiagnosticCategory.FIRESTORE,
+                                    "SUPPRESSION_RESTORE_PERMISSION_DENIED_FALLBACK",
+                                    mapOf("userId" to userId)
+                                )
+                                null
+                            } else {
+                                throw retryException
+                            }
+                        }
+                    } else {
+                        throw e
+                    }
+                }
+            }
+
+            if (snapshot == null) {
+                val localCount = suppressedArtifactDao.get().getSuppressedArtifactIds(userId).size
+                ArtifactLogger.i(
+                    DiagnosticCategory.FIRESTORE,
+                    "SUPPRESSION_RESTORE_LOCAL_FALLBACK_SUCCESS",
+                    mapOf("userId" to userId, "localCount" to localCount)
+                )
+                return@withContext Result.success(localCount)
+            }
 
             // STEP 3: Capture pending local operations AFTER fetching remote snapshot as well
             val pendingAfterFetch = pendingInteractionDao.get().getPendingForUser(userId)

@@ -152,7 +152,7 @@ class UserProfileManager @Inject constructor(
             Log.d("UserProfileManager", "Safety sync already completed for $userId")
             return
         }
-        if (activeSafetySyncUserId == userId && safetySyncJob?.isActive == true) {
+        if (activeSafetySyncUserId == userId && (safetySyncJob?.isActive == true || currentState is SuppressionRestorationState.InProgress)) {
             Log.d("UserProfileManager", "Safety sync already active for $userId")
             return
         }

@@ -46,6 +46,7 @@ class MainViewModelSafetySyncTest {
 
     private val testAuthFlow = MutableStateFlow<com.google.firebase.auth.FirebaseUser?>(null)
     private val owningUidFlow = MutableStateFlow<String?>(null)
+    private val sessionStateFlow = MutableStateFlow<SessionState>(SessionState.Uninitialized)
     private val testDispatcher = UnconfinedTestDispatcher()
 
     @Before
@@ -61,6 +62,7 @@ class MainViewModelSafetySyncTest {
 
         testAuthFlow.value = null
         owningUidFlow.value = null
+        sessionStateFlow.value = SessionState.Active
         every { authRepository.currentUser } returns testAuthFlow
         every { authRepository.currentUserId } answers { testAuthFlow.value?.uid ?: "" }
         every { observeStealthModeUseCase.invoke() } returns flowOf(false)
@@ -74,7 +76,7 @@ class MainViewModelSafetySyncTest {
         every { startupCoordinator.securityStatus } returns MutableStateFlow(SecurityStatus.PENDING)
         every { startupCoordinator.terminalError } returns MutableStateFlow(null)
         coEvery { authRepository.awaitAuthoritativeSessionState() } returns SessionState.Active
-        every { authRepository.sessionState } returns MutableStateFlow(SessionState.Active)
+        every { authRepository.sessionState } returns sessionStateFlow
     }
 
     @After
@@ -182,6 +184,57 @@ class MainViewModelSafetySyncTest {
         
         // 3. Verify safety sync starts immediately
         verify(exactly = 1) { userProfileManager.initializeSafetySync("new_user") }
+    }
+
+    @Test
+    fun `No safety synchronization before session approval`() = runTest {
+        sessionStateFlow.value = SessionState.Uninitialized
+        val user = mockk<com.google.firebase.auth.FirebaseUser> { every { uid } returns "user123" }
+        testAuthFlow.value = user
+
+        createViewModel()
+
+        verify(exactly = 0) { userProfileManager.initializeSafetySync(any()) }
+    }
+
+    @Test
+    fun `No safety synchronization while session state is PendingServerVerification`() = runTest {
+        sessionStateFlow.value = SessionState.PendingServerVerification
+        val user = mockk<com.google.firebase.auth.FirebaseUser> { every { uid } returns "user123" }
+        testAuthFlow.value = user
+
+        createViewModel()
+
+        verify(exactly = 0) { userProfileManager.initializeSafetySync(any()) }
+    }
+
+    @Test
+    fun `Safety synchronization starts after verified Active state`() = runTest {
+        sessionStateFlow.value = SessionState.PendingServerVerification
+        val user = mockk<com.google.firebase.auth.FirebaseUser> { every { uid } returns "user123" }
+        testAuthFlow.value = user
+
+        createViewModel()
+
+        verify(exactly = 0) { userProfileManager.initializeSafetySync(any()) }
+
+        sessionStateFlow.value = SessionState.Active
+
+        verify(exactly = 1) { userProfileManager.initializeSafetySync("user123") }
+    }
+
+    @Test
+    fun `Repeated Active emissions do not create duplicate jobs`() = runTest {
+        sessionStateFlow.value = SessionState.PendingServerVerification
+        val user = mockk<com.google.firebase.auth.FirebaseUser> { every { uid } returns "user123" }
+        testAuthFlow.value = user
+
+        createViewModel()
+
+        sessionStateFlow.value = SessionState.Active
+        sessionStateFlow.value = SessionState.Active
+
+        verify(exactly = 1) { userProfileManager.initializeSafetySync("user123") }
     }
 
     private fun createViewModel() = MainViewModel(

@@ -80,7 +80,7 @@ fun LoginScreen(
                         viewModel.signInWithGoogle(result.idToken)
                     }
                     is CredentialResult.Failure -> {
-                        viewModel.onError(result.message.asString(context))
+                        viewModel.onError(result.message)
                     }
                     is CredentialResult.Canceled -> {
                         // User swiped away, no need to show error

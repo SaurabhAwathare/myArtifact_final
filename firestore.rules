@@ -292,7 +292,7 @@ service cloud.firestore {
       // Abuse Protected Intents
       match /private/intents/follow/{targetAnonId} {
         allow read: if isOwner(uid) && isActiveSession(uid);
-        allow write: if isOwner(uid) && isNotPendingDeletion(uid) && isActiveSession(uid);
+        allow write: if false;
       }
 
       match /private/intents/reactions/{artifactId} {

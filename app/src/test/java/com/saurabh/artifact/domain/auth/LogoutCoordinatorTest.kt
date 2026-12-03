@@ -91,6 +91,7 @@ class LogoutCoordinatorTest {
             val block = arg<suspend () -> Any>(2)
             block()
         }
+        every { databaseAccessCoordinator.beginShutdown(any()) } returns true
 
         coordinator = LogoutCoordinator(
             context,
@@ -438,5 +439,39 @@ class LogoutCoordinatorTest {
         coVerify(exactly = 1) { databaseEncryptionManager.clear() }
         verify(exactly = 1) { databaseAccessCoordinator.completeShutdown("test_session_id") }
         coVerify(exactly = 1) { authRepository.signOutAuthorized("test-uid", "test_session_id", any()) }
+    }
+
+    @Test
+    fun `logout does not falsely report success when shutdown admission fails`() = runTest(testDispatcher) {
+        val key = CleanupEventKey(targetUid = "test-uid", sessionInstanceId = "mismatched_session_id")
+        every { databaseAccessCoordinator.beginShutdown("mismatched_session_id") } returns false
+
+        val result = coordinator.executeLogout(key)
+
+        assertTrue("Logout must fail when shutdown admission fails", result.isFailure)
+        val thrown = result.exceptionOrNull()
+        assertTrue("Exception must be IllegalStateException", thrown is IllegalStateException)
+        assertTrue(thrown?.message?.contains("Database shutdown rejected") == true)
+
+        verify(exactly = 0) { database.clearSessionTables() }
+        coVerify(exactly = 0) { sessionManager.clear() }
+        coVerify(exactly = 0) { authRepository.signOutAuthorized(any(), any(), any()) }
+    }
+
+    @Test
+    fun `old session cannot affect a newer session after teardown`() = runTest(testDispatcher) {
+        val keyS1 = CleanupEventKey(targetUid = "test-uid", sessionInstanceId = "session_1")
+        every { sessionManager.localSessionId } returns MutableStateFlow("session_1")
+
+        val resultS1 = coordinator.executeLogout(keyS1)
+        assertTrue(resultS1.isSuccess)
+
+        every { sessionManager.localSessionId } returns MutableStateFlow("session_2")
+
+        val resultStaleS1 = coordinator.executeLogout(keyS1)
+        assertTrue(resultStaleS1.isSuccess)
+
+        coVerify(exactly = 1) { authRepository.signOutAuthorized("test-uid", "session_1", any()) }
+        coVerify(exactly = 0) { authRepository.signOutAuthorized("test-uid", "session_2", any()) }
     }
 }

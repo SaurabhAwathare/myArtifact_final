@@ -45,6 +45,33 @@ class StorageManager @Inject constructor(
         }
 
     /**
+     * Checks whether a directory exists (or can be created) and is writable.
+     * Uses a temporary file probe to guarantee actual write capability.
+     */
+    private fun isWritableDirectory(dir: File): Boolean {
+        return try {
+            if (!dir.exists()) {
+                if (!dir.mkdirs()) {
+                    return false
+                }
+            }
+            if (!dir.isDirectory) return false
+            if (!dir.canWrite()) return false
+
+            val probeFile = File(dir, ".probe_${System.currentTimeMillis()}_${(1000..9999).random()}")
+            val created = probeFile.createNewFile()
+            if (created) {
+                probeFile.delete()
+                true
+            } else {
+                probeFile.exists() && probeFile.canWrite()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Resolves the root directory for all drafts.
      * Uses External Files Dir (Music) to ensure durability after reinstall if possible.
      */
@@ -53,10 +80,13 @@ class StorageManager @Inject constructor(
             val externalDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let {
                 File(it, "Artifact/Drafts")
             }
-            if (externalDir != null && (externalDir.exists() || externalDir.mkdirs())) {
+            if (externalDir != null && isWritableDirectory(externalDir)) {
                 return externalDir
             }
             val internalDir = File(context.filesDir, "Artifact/Drafts")
+            if (isWritableDirectory(internalDir)) {
+                return internalDir
+            }
             if (!internalDir.exists()) {
                 internalDir.mkdirs()
             }
@@ -100,19 +130,15 @@ class StorageManager @Inject constructor(
         }
         if (externalParent != null) {
             val externalDraftDir = File(externalParent, "draft_$draftId")
-            if (externalDraftDir.exists() || externalDraftDir.mkdirs()) {
-                if (externalDraftDir.exists() && externalDraftDir.isDirectory) {
-                    return externalDraftDir
-                }
+            if (isWritableDirectory(externalDraftDir)) {
+                return externalDraftDir
             }
         }
 
         val internalParent = File(context.filesDir, "Artifact/Drafts")
         val internalDraftDir = File(internalParent, "draft_$draftId")
-        if (internalDraftDir.exists() || internalDraftDir.mkdirs()) {
-            if (internalDraftDir.exists() && internalDraftDir.isDirectory) {
-                return internalDraftDir
-            }
+        if (isWritableDirectory(internalDraftDir)) {
+            return internalDraftDir
         }
 
         throw IOException("Failed to create draft directory for $draftId in external and internal storage")

@@ -28,6 +28,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.saurabh.artifact.worker.IdentitySyncWorker
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
+import kotlinx.coroutines.flow.firstOrNull
 import com.saurabh.artifact.diagnostics.LogKeys
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.decodeFromString
@@ -90,7 +91,8 @@ open class UserRepository @Inject constructor(
     private val authRepository: Lazy<AuthRepository>,
     private val deadLetterInteractionDao: Lazy<DeadLetterInteractionDao> = Lazy { error("DeadLetterInteractionDao not provided") },
     private val appDatabase: Lazy<com.saurabh.artifact.data.local.AppDatabase> = Lazy { error("AppDatabase not provided") },
-    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+    private val userSessionManager: Lazy<UserSessionManager>? = null
 ) {
     private suspend fun <T> runInTransaction(block: suspend () -> T): T {
         val coordinator = databaseAccessCoordinator?.get()
@@ -1206,7 +1208,7 @@ open class UserRepository @Inject constructor(
     /**
      * Internal synchronization method for follow.
      * INTERNAL SYNC API: Intended exclusively for InteractionSyncWorker.
-     * Performs direct Firestore write without enqueuing. Sets explicit status = PENDING.
+     * Invokes processFollow callable with Tier 3 device signature.
      */
     internal suspend fun syncFollowToFirestore(currentUserId: String, targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cId = currentUserId.trim()
@@ -1216,22 +1218,54 @@ open class UserRepository @Inject constructor(
         }
 
         try {
-            val intentRef = usersCollection.document(cId)
-                .collection("private").document("intents")
-                .collection("follow").document(tId)
+            val deviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
+            val currentSessionId = userSessionManager?.get()?.localSessionId?.firstOrNull() ?: ""
+            val currentDeviceKeyId = userSessionManager?.get()?.activeDeviceKeyId?.firstOrNull() ?: "key_default"
+
+            val timestamp = System.currentTimeMillis()
+            val timestampStr = timestamp.toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+            val operationId = "op_follow_${cId}_${tId}_${timestamp}"
+
+            val payload = hashMapOf<String, Any>(
+                "targetAnonId" to tId,
+                "operationId" to operationId,
+                "intentCreatedAtMs" to timestamp,
+                "expectedBaseGeneration" to 0,
+                "action" to "FOLLOW"
+            )
+
+            val payloadHash = com.saurabh.artifact.security.crypto.CanonicalJsonSerializer.computeDigest(payload)
+
+            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
+                uid = cId,
+                activeSessionId = currentSessionId,
+                deviceKeyId = currentDeviceKeyId,
+                operationName = "TOGGLE_FOLLOW",
+                operationVersion = "v1",
+                endpoint = "processFollow",
+                timestamp = timestampStr,
+                nonce = nonce,
+                payloadHash = payloadHash
+            )
+            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
+            val sigBytes = deviceSigner.signCanonicalTlv(tlvBytes)
+            val signatureBase64 = android.util.Base64.encodeToString(sigBytes, android.util.Base64.NO_WRAP)
+
+            payload["signature"] = signatureBase64
+            payload["signatureMetadata"] = hashMapOf(
+                "deviceKeyId" to currentDeviceKeyId,
+                "timestamp" to timestampStr,
+                "nonce" to nonce,
+                "payloadHash" to payloadHash
+            )
+
+            functions.get().getHttpsCallable("processFollow").call(payload).await()
             
-            intentRef.set(mapOf(
-                "targetAnonymousId" to tId,
-                "action" to "FOLLOW",
-                "status" to "PENDING",
-                "timestamp" to FieldValue.serverTimestamp(),
-                "version" to 1
-            )).await()
-            
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_CREATED", mapOf("targetAnonymousId" to tId))
+            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_CALLABLE_SUCCESS", mapOf("targetAnonymousId" to tId))
             Result.success(Unit)
         } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_FAILED", mapOf("targetAnonymousId" to tId), e)
+            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_CALLABLE_FAILED", mapOf("targetAnonymousId" to tId), e)
             Result.failure(e)
         }
     }
@@ -1524,13 +1558,51 @@ open class UserRepository @Inject constructor(
             cancelFollowRetryTimer(cId, tId)
             InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
 
-            val intentRef = usersCollection.document(cId)
-                .collection("private").document("intents")
-                .collection("follow").document(tId)
+            val deviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
+            val currentSessionId = userSessionManager?.get()?.localSessionId?.firstOrNull() ?: ""
+            val currentDeviceKeyId = userSessionManager?.get()?.activeDeviceKeyId?.firstOrNull() ?: "key_default"
+
+            val timestamp = System.currentTimeMillis()
+            val timestampStr = timestamp.toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+            val operationId = "op_unfollow_${cId}_${tId}_${timestamp}"
+
+            val payload = hashMapOf<String, Any>(
+                "targetAnonId" to tId,
+                "operationId" to operationId,
+                "intentCreatedAtMs" to timestamp,
+                "expectedBaseGeneration" to 0,
+                "action" to "UNFOLLOW"
+            )
+
+            val payloadHash = com.saurabh.artifact.security.crypto.CanonicalJsonSerializer.computeDigest(payload)
+
+            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
+                uid = cId,
+                activeSessionId = currentSessionId,
+                deviceKeyId = currentDeviceKeyId,
+                operationName = "TOGGLE_FOLLOW",
+                operationVersion = "v1",
+                endpoint = "processFollow",
+                timestamp = timestampStr,
+                nonce = nonce,
+                payloadHash = payloadHash
+            )
+            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
+            val sigBytes = deviceSigner.signCanonicalTlv(tlvBytes)
+            val signatureBase64 = android.util.Base64.encodeToString(sigBytes, android.util.Base64.NO_WRAP)
+
+            payload["signature"] = signatureBase64
+            payload["signatureMetadata"] = hashMapOf(
+                "deviceKeyId" to currentDeviceKeyId,
+                "timestamp" to timestampStr,
+                "nonce" to nonce,
+                "payloadHash" to payloadHash
+            )
+
+            functions.get().getHttpsCallable("processFollow").call(payload).await()
             
-            intentRef.delete().await()
-            
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_REMOVED", mapOf("targetAnonymousId" to tId))
+            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "UNFOLLOW_CALLABLE_SUCCESS", mapOf("targetAnonymousId" to tId))
             Result.success(Unit)
         } catch (e: Exception) {
             diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_REMOVE_FAILED", mapOf("targetAnonymousId" to tId), e)

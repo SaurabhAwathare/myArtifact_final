@@ -46,7 +46,25 @@ class AudioRecorder(private val context: Context) {
         }
 
         currentMode = mode
-        outputFile.parentFile?.mkdirs()
+        val parentDir = outputFile.parentFile
+        if (parentDir == null) {
+            val ioException = java.io.IOException("Output file has no parent directory: $outputFile")
+            ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_NO_PARENT_DIR", mapOf("file" to outputFile.name), ioException)
+            onStorageError?.invoke(ioException)
+            throw ioException
+        }
+        if (!parentDir.exists() && !parentDir.mkdirs()) {
+            val ioException = java.io.IOException("Failed to create parent directory: ${parentDir.absolutePath}")
+            ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_DIRECTORY_CREATION_FAILED", mapOf("path" to parentDir.absolutePath), ioException)
+            onStorageError?.invoke(ioException)
+            throw ioException
+        }
+        if (!parentDir.isDirectory || !parentDir.canWrite()) {
+            val ioException = java.io.IOException("Parent directory is not writable: ${parentDir.absolutePath}")
+            ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_DIRECTORY_NOT_WRITABLE", mapOf("path" to parentDir.absolutePath), ioException)
+            onStorageError?.invoke(ioException)
+            throw ioException
+        }
 
         try {
             when (mode) {

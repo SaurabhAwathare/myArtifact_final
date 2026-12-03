@@ -145,6 +145,40 @@ class StorageManagerTest {
         assertTrue(draftDir.absolutePath.contains(filesDir.absolutePath))
     }
 
+    @Test
+    fun `test getDraftDirectory prefers external storage when external storage is available and writable`() {
+        val externalFilesDir = tempFolder.newFolder("external_files")
+        every { mockContext.getExternalFilesDir(any()) } returns externalFilesDir
+
+        val draftDir = storageManager.getDraftDirectory("test_draft_ext")
+        assertTrue(draftDir.exists())
+        assertTrue(draftDir.isDirectory)
+        assertTrue(draftDir.absolutePath.contains(externalFilesDir.absolutePath))
+    }
+
+    @Test
+    fun `test getDraftDirectory falls back to internal storage when external storage is unwritable`() {
+        // Create external parent as a regular file so mkdirs() / writability probe fails
+        val blockedExternalParent = File(tempFolder.root, "blocked_external").apply { createNewFile() }
+        every { mockContext.getExternalFilesDir(any()) } returns blockedExternalParent
+
+        val draftDir = storageManager.getDraftDirectory("test_draft_fallback")
+        assertTrue(draftDir.exists())
+        assertTrue(draftDir.isDirectory)
+        assertTrue(draftDir.absolutePath.contains(filesDir.absolutePath))
+    }
+
+    @Test
+    fun `test draftsRootDirectory falls back to internal storage when external storage is unwritable`() {
+        val blockedExternalParent = File(tempFolder.root, "blocked_external_root").apply { createNewFile() }
+        every { mockContext.getExternalFilesDir(any()) } returns blockedExternalParent
+
+        val rootDir = storageManager.draftsRootDirectory
+        assertTrue(rootDir.exists())
+        assertTrue(rootDir.isDirectory)
+        assertTrue(rootDir.absolutePath.contains(filesDir.absolutePath))
+    }
+
     @Test(expected = IOException::class)
     fun `test getDraftDirectory throws IOException when directory creation fails`() {
         val invalidContext = mockk<Context>()

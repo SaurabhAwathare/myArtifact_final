@@ -172,25 +172,32 @@ class MainViewModel @Inject constructor(
         restorePendingEventsFromSavedState()
 
         // Reactive Safety Sync Lifecycle Management
-        // Ensures synchronization is established for every authenticated session 
-        // regardless of startup path, and respects the cleanup barrier.
+        // Ensures synchronization is established for every authenticated session
+        // only after session gate approval (SessionState.Active) and ID token claim verification,
+        // and respects the cleanup barrier.
         combine(
             authRepository.currentUser,
+            authRepository.sessionState,
             sessionManager.owningUid,
             isCleaning
-        ) { user, owningUid, cleaning ->
-            Triple(user?.uid, owningUid, cleaning)
+        ) { user, sessionState, owningUid, cleaning ->
+            val uid = user?.uid
+            val isSessionActive = sessionState is SessionState.Active
+            val isMismatched = uid != null && owningUid != null && owningUid != uid
+            val shouldSync = uid != null && isSessionActive && !cleaning && !isMismatched
+            val shouldStop = uid == null || !isSessionActive || isMismatched
+
+            Triple(uid, shouldSync, shouldStop)
         }
         .distinctUntilChanged()
-        .onEach { (uid, owningUid, cleaning) ->
-            val isMismatched = uid != null && owningUid != null && owningUid != uid
-            if (uid != null && !cleaning && !isMismatched) {
+        .onEach { (uid, shouldSync, shouldStop) ->
+            if (shouldSync && uid != null) {
                 userProfileManager.initializeSafetySync(uid)
                 context?.let { ctx ->
                     InteractionSyncWorker.enqueue(ctx)
                     QualifiedPlaySyncWorker.enqueue(ctx)
                 }
-            } else if (uid == null || isMismatched) {
+            } else if (shouldStop) {
                 userProfileManager.stopSafetySync()
             }
         }

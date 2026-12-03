@@ -50,6 +50,11 @@ sealed class AppError : Exception() {
         override val recoveryPath: RecoveryPath? = RecoveryPath.Retry,
     ) : AppError()
 
+    data class SuppressionRestorationPendingException(
+        override val technicalMessage: String = "Suppression restoration in progress",
+        override val recoveryPath: RecoveryPath? = RecoveryPath.Retry,
+    ) : AppError()
+
     data class NotFound(
         val type: String,
         val id: String,

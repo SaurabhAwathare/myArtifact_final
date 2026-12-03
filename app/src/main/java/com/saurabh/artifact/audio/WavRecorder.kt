@@ -214,6 +214,17 @@ class WavRecorder(
     private suspend fun writeAudioDataToFile(append: Boolean = false) {
         withContext(Dispatchers.IO) {
             try {
+                val parent = outputFile.parentFile
+                if (parent == null) {
+                    throw java.io.IOException("Output file has no parent directory: $outputFile")
+                }
+                if (!parent.exists() && !parent.mkdirs()) {
+                    throw java.io.IOException("Failed to create parent directory: ${parent.absolutePath}")
+                }
+                if (!parent.isDirectory || !parent.canWrite()) {
+                    throw java.io.IOException("Parent directory is not writable: ${parent.absolutePath}")
+                }
+
                 RandomAccessFile(outputFile, "rw").use { raf ->
                     try {
                         if (!append) {

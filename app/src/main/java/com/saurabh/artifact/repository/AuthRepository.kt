@@ -214,14 +214,17 @@ class AuthRepository @Inject constructor(
                         }
                         val coordinator = databaseAccessCoordinator?.get()
                         val currentActiveUser = coordinator?.getActiveUserId()
+                        val currentActiveToken = coordinator?.getActiveSessionToken()
+                        val storedSessionId = try {
+                            userSessionManager?.localSessionId?.first()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+
                         if (currentActiveUser == null || currentActiveUser == "ANONYMOUS" || currentActiveUser != targetUid) {
-                            val sessionId = try {
-                                userSessionManager?.localSessionId?.first()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                null
-                            } ?: java.util.UUID.randomUUID().toString()
+                            val sessionId = storedSessionId ?: java.util.UUID.randomUUID().toString()
 
                             val sessionOpened = coordinator?.openSession(sessionId, targetUid) ?: false
                             if (!sessionOpened) {
@@ -232,6 +235,12 @@ class AuthRepository @Inject constructor(
                                 return@launch
                             }
                             userSessionManager?.syncFromRemote(User(id = targetUid, anonymousId = targetUid, anonymousName = "User_${targetUid.take(4)}"))
+                        } else if (!storedSessionId.isNullOrEmpty() && currentActiveToken != null && currentActiveToken != storedSessionId) {
+                            coordinator?.promoteSessionToken(
+                                expectedUserId = targetUid,
+                                currentProvisionalToken = currentActiveToken,
+                                newAuthoritativeToken = storedSessionId
+                            )
                         }
                         var coreReady = false
                         while (true) {
@@ -293,6 +302,7 @@ class AuthRepository @Inject constructor(
                     cleanupListeners()
                     _userData.value = null
                     _privateSettings.value = null
+                    _sessionState.value = SessionState.NoActiveSession
                 }
             }
         }
@@ -685,6 +695,17 @@ class AuthRepository @Inject constructor(
 
                     repositoryScope.launch {
                         val localSessionId = userSessionManager?.localSessionId?.first() ?: ""
+                        var tokenVerified = false
+                        if (serverActiveSessionId == localSessionId && localSessionId.isNotEmpty()) {
+                            tokenVerified = verifyActiveSessionTokenClaim(localSessionId)
+                            if (!tokenVerified) {
+                                val refreshRes = refreshSession()
+                                if (refreshRes.isSuccess) {
+                                    tokenVerified = verifyActiveSessionTokenClaim(localSessionId)
+                                }
+                            }
+                        }
+
                         synchronized(listenerLock) {
                             if (listenerGen != activePrivateSettingsListenerGeneration.get() ||
                                 firebaseAuth.currentUser?.uid != userId) {
@@ -695,8 +716,11 @@ class AuthRepository @Inject constructor(
                                 is SessionState.PendingServerVerification -> {
                                     if (!snapshot.exists() || serverActiveSessionId.isNullOrEmpty()) {
                                         _sessionState.value = SessionState.NoActiveSession
-                                    } else if (serverActiveSessionId == localSessionId) {
+                                    } else if (serverActiveSessionId == localSessionId && tokenVerified) {
                                         _sessionState.value = SessionState.Active
+                                        repositoryScope.launch { synchronizeSessionToken(localSessionId) }
+                                    } else if (serverActiveSessionId == localSessionId) {
+                                        _sessionState.value = SessionState.PendingServerVerification
                                     } else {
                                         _sessionState.value = SessionState.SessionExistsOnOtherDevice(activeDeviceName)
                                     }
@@ -745,6 +769,45 @@ class AuthRepository @Inject constructor(
                 registration.remove()
             }
         }
+    }
+
+    internal suspend fun verifyActiveSessionTokenClaim(expectedSessionId: String): Boolean {
+        if (expectedSessionId.isEmpty()) return false
+        val user = firebaseAuth.currentUser ?: return false
+        val tokenClaim = try {
+            user.getIdToken(false).await().claims["activeSessionId"] as? String
+        } catch (_: Exception) {
+            null
+        }
+        return tokenClaim == expectedSessionId
+    }
+
+    internal suspend fun synchronizeSessionToken(authoritativeSessionId: String): Boolean {
+        if (authoritativeSessionId.isBlank()) return false
+        val currentUid = firebaseAuth.currentUser?.uid ?: activeAuthUid ?: return false
+        val coordinator = databaseAccessCoordinator?.get()
+        val activeToken = coordinator?.getActiveSessionToken()
+
+        userSessionManager?.setLocalSessionId(authoritativeSessionId)
+
+        if (coordinator != null && activeToken != null && activeToken != authoritativeSessionId) {
+            val activeUser = coordinator.getActiveUserId()
+            if (activeUser == currentUid) {
+                return coordinator.promoteSessionToken(
+                    expectedUserId = currentUid,
+                    currentProvisionalToken = activeToken,
+                    newAuthoritativeToken = authoritativeSessionId
+                )
+            } else {
+                ArtifactLogger.w(
+                    DiagnosticCategory.SECURITY,
+                    "SESSION_SYNC_REJECTED_USER_MISMATCH",
+                    mapOf("activeUser" to (activeUser ?: ""), "currentUid" to currentUid)
+                )
+                return false
+            }
+        }
+        return true
     }
 
     suspend fun awaitAuthoritativeSessionState(timeoutMs: Long = 10_000L): SessionState {
@@ -1061,13 +1124,13 @@ class AuthRepository @Inject constructor(
             val activeDeviceName = (resultMap?.get("activeDeviceName") as? String) ?: "Unknown Device"
 
             if (status == "CLAIM_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
-                userSessionManager?.setLocalSessionId(activeSessionId)
+                synchronizeSessionToken(activeSessionId)
                 val refreshResult = refreshSession()
-                if (refreshResult.isSuccess) {
+                if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
                     _sessionState.value = SessionState.Active
                     Result.success(ClaimResult.Success)
                 } else {
-                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
                     _sessionState.value = SessionState.TokenRefreshFailed(cause)
                     Result.failure(cause)
                 }
@@ -1108,14 +1171,14 @@ class AuthRepository @Inject constructor(
             val activeSessionId = resultMap?.get("activeSessionId") as? String
 
             if (status == "ENROLLED" && !activeSessionId.isNullOrEmpty()) {
-                userSessionManager?.setLocalSessionId(activeSessionId)
+                synchronizeSessionToken(activeSessionId)
                 userSessionManager?.setActiveDeviceKeyInfo(deviceKeyId, publicKeyBase64)
                 val refreshResult = refreshSession()
-                if (refreshResult.isSuccess) {
+                if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
                     _sessionState.value = SessionState.Active
                     Result.success(EnrollResult.Success)
                 } else {
-                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
                     _sessionState.value = SessionState.TokenRefreshFailed(cause)
                     Result.failure(cause)
                 }
@@ -1185,14 +1248,14 @@ class AuthRepository @Inject constructor(
             val activeSessionId = resultMap?.get("activeSessionId") as? String
 
             if (status == "TRANSFER_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
-                userSessionManager?.setLocalSessionId(activeSessionId)
+                synchronizeSessionToken(activeSessionId)
                 userSessionManager?.setActiveDeviceKeyInfo(deviceKeyId, publicKeyBase64)
                 val refreshResult = refreshSession()
-                if (refreshResult.isSuccess) {
+                if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
                     _sessionState.value = SessionState.Active
                     Result.success(TransferResult.Success)
                 } else {
-                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
                     _sessionState.value = SessionState.TokenRefreshFailed(cause)
                     Result.failure(cause)
                 }
@@ -1261,15 +1324,15 @@ class AuthRepository @Inject constructor(
             val recoveryFreezeUntil = (resultMap?.get("recoveryFreezeUntil") as? Number)?.toLong() ?: (System.currentTimeMillis() + 86400000L)
 
             if (status == "RECOVERY_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
-                userSessionManager?.setLocalSessionId(activeSessionId)
+                synchronizeSessionToken(activeSessionId)
                 userSessionManager?.setActiveDeviceKeyInfo(deviceKeyId, publicKeyBase64)
                 userSessionManager?.setRecoveryFreezeUntil(recoveryFreezeUntil)
                 val refreshResult = refreshSession()
-                if (refreshResult.isSuccess) {
+                if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
                     _sessionState.value = SessionState.Active
                     Result.success(RecoveryResult.Success(recoveryFreezeUntil))
                 } else {
-                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
                     _sessionState.value = SessionState.TokenRefreshFailed(cause)
                     Result.failure(cause)
                 }

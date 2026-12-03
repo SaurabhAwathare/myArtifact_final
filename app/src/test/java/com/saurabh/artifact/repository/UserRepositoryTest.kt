@@ -425,30 +425,42 @@ class UserRepositoryTest {
     }
 
     @Test
-    fun `syncFollowToFirestore sets intent document in Firestore private follow collection`() = runBlocking {
-        val userDoc = mockk<DocumentReference>(relaxed = true)
-        val privateColl = mockk<CollectionReference>(relaxed = true)
-        val intentsDoc = mockk<DocumentReference>(relaxed = true)
-        val followColl = mockk<CollectionReference>(relaxed = true)
-        val intentDoc = mockk<DocumentReference>(relaxed = true)
+    fun `syncFollowToFirestore invokes processFollow callable with action FOLLOW`() = runBlocking {
+        mockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
+        mockkStatic(android.util.Base64::class)
+        every { anyConstructed<com.saurabh.artifact.security.crypto.DeviceSigner>().signCanonicalTlv(any()) } returns ByteArray(64)
+        every { android.util.Base64.encodeToString(any(), any()) } returns "mockSignatureBase64"
 
-        every { mockColl.document("user123") } returns userDoc
-        every { userDoc.collection("private") } returns privateColl
-        every { privateColl.document("intents") } returns intentsDoc
-        every { intentsDoc.collection("follow") } returns followColl
-        every { followColl.document("target123") } returns intentDoc
+        val mockFunctions = mockk<com.google.firebase.functions.FirebaseFunctions>(relaxed = true)
+        val mockCallable = mockk<com.google.firebase.functions.HttpsCallableReference>(relaxed = true)
+        val mockTask = mockk<Task<com.google.firebase.functions.HttpsCallableResult>>(relaxed = true)
 
-        val setMapSlot = slot<Map<String, Any>>()
-        val mockTask = mockk<Task<Void>>(relaxed = true)
-        every { intentDoc.set(capture(setMapSlot)) } returns mockTask
+        val payloadSlot = slot<Map<String, Any>>()
+        every { mockFunctions.getHttpsCallable("processFollow") } returns mockCallable
+        every { mockCallable.call(capture(payloadSlot)) } returns mockTask
         coEvery { mockTask.await() } returns mockk(relaxed = true)
 
-        val result = repository.syncFollowToFirestore("user123", "target123")
+        val testRepo = UserRepository(
+            context, auth, firestore,
+            Lazy { userDao },
+            identityPolicy,
+            Lazy { regCoordinator },
+            Lazy { pendingInteractionDao },
+            mockk(relaxed = true),
+            logger,
+            functions = Lazy { mockFunctions },
+            authRepository = Lazy { authRepository }
+        )
+
+        val result = testRepo.syncFollowToFirestore("user123", "target123")
+
+        unmockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
+        unmockkStatic(android.util.Base64::class)
 
         assertTrue(result.isSuccess)
-        assertEquals("target123", setMapSlot.captured["targetAnonymousId"])
-        assertEquals("FOLLOW", setMapSlot.captured["action"])
-        assertEquals(1, setMapSlot.captured["version"])
+        assertEquals("target123", payloadSlot.captured["targetAnonId"])
+        assertEquals("FOLLOW", payloadSlot.captured["action"])
+        verify(exactly = 1) { mockFunctions.getHttpsCallable("processFollow") }
     }
 
     @Test
@@ -461,27 +473,42 @@ class UserRepositoryTest {
     }
 
     @Test
-    fun `syncUnfollowFromFirestore deletes intent document in Firestore private follow collection`() = runBlocking {
-        val userDoc = mockk<DocumentReference>(relaxed = true)
-        val privateColl = mockk<CollectionReference>(relaxed = true)
-        val intentsDoc = mockk<DocumentReference>(relaxed = true)
-        val followColl = mockk<CollectionReference>(relaxed = true)
-        val intentDoc = mockk<DocumentReference>(relaxed = true)
+    fun `syncUnfollowFromFirestore invokes processFollow callable with action UNFOLLOW`() = runBlocking {
+        mockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
+        mockkStatic(android.util.Base64::class)
+        every { anyConstructed<com.saurabh.artifact.security.crypto.DeviceSigner>().signCanonicalTlv(any()) } returns ByteArray(64)
+        every { android.util.Base64.encodeToString(any(), any()) } returns "mockSignatureBase64"
 
-        every { mockColl.document("user123") } returns userDoc
-        every { userDoc.collection("private") } returns privateColl
-        every { privateColl.document("intents") } returns intentsDoc
-        every { intentsDoc.collection("follow") } returns followColl
-        every { followColl.document("target123") } returns intentDoc
+        val mockFunctions = mockk<com.google.firebase.functions.FirebaseFunctions>(relaxed = true)
+        val mockCallable = mockk<com.google.firebase.functions.HttpsCallableReference>(relaxed = true)
+        val mockTask = mockk<Task<com.google.firebase.functions.HttpsCallableResult>>(relaxed = true)
 
-        val mockTask = mockk<Task<Void>>(relaxed = true)
-        every { intentDoc.delete() } returns mockTask
+        val payloadSlot = slot<Map<String, Any>>()
+        every { mockFunctions.getHttpsCallable("processFollow") } returns mockCallable
+        every { mockCallable.call(capture(payloadSlot)) } returns mockTask
         coEvery { mockTask.await() } returns mockk(relaxed = true)
 
-        val result = repository.syncUnfollowFromFirestore("user123", "target123")
+        val testRepo = UserRepository(
+            context, auth, firestore,
+            Lazy { userDao },
+            identityPolicy,
+            Lazy { regCoordinator },
+            Lazy { pendingInteractionDao },
+            mockk(relaxed = true),
+            logger,
+            functions = Lazy { mockFunctions },
+            authRepository = Lazy { authRepository }
+        )
+
+        val result = testRepo.syncUnfollowFromFirestore("user123", "target123")
+
+        unmockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
+        unmockkStatic(android.util.Base64::class)
 
         assertTrue(result.isSuccess)
-        verify(exactly = 1) { intentDoc.delete() }
+        assertEquals("target123", payloadSlot.captured["targetAnonId"])
+        assertEquals("UNFOLLOW", payloadSlot.captured["action"])
+        verify(exactly = 1) { mockFunctions.getHttpsCallable("processFollow") }
     }
 
     @Test

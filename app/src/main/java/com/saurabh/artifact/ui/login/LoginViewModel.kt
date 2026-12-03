@@ -40,15 +40,32 @@ class LoginViewModel @Inject constructor(
             authRepository.signInWithGoogle(idToken)
                 .onSuccess { firebaseUser ->
                     if (firebaseUser != null) {
-                        diagnosticLogger.info(DiagnosticCategory.AUTH, "GOOGLE_SIGN_IN_SUCCESS")
+                        diagnosticLogger.info(
+                            DiagnosticCategory.AUTH,
+                            "GOOGLE_SIGN_IN_SUCCESS",
+                            mapOf("hasFirebaseUser" to true)
+                        )
                         completeLoginWithSessionGate()
                     } else {
-                        diagnosticLogger.error(DiagnosticCategory.AUTH, "GOOGLE_SIGN_IN_FAILED", mapOf("reason" to "FirebaseUser is null"))
+                        diagnosticLogger.error(
+                            DiagnosticCategory.AUTH,
+                            "GOOGLE_SIGN_IN_FAILED",
+                            mapOf("stage" to "FIREBASE_AUTH", "reason" to "FirebaseUser is null")
+                        )
                         _loginState.value = LoginState.Error(UiText.DynamicString("Google Sign-In failed: User is null"))
                     }
                 }
                 .onFailure { e ->
-                    diagnosticLogger.error(DiagnosticCategory.AUTH, "GOOGLE_SIGN_IN_FAILED", throwable = e)
+                    diagnosticLogger.error(
+                        DiagnosticCategory.AUTH,
+                        "GOOGLE_SIGN_IN_FAILED",
+                        mapOf(
+                            "stage" to "FIREBASE_AUTH",
+                            "exceptionClass" to e.javaClass.name,
+                            "sanitizedMessage" to (e.message ?: "no message")
+                        ),
+                        throwable = e
+                    )
                     _loginState.value = LoginState.Error(ErrorMessageMapper.map(e))
                 }
         }
@@ -64,17 +81,30 @@ class LoginViewModel @Inject constructor(
     }
 
     private suspend fun completeLoginWithSessionGate() {
+        diagnosticLogger.info(
+            DiagnosticCategory.AUTH,
+            "SESSION_RESOLUTION_STARTED",
+            mapOf("hasFirebaseUser" to (authRepository.currentUser.value != null))
+        )
         val result = registrationCoordinator.ensureProfileExists()
         when (result) {
             is RegistrationResult.SuccessNewUser,
             is RegistrationResult.SuccessExistingUser -> {
                 val deviceName = Build.MODEL ?: "Android Device"
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "PROFILE_REGISTRATION_SUCCESS",
+                    mapOf("userType" to if (result is RegistrationResult.SuccessNewUser) "NEW" else "EXISTING")
+                )
                 when (val gateResult = authRepository.resolveSessionGate(deviceName)) {
                     is SessionGateResult.Approved -> {
                         diagnosticLogger.info(
                             DiagnosticCategory.AUTH,
                             "LOGIN_SESSION_GATE_APPROVED",
-                            mapOf("user_type" to if (result is RegistrationResult.SuccessNewUser) "NEW" else "EXISTING")
+                            mapOf(
+                                "user_type" to if (result is RegistrationResult.SuccessNewUser) "NEW" else "EXISTING",
+                                "sessionApprovalCompleted" to true
+                            )
                         )
                         val currentUid = authRepository.currentUser.value?.uid ?: authRepository.currentUserId
                         if (currentUid.isNotBlank()) {
@@ -98,17 +128,32 @@ class LoginViewModel @Inject constructor(
                         _loginState.value = LoginState.Conflict(gateResult.activeDeviceName)
                     }
                     is SessionGateResult.Failure -> {
+                        val err = gateResult.error
                         diagnosticLogger.error(
                             DiagnosticCategory.AUTH,
                             "LOGIN_SESSION_GATE_FAILED",
-                            throwable = gateResult.error
+                            mapOf(
+                                "stage" to "SESSION_GATE",
+                                "exceptionClass" to err.javaClass.name,
+                                "sanitizedMessage" to (err.message ?: "no message")
+                            ),
+                            throwable = err
                         )
-                        _loginState.value = LoginState.Error(ErrorMessageMapper.map(gateResult.error))
+                        _loginState.value = LoginState.Error(ErrorMessageMapper.map(err))
                     }
                 }
             }
             is RegistrationResult.Failure -> {
-                diagnosticLogger.error(DiagnosticCategory.AUTH, "PROFILE_REGISTRATION_FAILED", throwable = result.exception)
+                diagnosticLogger.error(
+                    DiagnosticCategory.AUTH,
+                    "PROFILE_REGISTRATION_FAILED",
+                    mapOf(
+                        "stage" to "PROFILE_REGISTRATION",
+                        "exceptionClass" to result.exception.javaClass.name,
+                        "sanitizedMessage" to (result.exception.message ?: "no message")
+                    ),
+                    throwable = result.exception
+                )
                 _loginState.value = LoginState.Error(ErrorMessageMapper.map(result.exception))
             }
         }
@@ -141,6 +186,10 @@ class LoginViewModel @Inject constructor(
 
     fun onError(message: String) {
         _loginState.value = LoginState.Error(ErrorMessageMapper.map(message))
+    }
+
+    fun onError(uiText: UiText) {
+        _loginState.value = LoginState.Error(uiText)
     }
 }
 

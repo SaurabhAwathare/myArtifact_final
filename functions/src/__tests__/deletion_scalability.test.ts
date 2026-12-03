@@ -36,6 +36,7 @@ const mockCollection: any = {
 
 const mockTransaction: any = {
   get: jest.fn((ref: any) => Promise.resolve({ exists: true, data: () => ({ userId: "other_uid_123", anonymousId: "anon_user_123" }) })),
+  set: jest.fn(),
   delete: jest.fn(),
   update: jest.fn(),
 };
@@ -115,8 +116,8 @@ describe("Account Deletion Scalability", () => {
 
     await wrapped({ uid } as any);
 
-    // Verify 150 transactions were initiated for resonance_out
-    expect(mockFirestore.runTransaction).toHaveBeenCalledTimes(150);
+    // Verify 150 transactions were initiated for resonance_out (+1 tombstone tx)
+    expect(mockFirestore.runTransaction).toHaveBeenCalledTimes(151);
 
     // Verify each transaction updated the other user's counters correctly
     expect(mockTransaction.update).toHaveBeenCalledTimes(150);
@@ -128,8 +129,8 @@ describe("Account Deletion Scalability", () => {
       })
     );
 
-    // Verify idempotency check: marker existence was checked in each transaction
-    expect(mockTransaction.get).toHaveBeenCalledTimes(300);
+    // Verify idempotency check: marker existence was checked in each transaction (+1 tombstone tx)
+    expect(mockTransaction.get).toHaveBeenCalledTimes(301);
   });
 
   it("should cleanup authored reports using paged batch deletion", async () => {

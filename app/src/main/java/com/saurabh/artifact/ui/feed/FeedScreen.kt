@@ -125,9 +125,16 @@ fun FeedScreen(
     
     val selectedEmotion by viewModel.selectedEmotion.collectAsStateWithLifecycle()
     val publishState by viewModel.currentPublishState.collectAsStateWithLifecycle()
+    val isSuppressionReady by viewModel.isSuppressionReady.collectAsStateWithLifecycle()
 
     val refreshState = recentArtifacts.loadState.refresh
     var committedEmotion by remember { mutableStateOf(selectedEmotion) }
+
+    LaunchedEffect(isSuppressionReady) {
+        if (isSuppressionReady && recentArtifacts.loadState.refresh is LoadState.Error) {
+            recentArtifacts.retry()
+        }
+    }
 
     LaunchedEffect(refreshState, selectedEmotion) {
         if (selectedEmotion != committedEmotion && refreshState !is LoadState.Loading) {
@@ -404,9 +411,10 @@ internal fun FeedContent(
     val refreshState = currentArtifacts.loadState.refresh
 
     val isTransitioning = selectedEmotion != committedEmotion
-    val isInitialLoading = refreshState is LoadState.Loading && currentArtifacts.itemCount == 0
-    val isError = refreshState is LoadState.Error && currentArtifacts.itemCount == 0
-    val isEmpty = !isTransitioning && refreshState !is LoadState.Loading && currentArtifacts.itemCount == 0
+    val isRestorationPending = (refreshState as? LoadState.Error)?.error is com.saurabh.artifact.model.AppError.SuppressionRestorationPendingException
+    val isInitialLoading = (refreshState is LoadState.Loading || isRestorationPending) && currentArtifacts.itemCount == 0
+    val isError = (refreshState is LoadState.Error && !isRestorationPending) && currentArtifacts.itemCount == 0
+    val isEmpty = !isTransitioning && refreshState !is LoadState.Loading && !isRestorationPending && currentArtifacts.itemCount == 0
     val showOverlay = isInitialLoading || isError || isEmpty
 
     val feedErrorClassification by produceState<FeedErrorClassification?>(
@@ -493,7 +501,10 @@ internal fun FeedContent(
                     }
                     isError -> {
                         FeedErrorState(
-                            onRetry = { currentArtifacts.retry() },
+                            onRetry = {
+                                viewModel.refreshFeed()
+                                currentArtifacts.retry()
+                            },
                             classification = feedErrorClassification,
                             modifier = Modifier.fillMaxSize()
                         )

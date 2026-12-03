@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import javax.inject.Inject
 
 class GetPersonalizedFeedFlowUseCase @Inject constructor(
@@ -43,33 +45,29 @@ class GetPersonalizedFeedFlowUseCase @Inject constructor(
                         visibilityFilter.observeSuppressedIds(userId)
                     ) { isReady, suppressed -> isReady to suppressed }
                         .distinctUntilChanged()
-                        .flatMapLatest { (isReady, _) ->
-                            if (!isReady) {
-                                flowOf(PagingData.empty())
-                            } else {
-                                Pager(
-                                    config = PagingConfig(
-                                        pageSize = 10,
-                                        prefetchDistance = 2,
-                                        initialLoadSize = 10,
-                                        enablePlaceholders = false
-                                    ),
-                                    pagingSourceFactory = { 
-                                        PersonalizedPagingSource(
-                                            userId = userId,
-                                            feedRepository = feedRepository,
-                                            feedRanker = feedRanker,
-                                            visibilityFilter = visibilityFilter,
-                                            emotion = emotion
-                                        ) 
-                                    }
-                                ).flow.map { pagingData ->
-                                    pagingData.map { (artifact, index) ->
-                                        FeedDisplayItem.ArtifactItem(
-                                            artifact = resolveIdentity(artifact),
-                                            absoluteIndex = index
-                                        )
-                                    }
+                        .flatMapLatest { (isReady, suppressed) ->
+                            Pager(
+                                config = PagingConfig(
+                                    pageSize = 10,
+                                    prefetchDistance = 2,
+                                    initialLoadSize = 10,
+                                    enablePlaceholders = false
+                                ),
+                                pagingSourceFactory = { 
+                                    PersonalizedPagingSource(
+                                        userId = userId,
+                                        feedRepository = feedRepository,
+                                        feedRanker = feedRanker,
+                                        visibilityFilter = visibilityFilter,
+                                        emotion = emotion
+                                    ) 
+                                }
+                            ).flow.map { pagingData ->
+                                pagingData.map { (artifact, index) ->
+                                    FeedDisplayItem.ArtifactItem(
+                                        artifact = resolveIdentity(artifact),
+                                        absoluteIndex = index
+                                    )
                                 }
                             }
                         }
@@ -81,7 +79,9 @@ class GetPersonalizedFeedFlowUseCase @Inject constructor(
         val anonId = artifact.author.anonymousId
         if (anonId.isBlank() && artifact.userId.isBlank()) return artifact
 
-        val creatorProfile = userRepository?.getCreatorProfile(artifact.userId, anonId)
+        val creatorProfile = withTimeoutOrNull(1000.milliseconds) {
+            userRepository?.getCreatorProfile(artifact.userId, anonId)
+        }
         val resolved = ResolvedCreatorIdentity.resolve(artifact, creatorProfile)
 
         return artifact.copy(

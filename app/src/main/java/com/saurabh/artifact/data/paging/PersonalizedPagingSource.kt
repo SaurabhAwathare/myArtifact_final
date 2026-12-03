@@ -38,13 +38,17 @@ class PersonalizedPagingSource(
     override suspend fun load(params: LoadParams<PageKey>): LoadResult<PageKey, Pair<Artifact, Int>> {
         return withContext(Dispatchers.IO) {
             try {
-                if (!visibilityFilter.isSuppressionRestorationReady(userId)) {
+                val isReady = visibilityFilter.isSuppressionRestorationReady(userId)
+                ArtifactLogger.i(DiagnosticCategory.FEED, "PAGING_SOURCE_STARTING_LOAD", mapOf("userId" to userId))
+                if (!isReady) {
                     ArtifactLogger.i(DiagnosticCategory.FEED, "PAGING_SOURCE_LOAD_BLOCKED", mapOf("userId" to userId, "reason" to "Suppression restoration not ready"))
-                    return@withContext LoadResult.Page(
-                        data = emptyList(),
-                        prevKey = null,
-                        nextKey = null
-                    )
+                    val state = visibilityFilter.getSuppressionRestorationState(userId)
+                    val error = if (state is com.saurabh.artifact.repository.SuppressionRestorationState.Failed && state.userId == userId) {
+                        state.error
+                    } else {
+                        com.saurabh.artifact.model.AppError.SuppressionRestorationPendingException("Suppression restoration in progress for user $userId")
+                    }
+                    return@withContext LoadResult.Error(error)
                 }
 
                 val key = params.key ?: PageKey(isFirstPage = true)
@@ -70,7 +74,7 @@ class PersonalizedPagingSource(
                     resonatedDeferred.await().getOrThrow() to discoveryDeferred.await().getOrThrow()
                 }
 
-                ArtifactLogger.d(DiagnosticCategory.FEED, "PAGING_SOURCE_LOAD", mapOf("offset" to key.offset))
+                ArtifactLogger.i(DiagnosticCategory.FEED, "PAGING_SOURCE_LOAD", mapOf("offset" to key.offset, "resonatedCount" to resonatedResult.artifacts.size, "discoveryCount" to discoveryResult.artifacts.size))
 
                 val suppressed = visibilityFilter.getSuppressedIdsSnapshot(userId)
                 val ignored = visibilityFilter.getIgnoredUserIdsSnapshot(userId)
@@ -83,7 +87,7 @@ class PersonalizedPagingSource(
 
                 emittedIds.addAll(combined.map { it.id })
 
-                ArtifactLogger.d(DiagnosticCategory.FEED, "PAGING_SOURCE_COMBINED", mapOf("count" to combined.size))
+                ArtifactLogger.i(DiagnosticCategory.FEED, "PAGING_SOURCE_COMBINED", mapOf("count" to combined.size))
 
                 val ranked = if (combined.isNotEmpty()) {
                     feedRanker.rank(combined, user = null, currentMood = emotion)
@@ -112,12 +116,21 @@ class PersonalizedPagingSource(
 
                 val nextKey = if (candidateNextKey == key) null else candidateNextKey
 
+                android.util.Log.e("PAGING_TEST", "PAGING_SOURCE_RESULT: combined=${combined.size}, ranked=${ranked.size}")
+                ArtifactLogger.i(DiagnosticCategory.FEED, "PAGING_SOURCE_PAGE_EMITTED", mapOf("rankedCount" to ranked.size))
+
                 LoadResult.Page(
                     data = ranked.mapIndexed { i, artifact -> artifact to (key.offset + i) },
                     prevKey = null,
                     nextKey = nextKey
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                android.util.Log.e("PAGING_TEST", "PAGING_SOURCE_LOAD_CANCELLED: userId=$userId")
+                ArtifactLogger.w(DiagnosticCategory.FEED, "PAGING_SOURCE_LOAD_CANCELLED", mapOf("userId" to userId))
+                throw e
             } catch (e: Exception) {
+                android.util.Log.e("PAGING_TEST", "PAGING_SOURCE_LOAD_ERROR", e)
+                ArtifactLogger.e(DiagnosticCategory.FEED, "PAGING_SOURCE_LOAD_ERROR", mapOf("userId" to userId), e)
                 LoadResult.Error(e)
             }
         }

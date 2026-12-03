@@ -353,6 +353,34 @@ class FeedRepositoryTest {
     }
 
     @Test
+    fun `getDiscoveryCandidates falls back to cached artifacts when Firestore query succeeds but returns zero candidates`() = runTest {
+        val collectionRef = mockk<CollectionReference>(relaxed = true)
+        val query = mockk<Query>(relaxed = true)
+        val task = mockk<Task<QuerySnapshot>>(relaxed = true)
+        val emptySnapshot = createMockSnapshot(emptyList())
+
+        every { firestore.collection("artifacts") } returns collectionRef
+        every { collectionRef.whereEqualTo("isPublic", true) } returns query
+        every { query.whereEqualTo("status", ArtifactStatus.ACTIVE.name) } returns query
+        every { query.orderBy("createdAt", Query.Direction.DESCENDING) } returns query
+        every { query.limit(50) } returns query
+        every { query.get() } returns task
+
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { task.await() } returns emptySnapshot
+
+        val cachedList = (1..5).map { Artifact(id = "cached_empty_remote_$it", audioUrl = "http://a.mp3", isPublic = true, status = ArtifactStatus.ACTIVE) }
+        coEvery { artifactRepository.getRecentCachedArtifacts(userId, null, 50) } returns cachedList
+        coEvery { recommendationService.rank(cachedList, userId) } returns cachedList
+
+        val result = repository.getDiscoveryCandidates(userId, limit = 5, lastVisible = null).getOrThrow()
+        assertEquals(5, result.artifacts.size)
+        assertEquals((1..5).map { "cached_empty_remote_$it" }, result.artifacts.map { it.id })
+
+        unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
+    }
+
+    @Test
     fun `getDiscoveryCandidates rethrows CancellationException and skips cache fallback when cancelled`() = runTest {
         val collectionRef = mockk<CollectionReference>(relaxed = true)
         val query = mockk<Query>(relaxed = true)
@@ -476,6 +504,155 @@ class FeedRepositoryTest {
         assertEquals(1, result.artifacts.size)
         assertEquals("cached_2", result.artifacts[0].id)
         assertFalse("Offline fallback must exclude suppressed artifact cached_1", result.artifacts.any { it.id == "cached_1" })
+
+        unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
+    }
+
+    @Test
+    fun `getDiscoveryCandidates times out on Firestore query and falls back to cached artifacts`() = runTest {
+        val collectionRef = mockk<CollectionReference>(relaxed = true)
+        val query = mockk<Query>(relaxed = true)
+        val task = mockk<Task<QuerySnapshot>>(relaxed = true)
+
+        every { firestore.collection("artifacts") } returns collectionRef
+        every { collectionRef.whereEqualTo("isPublic", true) } returns query
+        every { query.whereEqualTo("status", ArtifactStatus.ACTIVE.name) } returns query
+        every { query.orderBy("createdAt", Query.Direction.DESCENDING) } returns query
+        every { query.limit(50) } returns query
+        every { query.get() } returns task
+
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { task.await() } coAnswers {
+            kotlinx.coroutines.delay(1000)
+            mockk(relaxed = true)
+        }
+
+        val cachedList = listOf(
+            Artifact(id = "cached_timeout_1", audioUrl = "http://a.mp3", isPublic = true, status = ArtifactStatus.ACTIVE)
+        )
+        coEvery { artifactRepository.getRecentCachedArtifacts(userId, null, 50) } returns cachedList
+        coEvery { recommendationService.rank(any(), userId) } answers {
+            @Suppress("UNCHECKED_CAST")
+            it.invocation.args[0] as List<Artifact>
+        }
+
+        val result = repository.getDiscoveryCandidates(userId, limit = 5, lastVisible = null, timeoutMs = 100L).getOrThrow()
+        assertEquals(1, result.artifacts.size)
+        assertEquals("cached_timeout_1", result.artifacts[0].id)
+
+        unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
+    }
+
+    @Test
+    fun `getDiscoveryCandidates times out on Firestore query with empty cache`() = runTest {
+        val collectionRef = mockk<CollectionReference>(relaxed = true)
+        val query = mockk<Query>(relaxed = true)
+        val task = mockk<Task<QuerySnapshot>>(relaxed = true)
+
+        every { firestore.collection("artifacts") } returns collectionRef
+        every { collectionRef.whereEqualTo("isPublic", true) } returns query
+        every { query.whereEqualTo("status", ArtifactStatus.ACTIVE.name) } returns query
+        every { query.orderBy("createdAt", Query.Direction.DESCENDING) } returns query
+        every { query.limit(50) } returns query
+        every { query.get() } returns task
+
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { task.await() } coAnswers {
+            kotlinx.coroutines.delay(1000)
+            mockk(relaxed = true)
+        }
+
+        coEvery { artifactRepository.getRecentCachedArtifacts(userId, null, 50) } returns emptyList()
+
+        val result = repository.getDiscoveryCandidates(userId, limit = 5, lastVisible = null, timeoutMs = 100L).getOrThrow()
+        assertTrue(result.artifacts.isEmpty())
+
+        unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
+    }
+
+    @Test
+    fun `getResonatingArtifacts times out on Firestore query and returns empty list`() = runTest {
+        val resonanceOutRef = mockk<CollectionReference>(relaxed = true)
+        val query = mockk<Query>(relaxed = true)
+        val task = mockk<Task<QuerySnapshot>>(relaxed = true)
+
+        every { firestore.collection("users").document(userId).collection("resonance_out") } returns resonanceOutRef
+        every { resonanceOutRef.orderBy("createdAt", any()) } returns query
+        every { query.limit(50) } returns query
+        every { query.get() } returns task
+
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { task.await() } coAnswers {
+            kotlinx.coroutines.delay(1000)
+            mockk(relaxed = true)
+        }
+
+        val result = repository.getResonatingArtifacts(userId, limit = 5, timeoutMs = 100L).getOrThrow()
+        assertTrue(result.artifacts.isEmpty())
+
+        unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
+    }
+
+    @Test
+    fun `getDiscoveryCandidates stale discovery-buffer cleanup after timeout`() = runTest {
+        val docs = (1..2).map { createMockDoc("doc_$it") }
+        val snapshot1 = createMockSnapshot(docs)
+        val collectionRef = mockk<CollectionReference>(relaxed = true)
+        val query = mockk<Query>(relaxed = true)
+        val task1 = mockk<Task<QuerySnapshot>>(relaxed = true)
+
+        every { firestore.collection("artifacts") } returns collectionRef
+        every { collectionRef.whereEqualTo("isPublic", true) } returns query
+        every { query.whereEqualTo("status", ArtifactStatus.ACTIVE.name) } returns query
+        every { query.orderBy("createdAt", Query.Direction.DESCENDING) } returns query
+        every { query.limit(50) } returns query
+        every { query.get() } returns task1
+
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { task1.await() } returns snapshot1
+        coEvery { recommendationService.rank(any(), any()) } answers {
+            @Suppress("UNCHECKED_CAST")
+            it.invocation.args[0] as List<Artifact>
+        }
+
+        val result1 = repository.getDiscoveryCandidates(userId, limit = 2, lastVisible = null).getOrThrow()
+        assertEquals(2, result1.artifacts.size)
+
+        val task2 = mockk<Task<QuerySnapshot>>(relaxed = true)
+        every { query.startAfter(any<DocumentSnapshot>()) } returns query
+        every { query.get() } returns task2
+        coEvery { task2.await() } coAnswers {
+            kotlinx.coroutines.delay(1000)
+            mockk(relaxed = true)
+        }
+        coEvery { artifactRepository.getRecentCachedArtifacts(userId, null, 50) } returns emptyList()
+
+        val result2 = repository.getDiscoveryCandidates(userId, limit = 5, lastVisible = docs.last(), timeoutMs = 100L).getOrThrow()
+        assertTrue("Stale buffer entries must be cleared after timeout with empty cache", result2.artifacts.isEmpty())
+
+        unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
+    }
+
+    @Test
+    fun `getDiscoveryCandidates missing user ID passes empty string to cache and filters closed`() = runTest {
+        val collectionRef = mockk<CollectionReference>(relaxed = true)
+        val query = mockk<Query>(relaxed = true)
+        val task = mockk<Task<QuerySnapshot>>(relaxed = true)
+
+        every { firestore.collection("artifacts") } returns collectionRef
+        every { collectionRef.whereEqualTo("isPublic", true) } returns query
+        every { query.whereEqualTo("status", ArtifactStatus.ACTIVE.name) } returns query
+        every { query.orderBy("createdAt", Query.Direction.DESCENDING) } returns query
+        every { query.limit(50) } returns query
+        every { query.get() } returns task
+
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { task.await() } throws RuntimeException("Network down")
+        coEvery { artifactRepository.getRecentCachedArtifacts("", null, 50) } returns emptyList()
+
+        val result = repository.getDiscoveryCandidates(userId = null, limit = 5, lastVisible = null)
+        assertTrue(result.isFailure)
+        coVerify { artifactRepository.getRecentCachedArtifacts("", null, 50) }
 
         unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
     }

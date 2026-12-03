@@ -133,21 +133,23 @@ class ArtifactRepository @Inject constructor(
         
         try {
             val chunks = artifactIds.chunked(10)
-            val chunkResults = coroutineScope {
-                chunks.map { chunk ->
-                    async {
-                        val snapshot = firestore.collection("artifact_stats")
-                            .whereIn(FieldPath.documentId(), chunk)
-                            .get()
-                            .await()
-                        snapshot.documents.mapNotNull { doc ->
-                            doc.toObject(ArtifactStats::class.java)?.let { stats ->
-                                doc.id to stats
+            val chunkResults = kotlinx.coroutines.withTimeoutOrNull(5000L) {
+                coroutineScope {
+                    chunks.map { chunk ->
+                        async {
+                            val snapshot = firestore.collection("artifact_stats")
+                                .whereIn(FieldPath.documentId(), chunk)
+                                .get()
+                                .await()
+                            snapshot.documents.mapNotNull { doc ->
+                                doc.toObject(ArtifactStats::class.java)?.let { stats ->
+                                    doc.id to stats
+                                }
                             }
                         }
-                    }
-                }.awaitAll()
-            }
+                    }.awaitAll()
+                }
+            } ?: emptyList()
             val allStats = mutableMapOf<String, ArtifactStats>()
             chunkResults.forEach { list ->
                 list.forEach { (id, stats) ->

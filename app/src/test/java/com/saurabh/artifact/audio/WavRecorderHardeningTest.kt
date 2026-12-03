@@ -136,4 +136,52 @@ class WavRecorderHardeningTest {
             }
         }
     }
+
+    @Test
+    fun `writeAudioDataToFile invokes onStorageError when parent directory creation fails`() {
+        val blockedParentFile = File.createTempFile("blocked_parent_file", "")
+        val invalidFile = File(blockedParentFile, "audio.wav")
+        val invalidRecorder = WavRecorder(context, invalidFile)
+        try {
+            var capturedException: Exception? = null
+            invalidRecorder.onStorageError = { capturedException = it }
+
+            val writeMethod = WavRecorder::class.java.getDeclaredMethod(
+                "writeAudioDataToFile",
+                Boolean::class.javaPrimitiveType,
+                Continuation::class.java
+            )
+            writeMethod.isAccessible = true
+
+            runBlocking(Dispatchers.IO) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    try {
+                        val result = writeMethod.invoke(invalidRecorder, false, cont)
+                        if (result != COROUTINE_SUSPENDED && cont.isActive) {
+                            cont.resumeWith(Result.success(Unit))
+                        }
+                    } catch (e: InvocationTargetException) {
+                        if (cont.isActive) {
+                            cont.resumeWith(Result.failure(e.cause ?: e))
+                        }
+                    } catch (e: Exception) {
+                        if (cont.isActive) {
+                            cont.resumeWith(Result.failure(e))
+                        }
+                    }
+                }
+            }
+
+            assertNotNull(capturedException)
+            assertTrue(capturedException is IOException)
+        } finally {
+            try {
+                invalidRecorder.release()
+            } finally {
+                if (blockedParentFile.exists()) {
+                    blockedParentFile.deleteRecursively()
+                }
+            }
+        }
+    }
 }

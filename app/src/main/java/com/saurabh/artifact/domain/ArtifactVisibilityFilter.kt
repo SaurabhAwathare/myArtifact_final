@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -92,6 +93,14 @@ class ArtifactVisibilityFilter @Inject constructor(
     }
 
     /**
+     * Retrieves the current suppression restoration state for [userId].
+     */
+    fun getSuppressionRestorationState(userId: String): com.saurabh.artifact.repository.SuppressionRestorationState {
+        val manager = runCatching { userProfileManager.get() }.getOrNull()
+        return manager?.suppressionRestorationState?.value ?: com.saurabh.artifact.repository.SuppressionRestorationState.Idle
+    }
+
+    /**
      * Provides a reactive stream indicating whether suppression restoration is ready for [userId].
      */
     fun observeSuppressionRestorationReady(userId: String): Flow<Boolean> {
@@ -118,7 +127,7 @@ class ArtifactVisibilityFilter @Inject constructor(
             } else {
                 false
             }
-        }.map { it }
+        }.map { it }.distinctUntilChanged()
     }
 
     /**
