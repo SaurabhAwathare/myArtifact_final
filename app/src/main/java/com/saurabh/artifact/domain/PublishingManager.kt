@@ -3,6 +3,7 @@ package com.saurabh.artifact.domain
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.functions.FirebaseFunctionsException
 import com.google.firebase.storage.StorageException
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
@@ -259,20 +260,35 @@ class PublishingManager @Inject constructor(
         return stackTrace?.lineNumber?.toString() ?: "unknown"
     }
 
-    private fun containsFileNotFoundException(e: Throwable?): Boolean {
+    private companion object {
+        private const val MAX_CAUSE_DEPTH = 10
+    }
+
+    private fun getNextCause(t: Throwable): Throwable? {
+        return if (t is AppError.Unknown) {
+            t.original
+        } else {
+            try { t.cause } catch (_: Throwable) { null }
+        }
+    }
+
+    private fun unwrapCauseChain(e: Throwable): List<Throwable> {
+        val chain = mutableListOf<Throwable>()
         var current: Throwable? = e
         val visited = mutableSetOf<Throwable>()
-        while (current != null && visited.add(current)) {
-            if (current is java.io.FileNotFoundException) {
-                return true
-            }
-            if (current is AppError.Unknown) {
-                current = current.original
-            } else {
-                current = try { current.cause } catch (_: Throwable) { null }
-            }
+        var depth = 0
+        while (current != null && depth < MAX_CAUSE_DEPTH && visited.add(current)) {
+            chain.add(current)
+            current = getNextCause(current)
+            depth++
         }
-        return false
+        return chain
+    }
+
+    private fun containsFileNotFoundException(e: Throwable?): Boolean {
+        if (e == null) return false
+        val chain = unwrapCauseChain(e)
+        return chain.any { it is java.io.FileNotFoundException }
     }
 
     fun isPermanentError(e: Throwable): Boolean {
@@ -280,20 +296,68 @@ class PublishingManager @Inject constructor(
             return true
         }
 
-        if (e is AppError.Unknown) {
-            return isPermanentError(e.original)
-        }
+        val chain = unwrapCauseChain(e)
+        for (t in chain) {
+            if (t is AppError) {
+                when (t) {
+                    is AppError.Unauthenticated,
+                    is AppError.OwnershipMismatch,
+                    is AppError.PermissionDenied,
+                    is AppError.InvalidInput,
+                    is AppError.UserNotFound,
+                    is AppError.NotFound,
+                    is AppError.ReauthenticationRequired -> return true
+                    is AppError.NetworkFailure -> return false
+                    is AppError.Unknown -> {}
+                    else -> {}
+                }
+            }
 
-        when (e) {
-            is AppError.Unauthenticated,
-            is AppError.OwnershipMismatch,
-            is AppError.PermissionDenied,
-            is AppError.InvalidInput,
-            is AppError.UserNotFound,
-            is AppError.NotFound,
-            is AppError.ReauthenticationRequired -> return true
-            is AppError.NetworkFailure -> return false
-            else -> {}
+            if (t is FirebaseFunctionsException) {
+                return when (t.code) {
+                    FirebaseFunctionsException.Code.PERMISSION_DENIED,
+                    FirebaseFunctionsException.Code.UNAUTHENTICATED,
+                    FirebaseFunctionsException.Code.INVALID_ARGUMENT,
+                    FirebaseFunctionsException.Code.NOT_FOUND,
+                    FirebaseFunctionsException.Code.ALREADY_EXISTS,
+                    FirebaseFunctionsException.Code.FAILED_PRECONDITION,
+                    FirebaseFunctionsException.Code.OUT_OF_RANGE,
+                    FirebaseFunctionsException.Code.UNIMPLEMENTED,
+                    FirebaseFunctionsException.Code.DATA_LOSS,
+                    FirebaseFunctionsException.Code.CANCELLED -> true
+                    FirebaseFunctionsException.Code.UNAVAILABLE,
+                    FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
+                    FirebaseFunctionsException.Code.ABORTED,
+                    FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> false
+                    else -> false
+                }
+            }
+
+            if (t is StorageException) {
+                return when (t.errorCode) {
+                    StorageException.ERROR_NOT_AUTHORIZED,
+                    StorageException.ERROR_OBJECT_NOT_FOUND,
+                    StorageException.ERROR_QUOTA_EXCEEDED -> true
+                    else -> false
+                }
+            }
+
+            if (t is FirebaseFirestoreException) {
+                return when (t.code) {
+                    FirebaseFirestoreException.Code.PERMISSION_DENIED,
+                    FirebaseFirestoreException.Code.UNAUTHENTICATED,
+                    FirebaseFirestoreException.Code.INVALID_ARGUMENT,
+                    FirebaseFirestoreException.Code.NOT_FOUND,
+                    FirebaseFirestoreException.Code.ALREADY_EXISTS,
+                    FirebaseFirestoreException.Code.FAILED_PRECONDITION -> true
+                    else -> false
+                }
+            }
+
+            val message = t.message ?: ""
+            if (message.contains("Security or Integrity validation failed")) {
+                return true
+            }
         }
 
         if (e is IllegalStateException || e is IllegalArgumentException) {
@@ -304,32 +368,6 @@ class PublishingManager @Inject constructor(
             return true
         }
 
-        if (e is StorageException) {
-            return when (e.errorCode) {
-                StorageException.ERROR_NOT_AUTHORIZED,
-                StorageException.ERROR_OBJECT_NOT_FOUND,
-                StorageException.ERROR_QUOTA_EXCEEDED -> true
-                else -> false
-            }
-        }
-
-        if (e is FirebaseFirestoreException) {
-            return when (e.code) {
-                FirebaseFirestoreException.Code.PERMISSION_DENIED,
-                FirebaseFirestoreException.Code.UNAUTHENTICATED,
-                FirebaseFirestoreException.Code.INVALID_ARGUMENT,
-                FirebaseFirestoreException.Code.NOT_FOUND,
-                FirebaseFirestoreException.Code.ALREADY_EXISTS,
-                FirebaseFirestoreException.Code.FAILED_PRECONDITION -> true
-                else -> false
-            }
-        }
-
-        val message = e.message ?: ""
-        if (message.contains("Security or Integrity validation failed")) {
-            return true
-        }
-
         return false
     }
 
@@ -337,25 +375,37 @@ class PublishingManager @Inject constructor(
         if (containsFileNotFoundException(e)) {
             return false
         }
-        if (e is AppError.Unknown) {
-            return isNetworkError(e.original)
+
+        val chain = unwrapCauseChain(e)
+        for (t in chain) {
+            if (t is AppError.NetworkFailure) {
+                return true
+            }
+            if (t is IOException) {
+                return true
+            }
+            if (t is FirebaseNetworkException) {
+                return true
+            }
+            if (t is FirebaseFunctionsException) {
+                return when (t.code) {
+                    FirebaseFunctionsException.Code.UNAVAILABLE,
+                    FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
+                    FirebaseFunctionsException.Code.ABORTED,
+                    // RESOURCE_EXHAUSTED: Treated as transient rate limiting / quota pressure per project convention (see NetworkUtils & MainViewModel)
+                    FirebaseFunctionsException.Code.RESOURCE_EXHAUSTED -> true
+                    else -> false
+                }
+            }
+            if (t is StorageException && (t.errorCode == StorageException.ERROR_RETRY_LIMIT_EXCEEDED || NetworkUtils.isServerTerminatedSession(t))) {
+                return true
+            }
+            if (t is FirebaseFirestoreException &&
+                t.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                return true
+            }
         }
-        if (e is AppError.NetworkFailure) {
-            return true
-        }
-        if (e is IOException) {
-            return true
-        }
-        if (e is FirebaseNetworkException) {
-            return true
-        }
-        if (e is StorageException && (e.errorCode == StorageException.ERROR_RETRY_LIMIT_EXCEEDED || NetworkUtils.isServerTerminatedSession(e))) {
-            return true
-        }
-        if (e is FirebaseFirestoreException &&
-            e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-            return true
-        }
+
         return false
     }
 }

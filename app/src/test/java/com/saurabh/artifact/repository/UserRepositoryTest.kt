@@ -426,11 +426,6 @@ class UserRepositoryTest {
 
     @Test
     fun `syncFollowToFirestore invokes processFollow callable with action FOLLOW`() = runBlocking {
-        mockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
-        mockkStatic(android.util.Base64::class)
-        every { anyConstructed<com.saurabh.artifact.security.crypto.DeviceSigner>().signCanonicalTlv(any()) } returns ByteArray(64)
-        every { android.util.Base64.encodeToString(any(), any()) } returns "mockSignatureBase64"
-
         val mockFunctions = mockk<com.google.firebase.functions.FirebaseFunctions>(relaxed = true)
         val mockCallable = mockk<com.google.firebase.functions.HttpsCallableReference>(relaxed = true)
         val mockTask = mockk<Task<com.google.firebase.functions.HttpsCallableResult>>(relaxed = true)
@@ -454,9 +449,6 @@ class UserRepositoryTest {
 
         val result = testRepo.syncFollowToFirestore("user123", "target123")
 
-        unmockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
-        unmockkStatic(android.util.Base64::class)
-
         assertTrue(result.isSuccess)
         assertEquals("target123", payloadSlot.captured["targetAnonId"])
         assertEquals("FOLLOW", payloadSlot.captured["action"])
@@ -474,11 +466,6 @@ class UserRepositoryTest {
 
     @Test
     fun `syncUnfollowFromFirestore invokes processFollow callable with action UNFOLLOW`() = runBlocking {
-        mockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
-        mockkStatic(android.util.Base64::class)
-        every { anyConstructed<com.saurabh.artifact.security.crypto.DeviceSigner>().signCanonicalTlv(any()) } returns ByteArray(64)
-        every { android.util.Base64.encodeToString(any(), any()) } returns "mockSignatureBase64"
-
         val mockFunctions = mockk<com.google.firebase.functions.FirebaseFunctions>(relaxed = true)
         val mockCallable = mockk<com.google.firebase.functions.HttpsCallableReference>(relaxed = true)
         val mockTask = mockk<Task<com.google.firebase.functions.HttpsCallableResult>>(relaxed = true)
@@ -501,9 +488,6 @@ class UserRepositoryTest {
         )
 
         val result = testRepo.syncUnfollowFromFirestore("user123", "target123")
-
-        unmockkConstructor(com.saurabh.artifact.security.crypto.DeviceSigner::class)
-        unmockkStatic(android.util.Base64::class)
 
         assertTrue(result.isSuccess)
         assertEquals("target123", payloadSlot.captured["targetAnonId"])

@@ -98,6 +98,8 @@ data class UserPrivateSettings(
     // One Active Device Per Account fields
     val activeSessionId: String? = null,
     val activeDeviceName: String? = null,
+    val activeDeviceKeyId: String? = null,
+    val activeDevicePublicKey: String? = null,
     val activeSessionCreatedAt: Timestamp? = null,
     val activeSessionUpdatedAt: Timestamp? = null,
     val lastTransferCorrelationId: String? = null,

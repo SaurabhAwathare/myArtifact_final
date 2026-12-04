@@ -17,7 +17,6 @@ import {
   createUploadSessionHandler,
   cancelUploadSessionHandler,
   assertActiveSession,
-  verifyTier3DeviceSignature,
 } from "./session";
 import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
@@ -535,8 +534,8 @@ export async function processFollowTx(
         return { status: "INVALID_INPUT", generation: 0 };
       }
 
-      if (!nonce || !verifiedDeviceKeyId || !verifiedSessionId) {
-        throw new functions.https.HttpsError("permission-denied", "Tier 3 authorization context required.");
+      if (!verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Active session context required.");
       }
 
       const actorSettingsSnap = await transaction.get(actorSettingsRef);
@@ -546,9 +545,6 @@ export async function processFollowTx(
       const actorSettings = actorSettingsSnap.data() || {};
       if (!actorSettings.activeSessionId || actorSettings.activeSessionId !== verifiedSessionId) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
-      }
-      if (!actorSettings.activeDeviceKeyId || actorSettings.activeDeviceKeyId !== verifiedDeviceKeyId) {
-        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
       if (actorSettings.recoveryFreezeUntil) {
         let freezeUntilMs = 0;
@@ -908,8 +904,8 @@ export async function processUnfollowTx(
         return { status: "INVALID_INPUT", generation: 0 };
       }
 
-      if (!nonce || !verifiedDeviceKeyId || !verifiedSessionId) {
-        throw new functions.https.HttpsError("permission-denied", "Tier 3 authorization context required.");
+      if (!verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Active session context required.");
       }
 
       const actorSettingsSnap = await transaction.get(actorSettingsRef);
@@ -919,9 +915,6 @@ export async function processUnfollowTx(
       const actorSettings = actorSettingsSnap.data() || {};
       if (!actorSettings.activeSessionId || actorSettings.activeSessionId !== verifiedSessionId) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
-      }
-      if (!actorSettings.activeDeviceKeyId || actorSettings.activeDeviceKeyId !== verifiedDeviceKeyId) {
-        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
       if (actorSettings.recoveryFreezeUntil) {
         let freezeUntilMs = 0;
@@ -1123,23 +1116,12 @@ export async function processUnfollowTx(
 export const processFollow = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext): Promise<ProcessFollowResult | ProcessUnfollowResult> => {
     assertAppCheck(context);
-    if (!context.auth) {
-      throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
-    }
+    const uid = await assertActiveSession(context);
     const targetAnonId = data?.targetAnonId;
     const operationId = data?.operationId;
     const intentCreatedAtMs = data?.intentCreatedAtMs;
     const expectedBaseGeneration = data?.expectedBaseGeneration ?? 0;
     const action = data?.action;
-
-    const verified = await verifyTier3DeviceSignature(
-      context,
-      "TOGGLE_FOLLOW",
-      "processFollow",
-      data?.signature,
-      data?.signatureMetadata,
-      data
-    );
 
     if (typeof action !== "string" || (action !== "FOLLOW" && action !== "UNFOLLOW")) {
       throw new functions.https.HttpsError(
@@ -1148,30 +1130,33 @@ export const processFollow = functions.runWith({ enforceAppCheck: true }).https.
       );
     }
 
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+    const nonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
+
     if (action === "UNFOLLOW") {
       return await processUnfollowTx(
-        verified.uid,
+        uid,
         targetAnonId,
         operationId,
         intentCreatedAtMs,
         expectedBaseGeneration,
         Date.now(),
-        verified.nonce,
-        verified.deviceKeyId,
-        verified.activeSessionId
+        nonce,
+        null,
+        tokenActiveSessionId
       );
     }
 
     return await processFollowTx(
-      verified.uid,
+      uid,
       targetAnonId,
       operationId,
       intentCreatedAtMs,
       expectedBaseGeneration,
       Date.now(),
-      verified.nonce,
-      verified.deviceKeyId,
-      verified.activeSessionId
+      nonce,
+      null,
+      tokenActiveSessionId
     );
   }
 );
@@ -1185,53 +1170,38 @@ export const toggleFollow = processFollow;
 export const processUnfollow = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext): Promise<ProcessUnfollowResult> => {
     assertAppCheck(context);
-    if (!context.auth) {
-      throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
-    }
+    const uid = await assertActiveSession(context);
     const targetAnonId = data?.targetAnonId;
     const operationId = data?.operationId;
     const intentCreatedAtMs = data?.intentCreatedAtMs;
     const expectedBaseGeneration = data?.expectedBaseGeneration ?? 0;
-
-    const verified = await verifyTier3DeviceSignature(
-      context,
-      "TOGGLE_FOLLOW",
-      "processUnfollow",
-      data?.signature,
-      data?.signatureMetadata,
-      data
-    );
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+    const nonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
     return await processUnfollowTx(
-      verified.uid,
+      uid,
       targetAnonId,
       operationId,
       intentCreatedAtMs,
       expectedBaseGeneration,
       Date.now(),
-      verified.nonce,
-      verified.deviceKeyId,
-      verified.activeSessionId
+      nonce,
+      null,
+      tokenActiveSessionId
     );
   }
 );
 
 /**
  * Callable Cloud Function: toggleResonation
- * Authoritatively handles signed resonation toggles with Tier 3 device signature enforcement.
+ * Authoritatively handles signed resonation toggles with active session enforcement.
  */
 export const toggleResonation = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext) => {
     assertAppCheck(context);
-    const verified = await verifyTier3DeviceSignature(
-      context,
-      "TOGGLE_RESONATION",
-      "toggleResonation",
-      data?.signature,
-      data?.signatureMetadata,
-      data
-    );
-    const { uid, nonce } = verified;
+    const uid = await assertActiveSession(context);
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+    const nonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
     const artifactId = typeof data?.artifactId === "string" ? data.artifactId.trim() : null;
     if (!artifactId) {
@@ -1241,7 +1211,7 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
     const db = admin.firestore();
 
     return await db.runTransaction(async (transaction) => {
-      const nonceRef = db.doc(`users/${uid}/private/nonces/${nonce}`);
+      const nonceRef = nonce ? db.doc(`users/${uid}/private/nonces/${nonce}`) : null;
       const tombstoneRef = db.doc(`deleted_users/${uid}`);
       const settingsRef = db.doc(`users/${uid}/private/settings`);
       const artifactRef = db.doc(`artifacts/${artifactId}`);
@@ -1249,7 +1219,7 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
 
       // ALL READS FIRST
       const [nonceSnap, tombstoneSnap, settingsSnap, artifactSnap, reactionSnap] = await Promise.all([
-        transaction.get(nonceRef),
+        nonceRef ? transaction.get(nonceRef) : Promise.resolve(null),
         transaction.get(tombstoneRef),
         transaction.get(settingsRef),
         transaction.get(artifactRef),
@@ -1257,7 +1227,7 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
       ]);
 
       // CHECKS SECOND
-      if (nonceSnap.exists) {
+      if (nonceSnap && nonceSnap.exists) {
         throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
       }
 
@@ -1271,13 +1241,8 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
 
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
-      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
-      }
-
-      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
-        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
 
       if (settingsData.recoveryFreezeUntil) {
@@ -1297,12 +1262,14 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
       }
 
       // WRITES THIRD
-      transaction.set(nonceRef, {
-        uid,
-        consumedAt: FieldValue.serverTimestamp(),
-        operation: "TOGGLE_RESONATION",
-        artifactId,
-      });
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "TOGGLE_RESONATION",
+          artifactId,
+        });
+      }
 
       let isResonated: boolean;
       if (reactionSnap.exists) {
@@ -1330,20 +1297,14 @@ export const toggleResonation = functions.runWith({ enforceAppCheck: true }).htt
 
 /**
  * Callable Cloud Function: postComment
- * Authoritatively handles signed comment posts with Tier 3 device signature enforcement.
+ * Authoritatively handles comment posts with active session enforcement.
  */
 export const postComment = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext) => {
     assertAppCheck(context);
-    const verified = await verifyTier3DeviceSignature(
-      context,
-      "POST_COMMENT",
-      "postComment",
-      data?.signature,
-      data?.signatureMetadata,
-      data
-    );
-    const { uid, nonce } = verified;
+    const uid = await assertActiveSession(context);
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+    const nonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
     const artifactId = typeof data?.artifactId === "string" ? data.artifactId.trim() : null;
     const text = typeof data?.text === "string" ? data.text.trim() : null;
@@ -1355,21 +1316,21 @@ export const postComment = functions.runWith({ enforceAppCheck: true }).https.on
     const db = admin.firestore();
 
     return await db.runTransaction(async (transaction) => {
-      const nonceRef = db.doc(`users/${uid}/private/nonces/${nonce}`);
+      const nonceRef = nonce ? db.doc(`users/${uid}/private/nonces/${nonce}`) : null;
       const tombstoneRef = db.doc(`deleted_users/${uid}`);
       const settingsRef = db.doc(`users/${uid}/private/settings`);
       const artifactRef = db.doc(`artifacts/${artifactId}`);
 
       // ALL READS FIRST
       const [nonceSnap, tombstoneSnap, settingsSnap, artifactSnap] = await Promise.all([
-        transaction.get(nonceRef),
+        nonceRef ? transaction.get(nonceRef) : Promise.resolve(null),
         transaction.get(tombstoneRef),
         transaction.get(settingsRef),
         transaction.get(artifactRef),
       ]);
 
       // CHECKS SECOND
-      if (nonceSnap.exists) {
+      if (nonceSnap && nonceSnap.exists) {
         throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
       }
 
@@ -1383,13 +1344,8 @@ export const postComment = functions.runWith({ enforceAppCheck: true }).https.on
 
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
-      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
-      }
-
-      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
-        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
 
       if (settingsData.recoveryFreezeUntil) {
@@ -1409,12 +1365,14 @@ export const postComment = functions.runWith({ enforceAppCheck: true }).https.on
       }
 
       // WRITES THIRD
-      transaction.set(nonceRef, {
-        uid,
-        consumedAt: FieldValue.serverTimestamp(),
-        operation: "POST_COMMENT",
-        artifactId,
-      });
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "POST_COMMENT",
+          artifactId,
+        });
+      }
 
       const commentId = crypto.randomUUID();
       const commentRef = db.doc(`artifacts/${artifactId}/comments/${commentId}`);
@@ -4179,10 +4137,7 @@ export function computeTranscriptDigest(transcript: string | any[]): string {
  */
 export const preparePublish = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data, context) => {
   assertAppCheck(context);
-  const uid = context.auth?.uid;
-  if (!uid) {
-    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
-  }
+  const uid = await assertActiveSession(context);
 
   const draftId = data?.draftId;
   if (!draftId || typeof draftId !== "string" || draftId.trim().length === 0) {
@@ -4190,16 +4145,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
   }
   const cleanDraftId = draftId.trim();
 
-  // MANDATORY Tier 3 P-256 Physical Device Signature Enforcement
-  const verified = await verifyTier3DeviceSignature(
-    context,
-    "PREPARE_PUBLISH",
-    "preparePublish",
-    data?.signature,
-    data?.signatureMetadata,
-    data
-  );
-  const verifiedNonce = verified.nonce;
+  const verifiedNonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
   // Validate title and emotions if provided
   let cleanTitle = typeof data?.title === "string" ? data.title.trim() : "";
@@ -4260,7 +4206,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
     const identityResetVersion = userData.identityMetadata?.identityResetVersion || 0;
 
     return await db.runTransaction(async (transaction) => {
-      const nonceRef = db.doc(`users/${uid}/private/nonces/${verifiedNonce}`);
+      const nonceRef = verifiedNonce ? db.doc(`users/${uid}/private/nonces/${verifiedNonce}`) : null;
       const tombstoneRef = db.doc(`deleted_users/${uid}`);
       const settingsRef = db.doc(`users/${uid}/private/settings`);
       const reservationRefPrimary = db.doc(`users/${uid}/private/draft_reservations/${cleanDraftId}`);
@@ -4269,7 +4215,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       const activeResQuery = db.collection(`users/${uid}/private/published_artifacts/artifacts`).where("status", "==", "RESERVED");
 
       // READS FIRST
-      const nonceSnap = await transaction.get(nonceRef);
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
       const tombstoneSnap = await transaction.get(tombstoneRef);
       const settingsSnap = await transaction.get(settingsRef);
       const reservationDocPrimary = await transaction.get(reservationRefPrimary);
@@ -4278,7 +4224,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       const sequenceDoc = await transaction.get(sequenceRef);
 
       // Nonce Replay Check
-      if (nonceSnap.exists) {
+      if (nonceSnap && nonceSnap.exists) {
         throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
       }
 
@@ -4290,7 +4236,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
         );
       }
 
-      // Transaction-level Active Session & Verified Device Key Check
+      // Transaction-level Active Session Check
       if (!settingsSnap.exists) {
         throw new functions.https.HttpsError(
           "permission-denied",
@@ -4300,17 +4246,10 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
       const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
         throw new functions.https.HttpsError(
           "permission-denied",
           "Session revoked or active session mismatch."
-        );
-      }
-
-      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
-        throw new functions.https.HttpsError(
-          "permission-denied",
-          "Device key missing, revoked, or device key mismatch."
         );
       }
 
@@ -4328,12 +4267,14 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       }
 
       // WRITES AFTER ALL READS
-      transaction.set(nonceRef, {
-        uid,
-        consumedAt: FieldValue.serverTimestamp(),
-        operation: "PREPARE_PUBLISH",
-        draftId: cleanDraftId,
-      });
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "PREPARE_PUBLISH",
+          draftId: cleanDraftId,
+        });
+      }
 
       const reservationDocData = reservationDocPrimary.exists ? reservationDocPrimary.data() : (reservationDocLegacy.exists ? reservationDocLegacy.data() : null);
 
@@ -4471,10 +4412,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
  */
 export const finalizePublish = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data, context) => {
   assertAppCheck(context);
-  const uid = context.auth?.uid;
-  if (!uid) {
-    throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
-  }
+  const uid = await assertActiveSession(context);
 
   const draftId = data?.draftId;
   if (!draftId || typeof draftId !== "string" || draftId.trim().length === 0) {
@@ -4549,16 +4487,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
 
   const db = admin.firestore();
 
-  // MANDATORY Tier 3 P-256 Physical Device Signature Enforcement
-  const verified = await verifyTier3DeviceSignature(
-    context,
-    "FINALIZE_PUBLISH",
-    "finalizePublish",
-    data?.signature,
-    data?.signatureMetadata,
-    data
-  );
-  const verifiedNonce = verified.nonce;
+  const verifiedNonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
   // Idempotency check for ACTIVE artifact
   const artifactRef = db.doc(`artifacts/${cleanDraftId}`);
@@ -4730,12 +4659,12 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
     await db.runTransaction(async (transaction) => {
       const tombstoneRef = db.doc(`deleted_users/${uid}`);
       const settingsRef = db.doc(`users/${uid}/private/settings`);
-      const nonceRef = db.doc(`users/${uid}/private/nonces/${verifiedNonce}`);
+      const nonceRef = verifiedNonce ? db.doc(`users/${uid}/private/nonces/${verifiedNonce}`) : null;
 
       // READS FIRST
       const tombstoneSnap = await transaction.get(tombstoneRef);
       const settingsSnap = await transaction.get(settingsRef);
-      const nonceSnap = await transaction.get(nonceRef);
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
       const resDocPrimary = await transaction.get(primaryResRef);
       const resDocLegacy = await transaction.get(legacyResRef);
 
@@ -4744,19 +4673,15 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
         throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
       }
 
-      // Active Session & Verified Device Key Check
+      // Active Session Check
       if (!settingsSnap.exists) {
         throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
       }
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
       const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
-      }
-
-      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
-        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
 
       // Recovery Freeze Check inside Tx 1
@@ -4773,7 +4698,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
       }
 
       // Nonce Check
-      if (nonceSnap.exists) {
+      if (nonceSnap && nonceSnap.exists) {
         const existingNonce = nonceSnap.data();
         if (existingNonce?.draftId !== cleanDraftId || existingNonce?.operation !== "FINALIZE_PUBLISH") {
           throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
@@ -4781,7 +4706,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
       }
 
       // WRITES AFTER ALL READS
-      if (!nonceSnap.exists) {
+      if (nonceRef && (!nonceSnap || !nonceSnap.exists)) {
         transaction.set(nonceRef, {
           uid,
           consumedAt: FieldValue.serverTimestamp(),
@@ -4886,19 +4811,15 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
         throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
       }
 
-      // Active Session & Verified Device Key Check
+      // Active Session Check
       if (!settingsSnap.exists) {
         throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
       }
       const settingsData = settingsSnap.data() || {};
       const activeSessionId = settingsData.activeSessionId;
       const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
-      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId) || activeSessionId !== verified.activeSessionId) {
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
         throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
-      }
-
-      if (!settingsData.activeDeviceKeyId || settingsData.activeDeviceKeyId !== verified.deviceKeyId) {
-        throw new functions.https.HttpsError("permission-denied", "Device key missing, revoked, or device key mismatch.");
       }
 
       // Recovery Freeze Check inside Tx 2

@@ -1218,13 +1218,7 @@ open class UserRepository @Inject constructor(
         }
 
         try {
-            val deviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
-            val currentSessionId = userSessionManager?.get()?.localSessionId?.firstOrNull() ?: ""
-            val currentDeviceKeyId = userSessionManager?.get()?.activeDeviceKeyId?.firstOrNull() ?: "key_default"
-
             val timestamp = System.currentTimeMillis()
-            val timestampStr = timestamp.toString()
-            val nonce = java.util.UUID.randomUUID().toString()
             val operationId = "op_follow_${cId}_${tId}_${timestamp}"
 
             val payload = hashMapOf<String, Any>(
@@ -1233,31 +1227,6 @@ open class UserRepository @Inject constructor(
                 "intentCreatedAtMs" to timestamp,
                 "expectedBaseGeneration" to 0,
                 "action" to "FOLLOW"
-            )
-
-            val payloadHash = com.saurabh.artifact.security.crypto.CanonicalJsonSerializer.computeDigest(payload)
-
-            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
-                uid = cId,
-                activeSessionId = currentSessionId,
-                deviceKeyId = currentDeviceKeyId,
-                operationName = "TOGGLE_FOLLOW",
-                operationVersion = "v1",
-                endpoint = "processFollow",
-                timestamp = timestampStr,
-                nonce = nonce,
-                payloadHash = payloadHash
-            )
-            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
-            val sigBytes = deviceSigner.signCanonicalTlv(tlvBytes)
-            val signatureBase64 = android.util.Base64.encodeToString(sigBytes, android.util.Base64.NO_WRAP)
-
-            payload["signature"] = signatureBase64
-            payload["signatureMetadata"] = hashMapOf(
-                "deviceKeyId" to currentDeviceKeyId,
-                "timestamp" to timestampStr,
-                "nonce" to nonce,
-                "payloadHash" to payloadHash
             )
 
             functions.get().getHttpsCallable("processFollow").call(payload).await()
@@ -1558,13 +1527,7 @@ open class UserRepository @Inject constructor(
             cancelFollowRetryTimer(cId, tId)
             InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
 
-            val deviceSigner = com.saurabh.artifact.security.crypto.DeviceSigner()
-            val currentSessionId = userSessionManager?.get()?.localSessionId?.firstOrNull() ?: ""
-            val currentDeviceKeyId = userSessionManager?.get()?.activeDeviceKeyId?.firstOrNull() ?: "key_default"
-
             val timestamp = System.currentTimeMillis()
-            val timestampStr = timestamp.toString()
-            val nonce = java.util.UUID.randomUUID().toString()
             val operationId = "op_unfollow_${cId}_${tId}_${timestamp}"
 
             val payload = hashMapOf<String, Any>(
@@ -1573,31 +1536,6 @@ open class UserRepository @Inject constructor(
                 "intentCreatedAtMs" to timestamp,
                 "expectedBaseGeneration" to 0,
                 "action" to "UNFOLLOW"
-            )
-
-            val payloadHash = com.saurabh.artifact.security.crypto.CanonicalJsonSerializer.computeDigest(payload)
-
-            val fields = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.Fields(
-                uid = cId,
-                activeSessionId = currentSessionId,
-                deviceKeyId = currentDeviceKeyId,
-                operationName = "TOGGLE_FOLLOW",
-                operationVersion = "v1",
-                endpoint = "processFollow",
-                timestamp = timestampStr,
-                nonce = nonce,
-                payloadHash = payloadHash
-            )
-            val tlvBytes = com.saurabh.artifact.security.crypto.CanonicalTlvEncoder.encode(fields)
-            val sigBytes = deviceSigner.signCanonicalTlv(tlvBytes)
-            val signatureBase64 = android.util.Base64.encodeToString(sigBytes, android.util.Base64.NO_WRAP)
-
-            payload["signature"] = signatureBase64
-            payload["signatureMetadata"] = hashMapOf(
-                "deviceKeyId" to currentDeviceKeyId,
-                "timestamp" to timestampStr,
-                "nonce" to nonce,
-                "payloadHash" to payloadHash
             )
 
             functions.get().getHttpsCallable("processFollow").call(payload).await()
