@@ -1208,7 +1208,7 @@ open class UserRepository @Inject constructor(
     /**
      * Internal synchronization method for follow.
      * INTERNAL SYNC API: Intended exclusively for InteractionSyncWorker.
-     * Invokes processFollow callable with Tier 3 device signature.
+     * Performs direct Firestore write without enqueuing. Sets explicit status = PENDING.
      */
     internal suspend fun syncFollowToFirestore(currentUserId: String, targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cId = currentUserId.trim()
@@ -1218,23 +1218,23 @@ open class UserRepository @Inject constructor(
         }
 
         try {
-            val timestamp = System.currentTimeMillis()
-            val operationId = "op_follow_${cId}_${tId}_${timestamp}"
+            val intentRef = usersCollection.document(cId)
+                .collection("private").document("intents")
+                .collection("follow").document(tId)
 
-            val payload = hashMapOf<String, Any>(
-                "targetAnonId" to tId,
-                "operationId" to operationId,
-                "intentCreatedAtMs" to timestamp,
-                "expectedBaseGeneration" to 0,
-                "action" to "FOLLOW"
-            )
+            intentRef.set(mapOf(
+                "targetAnonymousId" to tId,
+                "action" to "FOLLOW",
+                "status" to "PENDING",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "timestamp" to FieldValue.serverTimestamp(),
+                "version" to 1
+            )).await()
 
-            functions.get().getHttpsCallable("processFollow").call(payload).await()
-            
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_CALLABLE_SUCCESS", mapOf("targetAnonymousId" to tId))
+            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_CREATED", mapOf("targetAnonymousId" to tId))
             Result.success(Unit)
         } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_CALLABLE_FAILED", mapOf("targetAnonymousId" to tId), e)
+            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_WRITE_FAILED", mapOf("targetAnonymousId" to tId), e)
             Result.failure(e)
         }
     }
@@ -1527,20 +1527,13 @@ open class UserRepository @Inject constructor(
             cancelFollowRetryTimer(cId, tId)
             InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
 
-            val timestamp = System.currentTimeMillis()
-            val operationId = "op_unfollow_${cId}_${tId}_${timestamp}"
+            val intentRef = usersCollection.document(cId)
+                .collection("private").document("intents")
+                .collection("follow").document(tId)
 
-            val payload = hashMapOf<String, Any>(
-                "targetAnonId" to tId,
-                "operationId" to operationId,
-                "intentCreatedAtMs" to timestamp,
-                "expectedBaseGeneration" to 0,
-                "action" to "UNFOLLOW"
-            )
+            intentRef.delete().await()
 
-            functions.get().getHttpsCallable("processFollow").call(payload).await()
-            
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "UNFOLLOW_CALLABLE_SUCCESS", mapOf("targetAnonymousId" to tId))
+            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_REMOVED", mapOf("targetAnonymousId" to tId))
             Result.success(Unit)
         } catch (e: Exception) {
             diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_REMOVE_FAILED", mapOf("targetAnonymousId" to tId), e)

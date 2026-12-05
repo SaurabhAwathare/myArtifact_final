@@ -62,9 +62,10 @@ class ReflectionPromptManager @Inject constructor(
      */
     suspend fun getPromptForBatch(
         userId: String,
-        batchNumber: Int
+        batchNumber: Int,
+        currentPromptId: String? = null
     ): PromptSelectionResult = withContext(Dispatchers.IO) {
-        promptRepository.getPromptForBatch(userId, batchNumber)
+        promptRepository.getPromptForBatch(userId, batchNumber, currentPromptId)
     }
 
     /**

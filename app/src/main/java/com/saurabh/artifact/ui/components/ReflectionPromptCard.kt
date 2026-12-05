@@ -52,12 +52,12 @@ fun ReflectionPromptCard(
             border = AssistChipDefaults.assistChipBorder(enabled = true),
             modifier = modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp)
+                .padding(vertical = 6.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
+                        .padding(16.dp)
                         .alpha(if (loading) 0.5f else 1f)
                 ) {
                     Row(
@@ -95,38 +95,44 @@ fun ReflectionPromptCard(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
                         text = currentPrompt?.question ?: "Finding the right question for you...",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    Button(
-                        onClick = { currentPrompt?.let { onUse(it.id, it.question) } },
-                        enabled = !loading && currentPrompt != null,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tintColor,
-                            contentColor = if (safetyLevel == SafetyLevel.LOW) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onTertiary
-                        ),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
                     ) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (safetyLevel == SafetyLevel.HIGH) "I hear you" else "Reflect on this",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Button(
+                            onClick = { currentPrompt?.let { onUse(it.id, it.question) } },
+                            enabled = !loading && currentPrompt != null,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tintColor,
+                                contentColor = if (safetyLevel == SafetyLevel.LOW) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onTertiary
+                            ),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (safetyLevel == SafetyLevel.HIGH) "I hear you" else "Reflect on this",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
                     }
                 }
 

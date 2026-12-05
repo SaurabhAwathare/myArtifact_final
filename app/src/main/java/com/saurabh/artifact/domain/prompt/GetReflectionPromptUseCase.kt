@@ -75,6 +75,7 @@ class GetReflectionPromptUseCase @Inject constructor(
     suspend fun getPromptForBatch(
         userId: String,
         batchNumber: Int,
+        currentPromptId: String? = null,
         emotion: String? = null,
         context: String? = null,
     ): SessionPromptResult = withContext(Dispatchers.Default) {
@@ -101,7 +102,8 @@ class GetReflectionPromptUseCase @Inject constructor(
 
         val selectionResult = reflectionPromptManager.getPromptForBatch(
             userId = userId,
-            batchNumber = batchNumber
+            batchNumber = batchNumber,
+            currentPromptId = currentPromptId
         )
 
         SessionPromptResult(

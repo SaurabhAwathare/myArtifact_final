@@ -136,14 +136,14 @@ class GetReflectionPromptUseCaseTest {
         val safetyResult = SafetyResult(level = SafetyLevel.LOW, isCrisis = false)
 
         every { safetyEvaluator.evaluate("") } returns safetyResult
-        coEvery { reflectionPromptManager.getPromptForBatch("user_123", 1) } returns selectionResult
+        coEvery { reflectionPromptManager.getPromptForBatch("user_123", 1, any()) } returns selectionResult
 
-        val result = useCase.getPromptForBatch("user_123", 1)
+        val result = useCase.getPromptForBatch("user_123", 1, currentPromptId = "B1_001")
 
         assertEquals(selectionResult, result.selectionResult)
         assertEquals(SafetyLevel.LOW, result.safetyLevel)
         assertEquals(false, result.isCrisis)
-        coVerify(exactly = 1) { reflectionPromptManager.getPromptForBatch("user_123", 1) }
+        coVerify(exactly = 1) { reflectionPromptManager.getPromptForBatch("user_123", 1, "B1_001") }
     }
 
     @Test
@@ -162,6 +162,6 @@ class GetReflectionPromptUseCaseTest {
         assertEquals(SafetyLevel.HIGH, result.safetyLevel)
         assertTrue(result.isCrisis)
 
-        coVerify(exactly = 0) { reflectionPromptManager.getPromptForBatch(any(), any()) }
+        coVerify(exactly = 0) { reflectionPromptManager.getPromptForBatch(any(), any(), any()) }
     }
 }

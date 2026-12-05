@@ -88,7 +88,11 @@ class PromptRepository @Inject constructor(
      * Excludes prompt IDs present in [UserConsumedPromptEntity] for that user.
      * Rejects missing or blank user ID explicitly.
      */
-    suspend fun getPromptForBatch(userId: String, batchNumber: Int): PromptSelectionResult = withContext(Dispatchers.IO) {
+    suspend fun getPromptForBatch(
+        userId: String,
+        batchNumber: Int,
+        currentPromptId: String? = null
+    ): PromptSelectionResult = withContext(Dispatchers.IO) {
         if (userId.isBlank()) {
             return@withContext PromptSelectionResult.Error(IllegalArgumentException("User ID must not be blank"))
         }
@@ -102,7 +106,12 @@ class PromptRepository @Inject constructor(
             )
         }
 
-        val entity = promptDao.get().getNextUnconsumedPromptInBatch(userId, batchNumber)
+        val entity = if (!currentPromptId.isNullOrBlank()) {
+            promptDao.get().getNextUnconsumedPromptInBatchAfter(userId, batchNumber, currentPromptId)
+                ?: promptDao.get().getNextUnconsumedPromptInBatch(userId, batchNumber)
+        } else {
+            promptDao.get().getNextUnconsumedPromptInBatch(userId, batchNumber)
+        }
         if (entity != null) {
             return@withContext PromptSelectionResult.Success(entity.toDomainModel(), batchNumber)
         }

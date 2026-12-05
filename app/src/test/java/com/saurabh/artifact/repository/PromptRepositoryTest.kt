@@ -156,6 +156,50 @@ class PromptRepositoryTest {
     }
 
     @Test
+    fun `getPromptForBatch with currentPromptId advances to next prompt in batch`() = runBlocking {
+        coEvery { promptDao.getPromptCount() } returns 10
+        val p2 = PromptEntity("B1_002", "Q2", PromptCategory.GENERAL, EmotionalTone.GENTLE, depthLevel = 1, batchNumber = 1)
+        coEvery { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 1, "B1_001") } returns p2
+
+        val result = repository.getPromptForBatch("user_123", 1, currentPromptId = "B1_001")
+
+        assertTrue(result is PromptSelectionResult.Success)
+        val success = result as PromptSelectionResult.Success
+        assertEquals("B1_002", success.prompt.id)
+        coVerify { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 1, "B1_001") }
+    }
+
+    @Test
+    fun `getPromptForBatch at end of batch wraps around to beginning`() = runBlocking {
+        coEvery { promptDao.getPromptCount() } returns 10
+        val p1 = PromptEntity("B1_001", "Q1", PromptCategory.GENERAL, EmotionalTone.GENTLE, depthLevel = 1, batchNumber = 1)
+        coEvery { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 1, "B1_003") } returns null
+        coEvery { promptDao.getNextUnconsumedPromptInBatch("user_123", 1) } returns p1
+
+        val result = repository.getPromptForBatch("user_123", 1, currentPromptId = "B1_003")
+
+        assertTrue(result is PromptSelectionResult.Success)
+        val success = result as PromptSelectionResult.Success
+        assertEquals("B1_001", success.prompt.id)
+        coVerify { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 1, "B1_003") }
+        coVerify { promptDao.getNextUnconsumedPromptInBatch("user_123", 1) }
+    }
+
+    @Test
+    fun `getPromptForBatch when only one unconsumed prompt remains retains same prompt`() = runBlocking {
+        coEvery { promptDao.getPromptCount() } returns 10
+        val p1 = PromptEntity("B1_001", "Q1", PromptCategory.GENERAL, EmotionalTone.GENTLE, depthLevel = 1, batchNumber = 1)
+        coEvery { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 1, "B1_001") } returns null
+        coEvery { promptDao.getNextUnconsumedPromptInBatch("user_123", 1) } returns p1
+
+        val result = repository.getPromptForBatch("user_123", 1, currentPromptId = "B1_001")
+
+        assertTrue(result is PromptSelectionResult.Success)
+        val success = result as PromptSelectionResult.Success
+        assertEquals("B1_001", success.prompt.id)
+    }
+
+    @Test
     fun `getPromptForBatch rejects blank userId and invalid batch numbers`() = runBlocking {
         val blankUserResult = repository.getPromptForBatch("", 1)
         assertTrue(blankUserResult is PromptSelectionResult.Error)

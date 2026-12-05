@@ -108,6 +108,22 @@ interface PromptDao {
     suspend fun getNextUnconsumedPromptInBatch(userId: String, batchNumber: Int): PromptEntity?
 
     @Query("""
+        SELECT * FROM prompts 
+        WHERE batchNumber = :batchNumber 
+          AND id NOT IN (SELECT promptId FROM user_consumed_prompts WHERE userId = :userId)
+          AND (
+            sectionIndex > (SELECT sectionIndex FROM prompts WHERE id = :currentPromptId)
+            OR (
+              sectionIndex = (SELECT sectionIndex FROM prompts WHERE id = :currentPromptId)
+              AND id > :currentPromptId
+            )
+          )
+        ORDER BY sectionIndex ASC, id ASC 
+        LIMIT 1
+    """)
+    suspend fun getNextUnconsumedPromptInBatchAfter(userId: String, batchNumber: Int, currentPromptId: String): PromptEntity?
+
+    @Query("""
         SELECT COUNT(*) FROM prompts 
         WHERE id NOT IN (SELECT promptId FROM user_consumed_prompts WHERE userId = :userId)
     """)
