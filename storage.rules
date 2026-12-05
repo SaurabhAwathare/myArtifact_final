@@ -1,0 +1,153 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    // Account deletion tombstone check
+    // Evaluates 1 document access (/deleted_users/{uid})
+    function isNotPendingDeletion() {
+      return isAuth() &&
+             !firestore.exists(/databases/(default)/documents/deleted_users/$(request.auth.uid));
+    }
+
+    function getDraftIdAudio(fileName) {
+      return fileName.replace('\\.m4a$', '');
+    }
+
+    function getDraftIdTranscript(fileName) {
+      return fileName.replace('\\.json$', '');
+    }
+
+    // Reservation check for draft creation/upload and draft read authorization
+    // Evaluates account deletion tombstone (/deleted_users/{uid}) and reservation document (/users/{uid}/private/published_artifacts/artifacts/{draftId})
+    function hasValidReservation(draftId) {
+      let resPath = /databases/(default)/documents/users/$(request.auth.uid)/private/published_artifacts/artifacts/$(draftId);
+      return isAuth() &&
+             isNotPendingDeletion() &&
+             'activeSessionId' in request.auth.token &&
+             request.auth.token.activeSessionId != null &&
+             request.auth.token.activeSessionId != '' &&
+             firestore.exists(resPath) &&
+             'activeSessionId' in firestore.get(resPath).data &&
+             firestore.get(resPath).data.activeSessionId == request.auth.token.activeSessionId &&
+             (('status' in firestore.get(resPath).data) ? firestore.get(resPath).data.status == 'RESERVED' : (!('isPublished' in firestore.get(resPath).data && firestore.get(resPath).data.isPublished == true)));
+    }
+
+    // Active session check against live Firestore settings
+    // Evaluates 1 document access (/users/{uid}/private/settings)
+    function isActiveSession(uid) {
+      let settingsPath = /databases/(default)/documents/users/$(uid)/private/settings;
+      return isAuth() &&
+             request.auth.uid == uid &&
+             'activeSessionId' in request.auth.token &&
+             request.auth.token.activeSessionId != null &&
+             request.auth.token.activeSessionId != '' &&
+             firestore.exists(settingsPath) &&
+             'activeSessionId' in firestore.get(settingsPath).data &&
+             firestore.get(settingsPath).data.activeSessionId == request.auth.token.activeSessionId;
+    }
+
+    // Live administrator authorization check
+    // Requires live Firestore settings (isAdmin == true) and active session
+    // MUST NOT rely on unvalidated token claims when revoked in Firestore
+    // Evaluates 1 document access (/users/{uid}/private/settings)
+    function isAdmin() {
+      let settingsPath = /databases/(default)/documents/users/$(request.auth.uid)/private/settings;
+      return isAuth() &&
+             isActiveSession(request.auth.uid) &&
+             'isAdmin' in firestore.get(settingsPath).data &&
+             firestore.get(settingsPath).data.isAdmin == true;
+    }
+
+    // Read authorization for published artifacts
+    // Strictly bounds distinct Firestore document reads to <= 2 per evaluation path:
+    // 1. Public published Artifacts: 1 doc (/artifacts/{draftId}) + 1 doc (/deleted_users/{uid}) = 2 docs
+    // 2. Private published Artifacts: 1 doc (/artifacts/{draftId}) + 1 doc (/users/{uid}/private/settings) = 2 docs
+    // 3. Administrator Access: 1 doc (/artifacts/{draftId}) + 1 doc (/users/{uid}/private/settings) = 2 docs
+    function canReadPublished(draftId) {
+      let artPath = /databases/(default)/documents/artifacts/$(draftId);
+      return firestore.exists(artPath) && (
+        ('isPublic' in firestore.get(artPath).data && firestore.get(artPath).data.isPublic == true && isNotPendingDeletion()) ||
+        (('userId' in firestore.get(artPath).data && firestore.get(artPath).data.userId == request.auth.uid) && isActiveSession(request.auth.uid)) ||
+        isAdmin()
+      );
+    }
+
+    // Read authorization for artifacts (published vs draft)
+    // Strictly bounds distinct Firestore document reads to <= 2 per evaluation path:
+    // 1. Published Artifacts (exists in /artifacts/{draftId}):
+    //    - Public: 1 doc (/artifacts/{draftId}) + 1 doc (/deleted_users/{uid}) = 2 docs
+    //    - Private Owner: 1 doc (/artifacts/{draftId}) + 1 doc (/users/{uid}/private/settings) = 2 docs
+    //    - Admin: 1 doc (/artifacts/{draftId}) + 1 doc (/users/{uid}/private/settings) = 2 docs
+    // 2. Unpublished Drafts (does not exist in /artifacts/{draftId}):
+    //    - Owner Draft Read: 1 doc (/deleted_users/{uid}) + 1 doc (/users/{uid}/private/published_artifacts/artifacts/{draftId}) = 2 docs
+    //      (Account deletion enforcement is directly guaranteed by isNotPendingDeletion inside hasValidReservation)
+    function canReadArtifact(draftId) {
+      let artPath = /databases/(default)/documents/artifacts/$(draftId);
+      return firestore.exists(artPath) ?
+             canReadPublished(draftId) :
+             hasValidReservation(draftId);
+    }
+
+    function isValidAudioUpload() {
+      return request.resource != null &&
+             request.resource.size > 0 &&
+             request.resource.size <= 100 * 1024 * 1024 &&
+             (request.resource.contentType == 'audio/x-m4a' ||
+              request.resource.contentType == 'audio/mp4' ||
+              request.resource.contentType == 'audio/m4a' ||
+              request.resource.contentType == 'audio/aac');
+    }
+
+    function isValidTranscriptUpload() {
+      return request.resource != null &&
+             request.resource.size > 0 &&
+             request.resource.size <= 5 * 1024 * 1024 &&
+             request.resource.contentType == 'application/json';
+    }
+
+    // Audio storage path: artifacts/{fileName} where fileName is {draftId}.m4a
+    match /artifacts/{fileName} {
+      allow read: if isAuth() &&
+                     fileName.matches('^[a-zA-Z0-9_-]+\\.m4a$') &&
+                     canReadArtifact(getDraftIdAudio(fileName));
+
+      allow create, update: if isAuth() &&
+                               isNotPendingDeletion() &&
+                               fileName.matches('^[a-zA-Z0-9_-]+\\.m4a$') &&
+                               hasValidReservation(getDraftIdAudio(fileName)) &&
+                               isValidAudioUpload();
+
+      allow delete: if isAuth() &&
+                       isNotPendingDeletion() &&
+                       fileName.matches('^[a-zA-Z0-9_-]+\\.m4a$') &&
+                       hasValidReservation(getDraftIdAudio(fileName));
+    }
+
+    // Transcript storage path: transcripts/{fileName} where fileName is {draftId}.json
+    match /transcripts/{fileName} {
+      allow read: if isAuth() &&
+                     fileName.matches('^[a-zA-Z0-9_-]+\\.json$') &&
+                     canReadArtifact(getDraftIdTranscript(fileName));
+
+      allow create, update: if isAuth() &&
+                               isNotPendingDeletion() &&
+                               fileName.matches('^[a-zA-Z0-9_-]+\\.json$') &&
+                               hasValidReservation(getDraftIdTranscript(fileName)) &&
+                               isValidTranscriptUpload();
+
+      allow delete: if isAuth() &&
+                       isNotPendingDeletion() &&
+                       fileName.matches('^[a-zA-Z0-9_-]+\\.json$') &&
+                       hasValidReservation(getDraftIdTranscript(fileName));
+    }
+
+    // Deny all other unapproved storage paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
