@@ -1359,6 +1359,7 @@ class UserRepositoryTest {
         every { snapshot.getString("sigil") } returns "sigil_a"
         every { snapshot.getString("sigilSeed") } returns "seed_a"
         every { snapshot.getString("sigilColor") } returns "#FFD700"
+        every { snapshot.getString("bio") } returns "Listening quietly at dawn."
         every { snapshot.getLong(any()) } returns 5L
         every { snapshot.get("avatarConfig") } returns null
 
@@ -1367,6 +1368,7 @@ class UserRepositoryTest {
         assertNotNull(emittedUser)
         assertEquals(personaId, emittedUser?.id)
         assertEquals("Alice", emittedUser?.anonymousName)
+        assertEquals("Listening quietly at dawn.", emittedUser?.bio)
         assertEquals(AvatarConfiguration.DEFAULT, emittedUser?.avatarConfig)
 
         job.cancel()

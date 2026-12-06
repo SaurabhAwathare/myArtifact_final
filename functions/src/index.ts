@@ -22,6 +22,7 @@ import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
 import { processNotificationDelivery, recoverExpiredNotificationLeases } from "./notification_delivery";
 import { resolveAvatarConfiguration } from "./util/validation/avatar";
+import { normalizePublicBio } from "./util/validation/bio";
 import { aggregatePlayEventTx } from "./play_aggregation";
 import { aggregateSavedArtifactTx } from "./saved_aggregation";
 import { runPlayReconciliationScanner } from "./play_reconciliation_scanner";
@@ -1742,6 +1743,7 @@ export const onUserProfileUpdated = functions
       : 0;
 
     const resolvedAvatarConfig = resolveAvatarConfiguration(newData.avatarConfig);
+    const normalizedBio = normalizePublicBio(newData.bio);
 
     const profileData = {
       id: anonymousId,
@@ -1750,6 +1752,7 @@ export const onUserProfileUpdated = functions
       sigilSeed: newData.sigilSeed || "",
       sigilColor: newData.sigilColor || "#FFD700",
       sigilConfig: newData.sigilConfig || {},
+      bio: normalizedBio,
       resonanceInCount: newData.resonanceInCount || 0,
       resonanceOutCount: newData.resonanceOutCount || 0,
       followersCount: newData.followersCount || 0,
@@ -5119,6 +5122,7 @@ export const getPublicResonators = functions
               anonymousSigil: pData.sigil || "",
               sigilSeed: pData.sigilSeed || "",
               sigilColor: pData.sigilColor || "#FFD700",
+              bio: normalizePublicBio(pData.bio),
               artifactsCount: pData.artifactsCount || 0,
               resonanceInCount: pData.resonanceInCount || 0,
               followersCount: pData.followersCount || 0,

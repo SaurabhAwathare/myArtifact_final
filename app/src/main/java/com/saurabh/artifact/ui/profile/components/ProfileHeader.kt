@@ -5,11 +5,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -18,20 +25,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.saurabh.artifact.model.User
-import com.saurabh.artifact.ui.components.ArtifactAvatar
-import com.saurabh.artifact.ui.theme.ArtifactTheme
-import com.saurabh.artifact.model.avatar.AvatarConfiguration
 import com.saurabh.artifact.model.SigilConfig
+import com.saurabh.artifact.model.User
+import com.saurabh.artifact.model.avatar.AvatarConfiguration
+import com.saurabh.artifact.ui.components.ArtifactAvatar
 import com.saurabh.artifact.ui.components.state.LoadingPlaceholder
+import com.saurabh.artifact.ui.theme.ArtifactTheme
+import com.saurabh.artifact.ui.theme.GoldAura400
+import com.saurabh.artifact.ui.theme.GoldAura500
+import com.saurabh.artifact.ui.theme.Obsidian950
 import com.saurabh.artifact.ui.theme.Spacing
 
 /**
- * Refined ProfileHeader adhering to Stage 3.10.4 visual hierarchy and interaction requirements:
- * - Sigil (64dp interactive/accessible) and anonymous name + handle arranged with clear visual breathing room.
- * - Profile description / bio supported when present with calm, readable typography.
- * - Follow / Resonate button satisfying 48dp minimum interactive touch target requirement.
- * - Clear distinction and spacing between identity information and statistics row.
+ * Refined ProfileHeader adhering to Stage 3.10.4 + Profile Header & Public Bio Stage 1 requirements:
+ * - Avatar (80dp interactive/accessible) and anonymous name arranged with clear visual breathing room.
+ * - Username and compact Follow/Following pill arranged via FlowRow for natural side-by-side placement and wrapping.
+ * - Public bio limited to 3 lines with ellipsis and restrained typography; owner Edit/Add bio affordances with >= 48dp touch targets.
+ * - Follow / Following pill satisfying 48dp minimum interactive touch target requirement.
  * - Stats (Artifacts, Following, Resonators) evenly spaced with 48dp touch targets.
  */
 @Composable
@@ -45,7 +55,9 @@ fun ProfileHeader(
     modifier: Modifier = Modifier,
     onResonatorsClick: () -> Unit = {},
     onResonatingClick: () -> Unit = {},
+    onEditBioClick: () -> Unit = {},
     isLoading: Boolean = false,
+    isActionLoading: Boolean = false,
 ) {
     Column(
         modifier = modifier
@@ -53,17 +65,17 @@ fun ProfileHeader(
             .padding(horizontal = 20.dp, vertical = Spacing.Medium),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Top Row: Sigil on the left, Profile Name, Handle & Actions on the right
+        // Top Row: Avatar on the left, Profile Name & Compact Follow Pill on the right
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Start
         ) {
             val isSigilEditable = isSelf && !isLoading && user != null
-            // Sigil (Compact size 64.dp, minimum 48dp touch target satisfied)
+            // Avatar (80.dp size, minimum 48dp touch target satisfied)
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(80.dp)
                     .then(
                         if (isSigilEditable) {
                             Modifier
@@ -83,14 +95,15 @@ fun ProfileHeader(
             ) {
                 if (isLoading || user == null) {
                     LoadingPlaceholder(
-                        height = 64.dp,
-                        width = Modifier.size(64.dp),
+                        modifier = Modifier.testTag("profile_avatar_loading_placeholder"),
+                        height = 80.dp,
+                        width = Modifier.size(80.dp),
                         shape = CircleShape
                     )
                 } else {
                     ArtifactAvatar(
                         config = user.avatarConfig ?: AvatarConfiguration.DEFAULT,
-                        size = 64.dp,
+                        size = 80.dp,
                         contentDescription = "User avatar"
                     )
                 }
@@ -98,10 +111,14 @@ fun ProfileHeader(
 
             Spacer(modifier = Modifier.width(Spacing.Medium))
 
-            // Username, Handle and Follow button column
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
+            // Username and Follow/Following pill in a responsive FlowRow
+            FlowRow(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("profile_header_identity_flow"),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                verticalArrangement = Arrangement.spacedBy(Spacing.ExtraSmall),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 if (isLoading || user == null) {
                     LoadingPlaceholder(
@@ -115,50 +132,72 @@ fun ProfileHeader(
                         style = ArtifactTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = ArtifactTheme.colors.onSurfaceMain,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("profile_header_username")
                     )
                 }
 
                 if (!isSelf) {
-                    Spacer(modifier = Modifier.height(Spacing.Small))
-                    Button(
-                        onClick = onResonateClick,
-                        enabled = !isLoading && user != null,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isResonating) ArtifactTheme.colors.surfaceHearth else MaterialTheme.colorScheme.primary,
-                            contentColor = if (isResonating) ArtifactTheme.colors.onSurfaceMain else MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = ArtifactTheme.colors.surfaceHearth.copy(alpha = 0.5f),
-                            disabledContentColor = ArtifactTheme.colors.onSurfaceMuted.copy(alpha = 0.5f)
-                        ),
-                        border = if (isResonating) BorderStroke(1.dp, ArtifactTheme.colors.waveformInactive) else null,
-                        shape = MaterialTheme.shapes.medium,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 88.dp, minHeight = 48.dp)
-                    ) {
-                        Text(
-                            text = if (isResonating) "Following" else "Follow",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    ProfileFollowPill(
+                        isResonating = isResonating,
+                        isLoading = isLoading,
+                        isActionLoading = isActionLoading,
+                        hasUser = user != null,
+                        onClick = onResonateClick
+                    )
                 }
             }
         }
 
-        // Profile Description / Bio (if present)
-        val bio = user?.bio?.takeIf { it.isNotBlank() }
-        if (bio != null) {
-            Spacer(modifier = Modifier.height(Spacing.Medium))
-            Text(
-                text = bio,
-                style = ArtifactTheme.typography.bodyMedium,
-                color = ArtifactTheme.colors.onSurfaceMain.copy(alpha = 0.85f),
-                lineHeight = 20.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.ExtraSmall)
-            )
+        // Public Bio Section (hidden while loading or unresolved)
+        if (!isLoading && user != null) {
+            val bio = user.bio.trim().takeIf { it.isNotEmpty() }
+            if (bio != null) {
+                Spacer(modifier = Modifier.height(Spacing.Medium))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.ExtraSmall),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Text(
+                        text = bio,
+                        style = ArtifactTheme.typography.bodySmall,
+                        color = ArtifactTheme.colors.onSurfaceMuted,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_bio_text")
+                    )
+
+                    if (isSelf) {
+                        Spacer(modifier = Modifier.height(Spacing.ExtraSmall))
+                        BioActionChip(
+                            label = "Edit bio",
+                            icon = Icons.Rounded.Edit,
+                            onClick = onEditBioClick,
+                            testTag = "profile_bio_edit_button"
+                        )
+                    }
+                }
+            } else if (isSelf) {
+                Spacer(modifier = Modifier.height(Spacing.Small))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.ExtraSmall),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    BioActionChip(
+                        label = "Add bio",
+                        icon = Icons.Rounded.Add,
+                        onClick = onEditBioClick,
+                        testTag = "profile_bio_add_button"
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(Spacing.Large))
@@ -195,16 +234,165 @@ fun ProfileHeader(
                     onClick = null
                 )
                 StatItem(
-                    label = "following", 
+                    label = "following",
                     displayValue = followingCount.toString(),
                     onClick = onResonatingClick,
                     enabled = isSelf
                 )
                 StatItem(
-                    label = "resonators", 
+                    label = "resonators",
                     displayValue = resonatorsCount.toString(),
                     onClick = onResonatorsClick,
                     enabled = isSelf
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileFollowPill(
+    isResonating: Boolean,
+    isLoading: Boolean,
+    isActionLoading: Boolean,
+    hasUser: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val enabled = !isLoading && !isActionLoading && hasUser
+    val showActionProgress = isActionLoading && !isLoading && hasUser
+
+    val containerColor = when {
+        enabled && isResonating -> GoldAura400.copy(alpha = 0.12f)
+        enabled && !isResonating -> GoldAura500
+        showActionProgress && isResonating -> GoldAura400.copy(alpha = 0.12f)
+        showActionProgress -> GoldAura500.copy(alpha = 0.7f)
+        else -> ArtifactTheme.colors.surfaceHearth.copy(alpha = 0.5f)
+    }
+
+    val contentColor = when {
+        enabled && isResonating -> GoldAura400
+        enabled && !isResonating -> Obsidian950
+        showActionProgress && isResonating -> GoldAura400.copy(alpha = 0.85f)
+        showActionProgress -> Obsidian950.copy(alpha = 0.85f)
+        else -> ArtifactTheme.colors.onSurfaceMuted.copy(alpha = 0.5f)
+    }
+
+    val border = if (isResonating && !isLoading && hasUser) {
+        BorderStroke(1.dp, GoldAura400.copy(alpha = 0.30f))
+    } else {
+        null
+    }
+
+    val label = if (isResonating) "Following" else "Follow"
+    val clickLabel = if (isResonating) "Unfollow" else "Follow"
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
+            .semantics(mergeDescendants = true) {}
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = clickLabel,
+                onClick = onClick
+            )
+            .testTag("profile_follow_button"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = contentColor,
+            border = border
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(
+                    horizontal = if (isResonating || showActionProgress) 12.dp else 14.dp,
+                    vertical = 6.dp
+                )
+            ) {
+                if (showActionProgress) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .testTag("profile_follow_action_progress"),
+                        color = contentColor,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                } else if (isResonating) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .testTag("profile_following_check_icon")
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BioActionChip(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(CircleShape)
+            .semantics(mergeDescendants = true) {}
+            .clickable(
+                role = Role.Button,
+                onClickLabel = label,
+                onClick = onClick
+            )
+            .testTag(testTag),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = ArtifactTheme.colors.surfaceHearth,
+            border = BorderStroke(1.dp, ArtifactTheme.colors.waveformInactive)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = ArtifactTheme.colors.goldAura,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = label,
+                    style = ArtifactTheme.typography.labelMedium,
+                    color = ArtifactTheme.colors.onSurfaceMain,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -252,7 +440,7 @@ private fun StatItem(
     }
 }
 
-@Preview(name = "Own Profile Header")
+@Preview(name = "Own Profile Header - With Bio")
 @Composable
 private fun ProfileHeaderSelfPreview() {
     ArtifactTheme {
@@ -262,6 +450,30 @@ private fun ProfileHeaderSelfPreview() {
                     anonymousName = "Quiet Wanderer",
                     anonymousSigil = "PHX-77",
                     bio = "Listening to the echoes of dawn across the quiet valley.",
+                    artifactsCount = 12,
+                    followingCount = 4,
+                    followersCount = 28
+                ),
+                sigilConfig = SigilConfig(seed = "sample"),
+                isSelf = true,
+                isResonating = false,
+                onResonateClick = {},
+                onEditClick = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Own Profile Header - Empty Bio")
+@Composable
+private fun ProfileHeaderSelfEmptyBioPreview() {
+    ArtifactTheme {
+        Surface(color = ArtifactTheme.colors.surfaceLoom) {
+            ProfileHeader(
+                user = User(
+                    anonymousName = "Quiet Wanderer",
+                    anonymousSigil = "PHX-77",
+                    bio = "",
                     artifactsCount = 12,
                     followingCount = 4,
                     followersCount = 28
@@ -337,6 +549,55 @@ private fun ProfileHeaderLoadingPreview() {
                 onResonateClick = {},
                 onEditClick = {},
                 isLoading = true
+            )
+        }
+    }
+}
+
+@Preview(name = "External Profile Header - Narrow 320dp", widthDp = 320)
+@Composable
+private fun ProfileHeaderNarrowPreview() {
+    ArtifactTheme {
+        Surface(color = ArtifactTheme.colors.surfaceLoom) {
+            ProfileHeader(
+                user = User(
+                    anonymousName = "Luminous Spirit of the Valley",
+                    anonymousSigil = "LUM-09",
+                    bio = "Archiving ambient thoughts and rainy morning echoes.",
+                    artifactsCount = 5,
+                    followingCount = 2,
+                    followersCount = 20
+                ),
+                sigilConfig = SigilConfig(seed = "luminous"),
+                isSelf = false,
+                isResonating = true,
+                onResonateClick = {},
+                onEditClick = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "External Profile Header - Action Loading")
+@Composable
+private fun ProfileHeaderActionLoadingPreview() {
+    ArtifactTheme {
+        Surface(color = ArtifactTheme.colors.surfaceLoom) {
+            ProfileHeader(
+                user = User(
+                    anonymousName = "Luminous Spirit",
+                    anonymousSigil = "LUM-09",
+                    bio = "Archiving ambient thoughts and rainy morning echoes.",
+                    artifactsCount = 5,
+                    followingCount = 2,
+                    followersCount = 20
+                ),
+                sigilConfig = SigilConfig(seed = "luminous"),
+                isSelf = false,
+                isResonating = true,
+                onResonateClick = {},
+                onEditClick = {},
+                isActionLoading = true
             )
         }
     }

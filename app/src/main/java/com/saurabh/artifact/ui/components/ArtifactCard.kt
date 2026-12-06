@@ -266,7 +266,7 @@ fun ArtifactCard(
                             ) {
                                 ArtifactAvatar(
                                     config = resolvedIdentity.avatarConfig,
-                                    size = 32.dp
+                                    size = 48.dp
                                 )
                                 
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -623,7 +623,7 @@ private fun LightweightArtifactCard(
                 ) {
                     ArtifactAvatar(
                         config = resolvedIdentity.avatarConfig,
-                        size = 32.dp
+                        size = 48.dp
                     )
                     
                     Spacer(modifier = Modifier.width(12.dp))

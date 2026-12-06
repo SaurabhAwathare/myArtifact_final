@@ -18,6 +18,44 @@ import androidx.paging.compose.itemKey
 import com.saurabh.artifact.model.Artifact
 import com.saurabh.artifact.model.User
 
+internal fun resolveReliableViewedUid(
+    explicitUid: String?,
+    creatorProfile: User?
+): String? {
+    val explicit = explicitUid?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("usr_") }
+    if (explicit != null) return explicit
+
+    val profile = creatorProfile ?: return null
+    val profileId = profile.id.trim()
+    if (profileId.isBlank() || profileId.startsWith("usr_")) return null
+
+    val profilePersonaId = profile.anonymousId.trim()
+    if (profilePersonaId.isNotBlank() && profileId == profilePersonaId) return null
+
+    return profileId
+}
+
+internal fun doesArtifactBelongToProfile(
+    artifact: Artifact,
+    viewedPersonaId: String?,
+    viewedUid: String?
+): Boolean {
+    val normalizedPersonaId = viewedPersonaId?.trim()?.takeIf { it.isNotBlank() }
+    val normalizedUid = viewedUid?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("usr_") }
+
+    val artifactPersonaId = artifact.author.anonymousId.trim()
+    val matchesPersona = normalizedPersonaId != null &&
+        artifactPersonaId.isNotBlank() &&
+        artifactPersonaId == normalizedPersonaId
+
+    val artifactUid = artifact.userId.trim()
+    val matchesUid = normalizedUid != null &&
+        artifactUid.isNotBlank() &&
+        artifactUid == normalizedUid
+
+    return matchesPersona || matchesUid
+}
+
 fun LazyListScope.userArtifactsList(
     artifacts: List<Artifact>,
     currentlyPlayingArtifact: Artifact?,
@@ -38,8 +76,18 @@ fun LazyListScope.userArtifactsList(
     isLoadingMore: Boolean = false,
     hasMore: Boolean = false,
     creatorProfile: User? = null,
-    creatorProfiles: Map<String, User> = emptyMap()
+    creatorProfiles: Map<String, User> = emptyMap(),
+    viewedPersonaId: String? = null,
+    viewedUid: String? = null,
+    isPublishedList: Boolean = false
 ) {
+    val effectiveViewedPersonaId = viewedPersonaId?.trim()?.takeIf { it.isNotBlank() }
+        ?: creatorProfile?.anonymousId?.trim()?.takeIf { it.isNotBlank() }
+    val effectiveViewedUid = resolveReliableViewedUid(
+        explicitUid = viewedUid,
+        creatorProfile = creatorProfile
+    )
+
     if (artifacts.isNotEmpty()) {
         items(artifacts, key = { it.id }) { artifact ->
             val index = artifacts.indexOf(artifact)
@@ -57,9 +105,21 @@ fun LazyListScope.userArtifactsList(
                     if (isCurrent && duration > 0) currentPosition.toFloat() / duration else 0f 
                 }
             }
-            val effectiveCreatorProfile = creatorProfiles[artifact.userId]
+            val mappedCreatorProfile = creatorProfiles[artifact.userId]
                 ?: creatorProfiles[artifact.author.anonymousId]
-                ?: creatorProfile
+            val effectiveCreatorProfile = mappedCreatorProfile ?: creatorProfile?.takeIf { profile ->
+                doesArtifactBelongToProfile(
+                    artifact = artifact,
+                    viewedPersonaId = profile.anonymousId,
+                    viewedUid = resolveReliableViewedUid(explicitUid = null, creatorProfile = profile)
+                )
+            }
+            val belongsToViewedProfile = (isPublishedList && isSelf) ||
+                doesArtifactBelongToProfile(
+                    artifact = artifact,
+                    viewedPersonaId = effectiveViewedPersonaId,
+                    viewedUid = effectiveViewedUid
+                )
 
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 ProfileArtifactCard(
@@ -75,7 +135,8 @@ fun LazyListScope.userArtifactsList(
                     onDelete = { onDelete(artifact) },
                     onUnsave = { onSaveClick(artifact) },
                     onResonatorsCountClick = onResonatorsCountClick?.let { cb -> { cb(artifact) } },
-                    creatorProfile = effectiveCreatorProfile
+                    creatorProfile = effectiveCreatorProfile,
+                    showCreatorIdentity = !belongsToViewedProfile
                 )
             }
         }
@@ -132,8 +193,18 @@ fun LazyListScope.userArtifactsList(
     emptyMessage: String? = null,
     onResonatorsCountClick: ((Artifact) -> Unit)? = null,
     creatorProfile: User? = null,
-    creatorProfiles: Map<String, User> = emptyMap()
+    creatorProfiles: Map<String, User> = emptyMap(),
+    viewedPersonaId: String? = null,
+    viewedUid: String? = null,
+    isPublishedList: Boolean = false
 ) {
+    val effectiveViewedPersonaId = viewedPersonaId?.trim()?.takeIf { it.isNotBlank() }
+        ?: creatorProfile?.anonymousId?.trim()?.takeIf { it.isNotBlank() }
+    val effectiveViewedUid = resolveReliableViewedUid(
+        explicitUid = viewedUid,
+        creatorProfile = creatorProfile
+    )
+
     if (artifacts.itemCount > 0) {
         items(
             count = artifacts.itemCount,
@@ -149,9 +220,21 @@ fun LazyListScope.userArtifactsList(
                     if (isCurrent && duration > 0) currentPosition.toFloat() / duration else 0f 
                 }
             }
-            val effectiveCreatorProfile = creatorProfiles[artifact.userId]
+            val mappedCreatorProfile = creatorProfiles[artifact.userId]
                 ?: creatorProfiles[artifact.author.anonymousId]
-                ?: creatorProfile
+            val effectiveCreatorProfile = mappedCreatorProfile ?: creatorProfile?.takeIf { profile ->
+                doesArtifactBelongToProfile(
+                    artifact = artifact,
+                    viewedPersonaId = profile.anonymousId,
+                    viewedUid = resolveReliableViewedUid(explicitUid = null, creatorProfile = profile)
+                )
+            }
+            val belongsToViewedProfile = (isPublishedList && isSelf) ||
+                doesArtifactBelongToProfile(
+                    artifact = artifact,
+                    viewedPersonaId = effectiveViewedPersonaId,
+                    viewedUid = effectiveViewedUid
+                )
 
             Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                 ProfileArtifactCard(
@@ -167,7 +250,8 @@ fun LazyListScope.userArtifactsList(
                     onDelete = { onDelete(artifact) },
                     onUnsave = { onSaveClick(artifact) },
                     onResonatorsCountClick = onResonatorsCountClick?.let { cb -> { cb(artifact) } },
-                    creatorProfile = effectiveCreatorProfile
+                    creatorProfile = effectiveCreatorProfile,
+                    showCreatorIdentity = !belongsToViewedProfile
                 )
             }
         }

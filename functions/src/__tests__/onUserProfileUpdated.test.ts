@@ -551,5 +551,242 @@ describe("onUserProfileUpdated - Phase 1 Public Profile Sync", () => {
     expect(profile.privateSettings).toBeUndefined();
     expect(profile.email).toBeUndefined();
   });
+
+  it("18. Bio projection: bio projects to profiles/{anonymousId}.bio and preserves other fields on bio-only update", async () => {
+    const uid = "user_bio_1";
+    const anonId = "persona_bio_1";
+
+    docStore.set(`profiles/${anonId}`, {
+      id: anonId,
+      name: "Quiet Listener",
+      sigil: "sigil_moon",
+      sigilColor: "#112233",
+      bio: "",
+      identityVersion: 1,
+      updatedAt: { toMillis: () => 1000 },
+    });
+
+    const change = createFakeChange(
+      { anonymousId: anonId, anonymousName: "Quiet Listener", bio: "" },
+      {
+        anonymousId: anonId,
+        anonymousName: "Quiet Listener",
+        anonymousSigil: "sigil_moon",
+        sigilColor: "#112233",
+        bio: "Listening to night rain.",
+        identityMetadata: { identityResetVersion: 1 },
+      },
+      2000
+    );
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+    await wrapped(change, { params: { uid } });
+
+    const profile = docStore.get(`profiles/${anonId}`);
+    expect(profile.bio).toBe("Listening to night rain.");
+    expect(profile.name).toBe("Quiet Listener");
+    expect(profile.sigil).toBe("sigil_moon");
+    expect(profile.updatedAt.toMillis()).toBe(2000);
+  });
+
+  it("19. Bio removal: empty string clears public profile bio", async () => {
+    const uid = "user_bio_remove";
+    const anonId = "persona_bio_remove";
+
+    docStore.set(`profiles/${anonId}`, {
+      id: anonId,
+      name: "Quiet Listener",
+      bio: "Old bio text",
+      identityVersion: 1,
+      updatedAt: { toMillis: () => 1000 },
+    });
+
+    const change = createFakeChange(
+      { anonymousId: anonId, anonymousName: "Quiet Listener", bio: "Old bio text" },
+      {
+        anonymousId: anonId,
+        anonymousName: "Quiet Listener",
+        bio: "",
+        identityMetadata: { identityResetVersion: 1 },
+      },
+      2500
+    );
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+    await wrapped(change, { params: { uid } });
+
+    const profile = docStore.get(`profiles/${anonId}`);
+    expect(profile.bio).toBe("");
+    expect(profile.updatedAt.toMillis()).toBe(2500);
+  });
+
+  it("20. Missing bio fallback: legacy users without bio normalize to empty string", async () => {
+    const uid = "user_bio_legacy";
+    const anonId = "persona_bio_legacy";
+
+    const change = createFakeChange(null, {
+      anonymousId: anonId,
+      anonymousName: "Legacy Listener",
+      identityMetadata: { identityResetVersion: 1 },
+    }, 1000);
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+    await wrapped(change, { params: { uid } });
+
+    const profile = docStore.get(`profiles/${anonId}`);
+    expect(profile.bio).toBe("");
+  });
+
+  it("21. Bio whitespace normalization: trims leading/trailing whitespace and normalizes whitespace-only to empty", async () => {
+    const uid = "user_bio_ws";
+    const anonId = "persona_bio_ws";
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+
+    await wrapped(
+      createFakeChange(null, {
+        anonymousId: anonId,
+        anonymousName: "Trimmed Listener",
+        bio: "   \n  Morning fog over hills. \t  ",
+        identityMetadata: { identityResetVersion: 1 },
+      }, 1000),
+      { params: { uid } }
+    );
+
+    expect(docStore.get(`profiles/${anonId}`).bio).toBe("Morning fog over hills.");
+
+    await wrapped(
+      createFakeChange(
+        { anonymousId: anonId, bio: "Morning fog over hills." },
+        {
+          anonymousId: anonId,
+          anonymousName: "Trimmed Listener",
+          bio: "   \n\t   ",
+          identityMetadata: { identityResetVersion: 1 },
+        },
+        2000
+      ),
+      { params: { uid } }
+    );
+
+    expect(docStore.get(`profiles/${anonId}`).bio).toBe("");
+  });
+
+  it("22. Bio max length enforcement: truncates over-160-char bio safely without splitting surrogate pairs", async () => {
+    const uid = "user_bio_len";
+    const anonId = "persona_bio_len";
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+
+    const overLimitAscii = "a".repeat(180);
+    await wrapped(
+      createFakeChange(null, {
+        anonymousId: anonId,
+        anonymousName: "Long Bio",
+        bio: overLimitAscii,
+        identityMetadata: { identityResetVersion: 1 },
+      }, 1000),
+      { params: { uid } }
+    );
+
+    expect(docStore.get(`profiles/${anonId}`).bio).toBe("a".repeat(160));
+    expect(docStore.get(`profiles/${anonId}`).bio.length).toBe(160);
+
+    // 159 ASCII chars + 2-unit emoji ("🌅") = 161 UTF-16 code units; must not leave orphaned high surrogate
+    const emojiBoundary = "b".repeat(159) + "🌅";
+    await wrapped(
+      createFakeChange(null, {
+        anonymousId: anonId,
+        anonymousName: "Emoji Boundary",
+        bio: emojiBoundary,
+        identityMetadata: { identityResetVersion: 1 },
+      }, 2000),
+      { params: { uid } }
+    );
+
+    const boundaryBio = docStore.get(`profiles/${anonId}`).bio;
+    expect(boundaryBio).toBe("b".repeat(159));
+    expect(boundaryBio.length).toBe(159);
+  });
+
+  it("23. Bio Unicode preservation: preserves CJK, Devanagari, accented Latin, and emojis", async () => {
+    const uid = "user_bio_unicode";
+    const anonId = "persona_bio_unicode";
+    const unicodeBio = "夜明けの静けさ — 🌅✨ शांति और ध्वनि! Café, naïve & résumé.";
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+    await wrapped(
+      createFakeChange(null, {
+        anonymousId: anonId,
+        anonymousName: "Unicode Listener",
+        bio: `  ${unicodeBio}  `,
+        identityMetadata: { identityResetVersion: 1 },
+      }, 1000),
+      { params: { uid } }
+    );
+
+    expect(docStore.get(`profiles/${anonId}`).bio).toBe(unicodeBio);
+  });
+
+  it("24. Bio privacy: private user fields remain excluded when bio is projected", async () => {
+    const uid = "user_bio_privacy";
+    const anonId = "persona_bio_privacy";
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+    await wrapped(
+      createFakeChange(null, {
+        anonymousId: anonId,
+        anonymousName: "Private Check",
+        bio: "Public bio only.",
+        email: "hidden@example.com",
+        realName: "Hidden Name",
+        fcmToken: "secret_token",
+        isAdmin: true,
+        accountStatus: "ACTIVE",
+        identityMetadata: { identityResetVersion: 1 },
+      }, 1000),
+      { params: { uid } }
+    );
+
+    const profile = docStore.get(`profiles/${anonId}`);
+    expect(profile.bio).toBe("Public bio only.");
+    expect(profile.email).toBeUndefined();
+    expect(profile.realName).toBeUndefined();
+    expect(profile.fcmToken).toBeUndefined();
+    expect(profile.isAdmin).toBeUndefined();
+    expect(profile.accountStatus).toBeUndefined();
+  });
+
+  it("25. Bio stale-write protection: older bio update cannot overwrite newer profile bio", async () => {
+    const uid = "user_bio_stale";
+    const anonId = "persona_bio_stale";
+
+    docStore.set(`profiles/${anonId}`, {
+      id: anonId,
+      name: "Current Listener",
+      bio: "Newer authoritative bio",
+      identityVersion: 1,
+      updatedAt: { toMillis: () => 5000 },
+    });
+
+    const wrapped = testEnv.wrap(myFunctions.onUserProfileUpdated);
+    await wrapped(
+      createFakeChange(
+        { anonymousId: anonId, bio: "Old bio" },
+        {
+          anonymousId: anonId,
+          anonymousName: "Current Listener",
+          bio: "Stale older bio",
+          identityMetadata: { identityResetVersion: 1 },
+        },
+        3000
+      ),
+      { params: { uid } }
+    );
+
+    const profile = docStore.get(`profiles/${anonId}`);
+    expect(profile.bio).toBe("Newer authoritative bio");
+    expect(profile.updatedAt.toMillis()).toBe(5000);
+  });
 });
+
 

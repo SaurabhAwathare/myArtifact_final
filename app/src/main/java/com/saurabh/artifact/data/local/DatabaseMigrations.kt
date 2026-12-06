@@ -385,6 +385,18 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Migration 85 -> 86: Public Profile Bio Persistence in Local User Cache.
+     * Adds 'bio' TEXT column with NOT NULL DEFAULT '' to 'current_user_profile' table
+     * so owner and cached public profile bios survive offline/cache reconstruction while
+     * existing legacy profile rows receive an empty string default.
+     */
+    val MIGRATION_85_86 = object : Migration(85, 86) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `current_user_profile` ADD COLUMN `bio` TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
     val ALL_MIGRATIONS = arrayOf<Migration>(
         MIGRATION_60_61,
         MIGRATION_61_62,
@@ -403,6 +415,7 @@ object DatabaseMigrations {
         MIGRATION_81_82,
         MIGRATION_82_83,
         MIGRATION_83_84,
-        MIGRATION_84_85
+        MIGRATION_84_85,
+        MIGRATION_85_86
     )
 }

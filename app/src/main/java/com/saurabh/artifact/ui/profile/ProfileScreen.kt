@@ -18,6 +18,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.saurabh.artifact.ui.profile.components.BioEditorSheet
 import com.saurabh.artifact.ui.profile.components.ProfileHeader
 import com.saurabh.artifact.ui.profile.components.draftSection
 import com.saurabh.artifact.ui.profile.components.userArtifactsList
@@ -36,6 +37,8 @@ fun ProfileScreen(
     onNavigateToPublish: (String) -> Unit = {},
     onNavigateToResonanceList: (String, String, String) -> Unit = { _, _, _ -> },
     onNavigateToArtifactResonators: ((String, Boolean) -> Unit)? = null,
+    onSaveBio: ((String) -> Unit)? = null,
+    onRemoveBio: (() -> Unit)? = null,
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -154,7 +157,11 @@ fun ProfileScreen(
                                     onNavigateToResonanceList(id, "resonance_out", "Following")
                                 }
                             },
-                            isLoading = uiState.isLoading
+                            onEditBioClick = {
+                                viewModel.openBioEditor()
+                            },
+                            isLoading = uiState.isLoading,
+                            isActionLoading = uiState.isActionLoading
                         )
                     }
 
@@ -217,6 +224,18 @@ fun ProfileScreen(
                                     )
                                 }
                             } else {
+                                val viewedPersonaId = uiState.userProfile?.anonymousId?.takeIf { it.isNotBlank() }
+                                val viewedUid = if (uiState.isSelf) {
+                                    viewModel.currentUserId?.takeIf { it.isNotBlank() }
+                                        ?: uiState.userProfile?.id?.takeIf {
+                                            it.isNotBlank() && !it.startsWith("usr_") && it != viewedPersonaId
+                                        }
+                                } else {
+                                    uiState.userProfile?.id?.takeIf {
+                                        it.isNotBlank() && !it.startsWith("usr_") && it != viewedPersonaId
+                                    }
+                                }
+
                                 userArtifactsList(
                                     artifacts = uiState.publishedArtifacts,
                                     currentlyPlayingArtifact = uiState.currentlyPlayingArtifact,
@@ -244,7 +263,10 @@ fun ProfileScreen(
                                     onLoadMore = { viewModel.loadMorePublished() },
                                     isLoadingMore = uiState.isMorePublishedLoading,
                                     hasMore = uiState.hasMorePublished,
-                                    creatorProfile = if (!uiState.isSelf) uiState.userProfile else null
+                                    creatorProfile = if (!uiState.isSelf) uiState.userProfile else null,
+                                    viewedPersonaId = viewedPersonaId,
+                                    viewedUid = viewedUid,
+                                    isPublishedList = true
                                 )
                             }
                         }
@@ -340,5 +362,25 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+
+    val activeUser = uiState.userProfile
+    if (uiState.isBioEditorVisible && uiState.isSelf && activeUser != null) {
+        BioEditorSheet(
+            initialBio = activeUser.bio,
+            isSaving = uiState.isBioSaving,
+            saveErrorMessage = uiState.bioSaveError?.asString(context),
+            onSave = { sanitizedBio ->
+                onSaveBio?.invoke(sanitizedBio)
+                viewModel.saveBio(sanitizedBio)
+            },
+            onRemove = {
+                onRemoveBio?.invoke()
+                viewModel.removeBio()
+            },
+            onDismiss = {
+                viewModel.dismissBioEditor()
+            },
+        )
     }
 }

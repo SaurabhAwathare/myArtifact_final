@@ -35,6 +35,7 @@ class UserSessionManager @Inject constructor(
         val IS_LOGGING_OUT = booleanPreferencesKey("is_logging_out")
         val LOCAL_SESSION_ID = stringPreferencesKey("local_session_id")
         val AVATAR_CONFIG_JSON = stringPreferencesKey("avatar_config_json")
+        val BIO = stringPreferencesKey("bio")
         val ACTIVE_DEVICE_KEY_ID = stringPreferencesKey("active_device_key_id")
         val ACTIVE_DEVICE_PUBLIC_KEY = stringPreferencesKey("active_device_public_key")
         val RECOVERY_FREEZE_UNTIL = longPreferencesKey("recovery_freeze_until")
@@ -143,6 +144,8 @@ class UserSessionManager @Inject constructor(
                 }
             }
             
+            val bio = preferences[PreferencesKeys.BIO] ?: ""
+
             UserProfile(
                 anonymousId = id, 
                 username = username, 
@@ -154,6 +157,7 @@ class UserSessionManager @Inject constructor(
                 resonanceInCount = resonanceIn,
                 resonanceOutCount = resonanceOut,
                 avatarConfig = avatarConfig,
+                bio = bio,
             )
         }
 
@@ -259,6 +263,26 @@ class UserSessionManager @Inject constructor(
     }
 
     /**
+     * Updates the user's public bio in DataStore.
+     * Enforces account ownership via [expectedUid] without establishing or transferring ownership.
+     */
+    suspend fun updateBio(bio: String, expectedUid: String? = null) {
+        if (expectedUid != null && expectedUid.isBlank()) return
+        val normalizedBio = bio.trim()
+        dataStore.edit { preferences ->
+            val currentOwner = preferences[PreferencesKeys.OWNING_UID]?.takeIf { it.isNotBlank() }
+            if (currentOwner != expectedUid) {
+                return@edit
+            }
+            if (normalizedBio.isEmpty()) {
+                preferences.remove(PreferencesKeys.BIO)
+            } else {
+                preferences[PreferencesKeys.BIO] = normalizedBio
+            }
+        }
+    }
+
+    /**
      * Synchronizes local DataStore with a remote User profile from Firestore.
      * Enforces account ownership, rejects stale or mismatched synchronizations,
      * and atomically synchronizes identity fields while cleaning unconfigured values.
@@ -325,6 +349,13 @@ class UserSessionManager @Inject constructor(
                 preferences.remove(PreferencesKeys.AVATAR_CONFIG_JSON)
             }
 
+            val normalizedBio = user.bio.trim()
+            if (normalizedBio.isNotEmpty()) {
+                preferences[PreferencesKeys.BIO] = normalizedBio
+            } else {
+                preferences.remove(PreferencesKeys.BIO)
+            }
+
             preferences[PreferencesKeys.IS_ANONYMOUS] = user.isAnonymous
             preferences[PreferencesKeys.RESONANCE_IN] = user.resonanceInCount
             preferences[PreferencesKeys.RESONANCE_OUT] = user.resonanceOutCount
@@ -349,6 +380,7 @@ class UserSessionManager @Inject constructor(
                 preferences.remove(PreferencesKeys.SIGIL_COLOR)
                 preferences.remove(PreferencesKeys.SIGIL_CONFIG_JSON)
                 preferences.remove(PreferencesKeys.AVATAR_CONFIG_JSON)
+                preferences.remove(PreferencesKeys.BIO)
                 preferences.remove(PreferencesKeys.IS_ANONYMOUS)
                 preferences.remove(PreferencesKeys.RESONANCE_IN)
                 preferences.remove(PreferencesKeys.RESONANCE_OUT)

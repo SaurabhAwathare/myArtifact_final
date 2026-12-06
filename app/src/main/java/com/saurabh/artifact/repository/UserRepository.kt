@@ -12,6 +12,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.Source
 import com.saurabh.artifact.data.local.UserSessionManager
+import com.saurabh.artifact.domain.profile.BioValidator
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
 import com.saurabh.artifact.model.avatar.DefaultAvatarAssetValidator
 import kotlinx.coroutines.Job
@@ -114,6 +115,7 @@ open class UserRepository @Inject constructor(
     )
 
     private val activeRefreshesMutex = Mutex()
+    private val bioUpdateMutex = Mutex()
     private val activeRefreshes = mutableMapOf<String, Deferred<User?>>()
     private val activeFollowIntentListeners = ConcurrentHashMap<String, ListenerRegistration>()
     private val activeFollowRetryTimerJobs = ConcurrentHashMap<String, Job>()
@@ -732,6 +734,7 @@ open class UserRepository @Inject constructor(
                         anonymousSigil = profileDoc.getString("sigil") ?: "",
                         sigilSeed = profileDoc.getString("sigilSeed") ?: "",
                         sigilColor = profileDoc.getString("sigilColor") ?: "#FFD700",
+                        bio = profileDoc.getString("bio")?.trim() ?: "",
                         avatarConfig = decodeAvatarConfig(profileDoc.get("avatarConfig"))
                     )
                 }
@@ -836,6 +839,7 @@ open class UserRepository @Inject constructor(
                         anonymousSigil = doc.getString("sigil") ?: "",
                         sigilSeed = doc.getString("sigilSeed") ?: "",
                         sigilColor = doc.getString("sigilColor") ?: "#FFD700",
+                        bio = doc.getString("bio")?.trim() ?: "",
                         avatarConfig = decodeAvatarConfig(doc.get("avatarConfig"))
                     )
                     if (u.anonymousName.isNotBlank()) fetchedUsers.add(u)
@@ -890,7 +894,8 @@ open class UserRepository @Inject constructor(
             sigilColor = user.sigilColor,
             sigilConfigJson = Json.encodeToString(user.sigilConfig),
             cachedProgressionCount = cachedProgressionCount,
-            avatarConfigJson = user.avatarConfig?.let { Json.encodeToString(it) }
+            avatarConfigJson = user.avatarConfig?.let { Json.encodeToString(it) },
+            bio = user.bio.trim()
         )
     }
 
@@ -942,6 +947,7 @@ open class UserRepository @Inject constructor(
             anonymousSigil = local.anonymousSigil,
             sigilSeed = local.sigilSeed,
             sigilColor = local.sigilColor,
+            bio = local.bio.trim(),
             sigilConfig = try {
                 kotlinx.serialization.json.Json.decodeFromString(local.sigilConfigJson)
             } catch (_: Exception) {
@@ -979,6 +985,7 @@ open class UserRepository @Inject constructor(
                     anonymousSigil = snapshot.getString("sigil") ?: "",
                     sigilSeed = snapshot.getString("sigilSeed") ?: "",
                     sigilColor = snapshot.getString("sigilColor") ?: "#FFD700",
+                    bio = snapshot.getString("bio")?.trim() ?: "",
                     artifactsCount = snapshot.getLong("artifactsCount") ?: 0L,
                     resonanceInCount = snapshot.getLong("resonanceInCount") ?: 0L,
                     resonanceOutCount = snapshot.getLong("resonanceOutCount") ?: 0L,
@@ -1017,6 +1024,7 @@ open class UserRepository @Inject constructor(
                         anonymousSigil = snapshot.getString("sigil") ?: "",
                         sigilSeed = snapshot.getString("sigilSeed") ?: "",
                         sigilColor = snapshot.getString("sigilColor") ?: "#FFD700",
+                        bio = snapshot.getString("bio")?.trim() ?: "",
                         artifactsCount = snapshot.getLong("artifactsCount") ?: 0L,
                         resonanceInCount = snapshot.getLong("resonanceInCount") ?: 0L,
                         resonanceOutCount = snapshot.getLong("resonanceOutCount") ?: 0L,
@@ -1046,9 +1054,11 @@ open class UserRepository @Inject constructor(
                 try {
                     val rawAvatar = snapshot.get("avatarConfig")
                     val avatarConfig = rawAvatar?.let { decodeAvatarConfig(it) }
-                    val user = snapshot.toObject(User::class.java)?.copy(
+                    val parsed = snapshot.toObject(User::class.java)
+                    val user = parsed?.copy(
                         id = snapshot.id,
-                        avatarConfig = avatarConfig ?: snapshot.toObject(User::class.java)?.avatarConfig
+                        bio = parsed.bio.trim(),
+                        avatarConfig = avatarConfig ?: parsed.avatarConfig
                     )
                     trySend(user)
                 } catch (_: Exception) {
@@ -1821,6 +1831,89 @@ open class UserRepository @Inject constructor(
     }
 
     /**
+     * Updates the owner's public bio on their authoritative users/{uid} document.
+     * - Updates ONLY the `bio` field without modifying identity metadata or unrelated fields.
+     * - Allows empty string `""` to remove the bio.
+     * - Rejects concurrent duplicate submissions via [bioUpdateMutex].
+     * - Updates Room cache and DataStore session cache only after Firestore persistence succeeds.
+     */
+    suspend fun updateBio(
+        userId: String,
+        rawBio: String,
+        sessionManager: UserSessionManager? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val targetUserId = userId.trim()
+        val currentUid = auth.currentUser?.uid ?: authRepository.get().currentUserId
+        if (targetUserId.isBlank() || targetUserId != currentUid) {
+            diagnosticLogger.warn(
+                DiagnosticCategory.AUTH,
+                "BIO_UPDATE_UNAUTHORIZED",
+                mapOf("targetUserId" to targetUserId, "currentUid" to currentUid)
+            )
+            return@withContext Result.failure(AppError.Unauthenticated("Account ownership mismatch"))
+        }
+
+        val validation = BioValidator().validate(rawBio)
+        if (!validation.isValid) {
+            return@withContext Result.failure(
+                AppError.InvalidInput(validation.errorMessage ?: "Invalid bio")
+            )
+        }
+        val sanitizedBio = validation.sanitizedBio
+
+        if (!bioUpdateMutex.tryLock()) {
+            return@withContext Result.failure(
+                AppError.InvalidInput("Bio update already in progress")
+            )
+        }
+
+        try {
+            val userRef = usersCollection.document(targetUserId)
+            userRef.update(mapOf("bio" to sanitizedBio)).await()
+
+            // Refresh or update local Room cache preserving progression counters and all unrelated fields
+            val cached = getCachedProfile(targetUserId)
+            if (cached != null) {
+                insertProfilePreservingProgression(cached.copy(bio = sanitizedBio))
+            } else {
+                val snapshot = runCatching { userRef.get().await() }.getOrNull()
+                if (snapshot != null && snapshot.exists()) {
+                    val authoritative = snapshot.toObject(User::class.java)?.copy(
+                        id = snapshot.id,
+                        bio = sanitizedBio
+                    )
+                    if (authoritative != null && authoritative.anonymousId.isNotBlank()) {
+                        insertProfilePreservingProgression(authoritative)
+                    }
+                }
+            }
+
+            // Update DataStore session cache if available
+            val effectiveSessionManager = sessionManager ?: userSessionManager?.get()
+            effectiveSessionManager?.updateBio(sanitizedBio, expectedUid = targetUserId)
+
+            diagnosticLogger.info(
+                DiagnosticCategory.PROFILE,
+                "BIO_UPDATED",
+                mapOf(LogKeys.USER_ID to targetUserId, "isRemoved" to sanitizedBio.isEmpty())
+            )
+            Result.success(sanitizedBio)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(
+                DiagnosticCategory.FIRESTORE,
+                "BIO_UPDATE_FAILED",
+                mapOf(LogKeys.USER_ID to targetUserId),
+                e
+            )
+            Result.failure(AppError.from(e))
+        } finally {
+            bioUpdateMutex.unlock()
+        }
+    }
+
+    /**
      * Fetches a paginated list of users who are either "resonators" (resonance_in)
      * or being "resonated with" (resonance_out) by the target user.
      * Uses anonymous personas for public decoupling.
@@ -1863,6 +1956,7 @@ open class UserRepository @Inject constructor(
                                 anonymousSigil = doc.getString("sigil") ?: "",
                                 sigilSeed = doc.getString("sigilSeed") ?: "",
                                 sigilColor = doc.getString("sigilColor") ?: "#FFD700",
+                                bio = doc.getString("bio")?.trim() ?: "",
                                 artifactsCount = doc.getLong("artifactsCount") ?: 0L,
                                 resonanceInCount = doc.getLong("resonanceInCount") ?: 0L,
                                 resonanceOutCount = doc.getLong("resonanceOutCount") ?: 0L,
@@ -1900,6 +1994,7 @@ open class UserRepository @Inject constructor(
                         anonymousSigil = map["anonymousSigil"] as? String ?: "",
                         sigilSeed = map["sigilSeed"] as? String ?: "",
                         sigilColor = map["sigilColor"] as? String ?: "#FFD700",
+                        bio = (map["bio"] as? String)?.trim() ?: "",
                         artifactsCount = (map["artifactsCount"] as? Number)?.toLong() ?: 0L,
                         resonanceInCount = (map["resonanceInCount"] as? Number)?.toLong() ?: 0L,
                         resonanceOutCount = (map["resonanceOutCount"] as? Number)?.toLong() ?: 0L,
@@ -1961,6 +2056,7 @@ open class UserRepository @Inject constructor(
                             anonymousSigil = doc.getString("sigil") ?: "",
                             sigilSeed = doc.getString("sigilSeed") ?: "",
                             sigilColor = doc.getString("sigilColor") ?: "#FFD700",
+                            bio = doc.getString("bio")?.trim() ?: "",
                             artifactsCount = doc.getLong("artifactsCount") ?: 0L,
                             resonanceInCount = doc.getLong("resonanceInCount") ?: 0L,
                             resonanceOutCount = doc.getLong("resonanceOutCount") ?: 0L,

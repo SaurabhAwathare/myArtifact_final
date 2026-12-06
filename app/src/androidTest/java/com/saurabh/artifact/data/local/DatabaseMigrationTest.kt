@@ -1077,5 +1077,77 @@ class DatabaseMigrationTest {
             roomDb.close()
         }
     }
+
+    /**
+     * Migration 85 -> 86: Public Profile Bio Persistence in Local User Cache.
+     * Verifies that existing current_user_profile rows survive migration with bio defaulting to '',
+     * new bio values survive insertion, and Room schema validation succeeds.
+     */
+    @Test
+    @Throws(IOException::class)
+    fun migrate85To86_isolated() {
+        helper.createDatabase(TEST_DB, 85).apply {
+            execSQL(
+                """
+                INSERT INTO current_user_profile (
+                    id, anonymousId, anonymousName, anonymousSigil, sigilSeed, sigilColor,
+                    sigilConfigJson, cachedProgressionCount, lastUpdated, avatarConfigJson
+                ) VALUES (
+                    'user_v85', 'usr_v85', 'Legacy 85', '◈', 'seed_85', '#123456',
+                    '{}', 42, 1700000000000, NULL
+                )
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 86, true, DatabaseMigrations.MIGRATION_85_86)
+
+        val legacyCursor = db.query("SELECT * FROM current_user_profile WHERE id = 'user_v85'")
+        assert(legacyCursor.moveToFirst())
+        assertEquals("Legacy 85", legacyCursor.getString(legacyCursor.getColumnIndexOrThrow("anonymousName")))
+        assertEquals(42, legacyCursor.getInt(legacyCursor.getColumnIndexOrThrow("cachedProgressionCount")))
+        assertEquals("", legacyCursor.getString(legacyCursor.getColumnIndexOrThrow("bio")))
+        legacyCursor.close()
+        db.close()
+
+        val roomDb = Room.databaseBuilder(
+            InstrumentationRegistry.getInstrumentation().targetContext,
+            AppDatabase::class.java,
+            TEST_DB
+        )
+            .addMigrations(*DatabaseMigrations.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            runBlocking {
+                val legacyProfile = roomDb.userDao().getProfile("user_v85")
+                assertNotNull(legacyProfile)
+                assertEquals("", legacyProfile?.bio)
+                assertEquals(42, legacyProfile?.cachedProgressionCount)
+
+                roomDb.userDao().insertProfile(
+                    UserLocalEntity(
+                        id = "user_v86",
+                        anonymousId = "usr_v86",
+                        anonymousName = "Modern 86",
+                        anonymousSigil = "◈",
+                        sigilSeed = "seed_86",
+                        sigilColor = "#654321",
+                        sigilConfigJson = "{}",
+                        cachedProgressionCount = 99,
+                        lastUpdated = 1700000001000L,
+                        bio = "Listening in stillness 🌙",
+                    )
+                )
+                val modernProfile = roomDb.userDao().getProfile("user_v86")
+                assertNotNull(modernProfile)
+                assertEquals("Listening in stillness 🌙", modernProfile?.bio)
+            }
+        } finally {
+            roomDb.close()
+        }
+    }
 }
 

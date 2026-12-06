@@ -71,6 +71,7 @@ fun SplashUI(stage: StartupStage = StartupStage.ARRIVAL) {
         ) {
             HumanALogo(
                 size = 96.dp,
+                emblemRes = R.drawable.ic_splash_emblem,
                 modifier = Modifier.padding(bottom = 20.dp)
             )
 

@@ -55,4 +55,8 @@ class ProfileInteractionUseCase @Inject constructor(
         android.util.Log.d("ProfileInteractionUseCase", "Delegating artifact deletion to CleanupManager: $artifactId")
         return cleanupManager.deleteArtifact(artifactId)
     }
+
+    suspend fun updateBio(userId: String, rawBio: String): Result<String> {
+        return userRepository.updateBio(userId, rawBio)
+    }
 }

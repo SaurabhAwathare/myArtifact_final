@@ -97,6 +97,7 @@ fun ProfileArtifactCard(
     reviewProgress: Float = 0f,
     onResonatorsCountClick: (() -> Unit)? = null,
     creatorProfile: User? = null,
+    showCreatorIdentity: Boolean = true,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -205,7 +206,7 @@ fun ProfileArtifactCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         // Public presentation identity for saved or external reflections
-                        if (!isOwner && !isDraft && (creatorProfile != null || artifact.author.name.isNotBlank())) {
+                        if (showCreatorIdentity && !isOwner && !isDraft && (creatorProfile != null || artifact.author.name.isNotBlank())) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier

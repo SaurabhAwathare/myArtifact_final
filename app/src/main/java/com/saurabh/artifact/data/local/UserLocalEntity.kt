@@ -1,5 +1,6 @@
 package com.saurabh.artifact.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -14,5 +15,6 @@ data class UserLocalEntity(
     val sigilConfigJson: String,
     val cachedProgressionCount: Int = 0,
     val lastUpdated: Long = System.currentTimeMillis(),
-    val avatarConfigJson: String? = null
+    val avatarConfigJson: String? = null,
+    @ColumnInfo(defaultValue = "") val bio: String = ""
 )
