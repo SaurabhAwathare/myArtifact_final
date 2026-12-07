@@ -47,6 +47,7 @@ class CleanupWorker @AssistedInject constructor(
     private val storageManager: StorageManager,
     private val artifactRepository: ArtifactRepository,
     private val authRepository: Lazy<com.saurabh.artifact.repository.AuthRepository>,
+    private val maintenanceRepository: Lazy<com.saurabh.artifact.repository.MaintenanceRepository>,
     private val startupCoordinator: com.saurabh.artifact.startup.StartupCoordinator,
     private val diagnosticLogger: DiagnosticLogger,
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
@@ -104,21 +105,12 @@ class CleanupWorker @AssistedInject constructor(
 
             // AUTHORITATIVE OWNERSHIP GATE (INITIAL CHECK)
             val authenticatedUid = authRepository.get().currentUserId
-            if (authenticatedUid.isEmpty()) {
-                diagnosticLogger.warn(
-                    DiagnosticCategory.WORKMANAGER,
-                    "CLEANUP_UNAUTHENTICATED",
-                    mapOf(
-                        LogKeys.ARTIFACT_ID to artifactId,
-                        "draftOwner" to draft.userId,
-                        "reason" to "no_authenticated_user"
-                    )
-                )
-                // Safe abort: do not retry endlessly under empty session, preserve draft for when user logs in
-                return Result.failure()
-            }
+            val pendingDeletionUid = maintenanceRepository.get().getPendingDeletionUid()
 
-            if (authenticatedUid != draft.userId) {
+            val isAuthorized = (authenticatedUid.isNotEmpty() && authenticatedUid == draft.userId) ||
+                    (authenticatedUid.isEmpty() && pendingDeletionUid != null && pendingDeletionUid.isNotEmpty() && pendingDeletionUid == draft.userId)
+
+            if (!isAuthorized) {
                 diagnosticLogger.warn(
                     DiagnosticCategory.WORKMANAGER,
                     "CLEANUP_UNAUTHORIZED_ACCOUNT_MISMATCH",
@@ -126,6 +118,7 @@ class CleanupWorker @AssistedInject constructor(
                         LogKeys.ARTIFACT_ID to artifactId,
                         "draftOwner" to draft.userId,
                         "authenticatedUid" to authenticatedUid,
+                        "pendingDeletionUid" to (pendingDeletionUid ?: ""),
                         "reason" to "wrong_account_ownership"
                     )
                 )
@@ -133,10 +126,12 @@ class CleanupWorker @AssistedInject constructor(
                 return Result.failure()
             }
 
+            val authorizedUid = if (authenticatedUid.isNotEmpty()) authenticatedUid else pendingDeletionUid!!
+
             // 2. Wrap physical purge and state transitions inside DatabaseAccessCoordinator lease for user
             val coordinator = databaseAccessCoordinator?.get()
             if (coordinator != null) {
-                coordinator.withAccess(userId = authenticatedUid) {
+                coordinator.withAccess(userId = authorizedUid) {
                     executeCleanupPurge(draft, artifactId, purgeRemote)
                 }
             } else {
@@ -159,8 +154,7 @@ class CleanupWorker @AssistedInject constructor(
                 ?: draftDao.get().internalGetDraftByArtifactIdAgnostic(artifactId)
             
             if (draft != null) {
-                val currentUid = authRepository.get().currentUserId
-                if (currentUid.isNotEmpty() && currentUid == draft.userId) {
+                if (isOwnershipValid(draft.userId)) {
                     val newRetryCount = draft.cleanupRetryCount + 1
                     if (newRetryCount >= MAX_RETRIES) {
                         draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.FAILED_TERMINAL)
@@ -171,6 +165,7 @@ class CleanupWorker @AssistedInject constructor(
                         return Result.retry()
                     }
                 } else {
+                    val currentUid = authRepository.get().currentUserId
                     diagnosticLogger.warn(
                         DiagnosticCategory.WORKMANAGER,
                         "CLEANUP_RETRY_SKIPPED_WRONG_ACCOUNT",
@@ -256,9 +251,11 @@ class CleanupWorker @AssistedInject constructor(
         return Result.success()
     }
 
-    private fun isOwnershipValid(draftUserId: String): Boolean {
+    private suspend fun isOwnershipValid(draftUserId: String): Boolean {
         val currentUid = authRepository.get().currentUserId
-        return currentUid.isNotEmpty() && currentUid == draftUserId
+        val pendingUid = maintenanceRepository.get().getPendingDeletionUid()
+        return (currentUid.isNotEmpty() && currentUid == draftUserId) ||
+                (currentUid.isEmpty() && pendingUid != null && pendingUid.isNotEmpty() && pendingUid == draftUserId)
     }
 
     private fun handleSessionChangedAbort(phase: String, artifactId: String, draftUserId: String): Result {

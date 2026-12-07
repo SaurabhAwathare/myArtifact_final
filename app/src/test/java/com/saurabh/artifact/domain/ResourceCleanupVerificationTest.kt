@@ -94,7 +94,8 @@ class ResourceCleanupVerificationTest {
             authRepository,
             Lazy { draftDao },
             Lazy { uploadTaskDao },
-            workManager
+            workManager,
+            maintenanceRepository = Lazy { mockk(relaxed = true) }
         )
 
         recordingRepository = RecordingRepository(
@@ -236,7 +237,7 @@ class ResourceCleanupVerificationTest {
                 override fun createWorker(appContext: Context, workerClassName: String, params: androidx.work.WorkerParameters): ListenableWorker {
                     return CleanupWorker(
                         appContext, params, Lazy { draftDao }, Lazy { artifactDao }, Lazy { uploadTaskDao }, Lazy { database },
-                        DraftDeletionManager(storageManager), storageManager, artifactRepository, Lazy { authRepository }, startupCoordinator, diagnosticLogger
+                        DraftDeletionManager(storageManager), storageManager, artifactRepository, Lazy { authRepository }, Lazy { mockk(relaxed = true) }, startupCoordinator, diagnosticLogger
                     )
                 }
             })
@@ -273,7 +274,7 @@ class ResourceCleanupVerificationTest {
                 override fun createWorker(appContext: Context, workerClassName: String, params: androidx.work.WorkerParameters): ListenableWorker {
                     return CleanupWorker(
                         appContext, params, Lazy { draftDao }, Lazy { artifactDao }, Lazy { uploadTaskDao }, Lazy { database },
-                        DraftDeletionManager(storageManager), storageManager, artifactRepository, Lazy { authRepository }, startupCoordinator, diagnosticLogger
+                        DraftDeletionManager(storageManager), storageManager, artifactRepository, Lazy { authRepository }, Lazy { mockk(relaxed = true) }, startupCoordinator, diagnosticLogger
                     )
                 }
             })

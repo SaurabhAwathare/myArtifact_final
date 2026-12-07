@@ -85,7 +85,8 @@ class RecordingLifecycleVerificationTest {
             authRepository,
             Lazy { draftDao },
             Lazy { uploadTaskDao },
-            workManager
+            workManager,
+            maintenanceRepository = Lazy { mockk(relaxed = true) }
         )
 
         recordingRepository = RecordingRepository(

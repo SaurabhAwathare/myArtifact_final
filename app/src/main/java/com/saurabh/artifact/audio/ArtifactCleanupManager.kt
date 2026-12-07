@@ -39,7 +39,8 @@ class ArtifactCleanupManager @Inject constructor(
     private val draftDao: Lazy<DraftDao>,
     private val uploadTaskDao: Lazy<UploadTaskDao>,
     private val workManager: WorkManager,
-    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+    private val maintenanceRepository: Lazy<com.saurabh.artifact.repository.MaintenanceRepository>
 ) {
     private val managerScope = CoroutineScope(Dispatchers.IO)
     private val _deletingArtifactIds = MutableStateFlow<Set<String>>(emptySet())
@@ -53,14 +54,20 @@ class ArtifactCleanupManager @Inject constructor(
         return managerScope.launch {
             try {
                 authRepository.awaitAuthRestoration(10_000L)
-                val userId = authRepository.currentUserId
-                if (userId.isEmpty()) {
+                val authenticatedUid = authRepository.currentUserId
+                val targetUid = if (authenticatedUid.isNotEmpty()) {
+                    authenticatedUid
+                } else {
+                    maintenanceRepository.get().getPendingDeletionUid()
+                }
+
+                if (targetUid.isNullOrEmpty()) {
                     ArtifactLogger.w(DiagnosticCategory.WORKMANAGER, "CLEANUP_RESUME_SKIPPED", mapOf("reason" to "no_authenticated_user"))
                     return@launch
                 }
-                val unfinished = draftDao.get().getUnfinishedCleanups(userId)
+                val unfinished = draftDao.get().getUnfinishedCleanups(targetUid)
                 unfinished.forEach { draft ->
-                    ArtifactLogger.i(DiagnosticCategory.WORKMANAGER, "CLEANUP_RESUMING", mapOf("draftId" to draft.id, "userId" to userId))
+                    ArtifactLogger.i(DiagnosticCategory.WORKMANAGER, "CLEANUP_RESUMING", mapOf("draftId" to draft.id, "userId" to targetUid))
                     // Recover intent: If it was PENDING and has a remote ID, it was likely a manual delete.
                     // But to be fail-safe, we only purge remote if we are absolutely sure.
                     // Since deleteArtifact() now schedules with purgeRemote=true, 
