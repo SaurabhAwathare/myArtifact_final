@@ -538,7 +538,9 @@ export const enrollDeviceHandler = async (
  * First Device Claim Callable Function.
  * Atomically checks if an active session exists in /users/{uid}/private/settings.
  * If none exists, generates a new session ID server-side, sets it in Firestore and Auth custom claim.
- * If one exists, returns SESSION_EXISTS without modifying active session state.
+ * If one exists and matches the original committed first-device claim correlation metadata for this UID,
+ * safely recovers the existing activeSessionId and reasserts the Auth custom claim.
+ * Otherwise, returns SESSION_EXISTS without modifying active session state.
  */
 export const claimFirstDeviceHandler = async (
   data: any,
@@ -553,12 +555,13 @@ export const claimFirstDeviceHandler = async (
   }
 
   const uid = context.auth.uid;
-  const deviceName =
-    typeof data?.deviceName === "string" && data.deviceName.trim().length > 0
-      ? data.deviceName.trim()
-      : "Unknown Device";
-  const clientCorrelationId =
-    typeof data?.clientCorrelationId === "string"
+  const hasExplicitDeviceName =
+    typeof data?.deviceName === "string" && data.deviceName.trim().length > 0;
+  const deviceName = hasExplicitDeviceName
+    ? data.deviceName.trim()
+    : "Unknown Device";
+  const cleanCorrelationId =
+    typeof data?.clientCorrelationId === "string" && data.clientCorrelationId.trim().length > 0
       ? data.clientCorrelationId.trim()
       : null;
 
@@ -575,12 +578,7 @@ export const claimFirstDeviceHandler = async (
 
   const settingsRef = db.doc(`users/${uid}/private/settings`);
 
-  let generatedSessionId: string | null = null;
-  let status: "CLAIM_SUCCESS" | "SESSION_EXISTS" = "SESSION_EXISTS";
-  let existingSessionId: string | null = null;
-  let existingDeviceName: string | null = null;
-
-  await db.runTransaction(async (transaction) => {
+  const txResult = await db.runTransaction(async (transaction) => {
     // Transaction-level tombstone check to prevent race with user deletion
     const tombstoneRef = db.doc(`deleted_users/${uid}`);
     const tombstoneSnap = await transaction.get(tombstoneRef);
@@ -592,19 +590,48 @@ export const claimFirstDeviceHandler = async (
     }
 
     const doc = await transaction.get(settingsRef);
-    const currentActiveSessionId = doc.exists ? doc.data()?.activeSessionId : null;
+    const docData = doc.exists ? doc.data() : null;
+    const currentActiveSessionId =
+      typeof docData?.activeSessionId === "string" && docData.activeSessionId.trim().length > 0
+        ? docData.activeSessionId.trim()
+        : null;
 
     if (currentActiveSessionId) {
-      status = "SESSION_EXISTS";
-      existingSessionId = currentActiveSessionId;
-      existingDeviceName = doc.data()?.activeDeviceName || "Unknown Device";
-      return;
+      const existingDeviceName =
+        typeof docData?.activeDeviceName === "string" && docData.activeDeviceName.trim().length > 0
+          ? docData.activeDeviceName.trim()
+          : "Unknown Device";
+
+      const isMatchingClaimCorrelation =
+        cleanCorrelationId !== null &&
+        doc.exists &&
+        docData?.lastClaimCorrelationId === cleanCorrelationId &&
+        docData?.lastClaimSessionId === currentActiveSessionId &&
+        (docData?.lastClaimUid === undefined || docData?.lastClaimUid === uid) &&
+        (!hasExplicitDeviceName ||
+          typeof docData?.activeDeviceName !== "string" ||
+          docData.activeDeviceName.trim().length === 0 ||
+          docData.activeDeviceName.trim() === deviceName);
+
+      if (isMatchingClaimCorrelation) {
+        return {
+          status: "CLAIM_SUCCESS" as const,
+          activeSessionId: currentActiveSessionId,
+          deviceName: existingDeviceName !== "Unknown Device" ? existingDeviceName : deviceName,
+          isRetry: true,
+        };
+      }
+
+      return {
+        status: "SESSION_EXISTS" as const,
+        activeSessionId: currentActiveSessionId,
+        activeDeviceName: existingDeviceName,
+        isRetry: false,
+      };
     }
 
     // No active session exists -> claim account
     const newSessionId = crypto.randomUUID();
-    generatedSessionId = newSessionId;
-    status = "CLAIM_SUCCESS";
 
     const updateData: any = {
       activeSessionId: newSessionId,
@@ -613,9 +640,11 @@ export const claimFirstDeviceHandler = async (
       activeSessionUpdatedAt: FieldValue.serverTimestamp(),
     };
 
-    if (clientCorrelationId) {
-      updateData.lastTransferCorrelationId = clientCorrelationId;
-      updateData.lastTransferTimestamp = FieldValue.serverTimestamp();
+    if (cleanCorrelationId) {
+      updateData.lastClaimCorrelationId = cleanCorrelationId;
+      updateData.lastClaimSessionId = newSessionId;
+      updateData.lastClaimUid = uid;
+      updateData.lastClaimTimestamp = FieldValue.serverTimestamp();
     }
 
     const activeResQuery = db
@@ -640,23 +669,30 @@ export const claimFirstDeviceHandler = async (
         { merge: true }
       );
     }
+
+    return {
+      status: "CLAIM_SUCCESS" as const,
+      activeSessionId: newSessionId,
+      deviceName,
+      isRetry: false,
+    };
   });
 
-  if (status === "SESSION_EXISTS") {
+  if (txResult.status === "SESSION_EXISTS") {
     return {
       status: "SESSION_EXISTS",
-      activeSessionId: existingSessionId,
-      activeDeviceName: existingDeviceName,
+      activeSessionId: txResult.activeSessionId,
+      activeDeviceName: txResult.activeDeviceName,
     };
   }
 
-  // Claim succeeded in Firestore -> Now update Auth Custom Claim
-  const sessionIdToSet = generatedSessionId!;
+  // Claim succeeded or recovered in Firestore -> Now update Auth Custom Claim
+  const sessionIdToSet = txResult.activeSessionId;
   try {
     await setActiveSessionClaim(uid, sessionIdToSet);
   } catch (error) {
     logger.error(
-      `[CLAIM_FIRST_DEVICE] Claim update failed for user ${uid}:`,
+      `[CLAIM_FIRST_DEVICE] Claim update failed for user ${uid} (isRetry=${txResult.isRetry}):`,
       error
     );
     throw new functions.https.HttpsError(
@@ -669,7 +705,8 @@ export const claimFirstDeviceHandler = async (
   return {
     status: "CLAIM_SUCCESS",
     activeSessionId: sessionIdToSet,
-    deviceName: deviceName,
+    deviceName: txResult.deviceName,
+    isRetry: txResult.isRetry,
   };
 };
 

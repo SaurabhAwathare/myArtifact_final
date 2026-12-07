@@ -97,7 +97,8 @@ class MainViewModel @Inject constructor(
     private val promptSyncRepository: Lazy<com.saurabh.artifact.repository.PromptSyncRepository>? = null,
     val credentialHelper: com.saurabh.artifact.auth.CredentialHelper? = null,
     private val settingsRepository: Lazy<com.saurabh.artifact.repository.SettingsRepository>? = null,
-    private val sessionScopeManager: Lazy<com.saurabh.artifact.security.SessionScopeManager>? = null
+    private val sessionScopeManager: Lazy<com.saurabh.artifact.security.SessionScopeManager>? = null,
+    private val qualifiedPlayRepository: Lazy<com.saurabh.artifact.repository.QualifiedPlayRepository>? = null
 ) : ViewModel() {
 
     companion object {
@@ -400,18 +401,55 @@ class MainViewModel @Inject constructor(
                     _startupState.value = AppStartupState.DeletionRecovery(currentUid)
                     return false
                 } else {
-                    diagnosticLogger.error(
+                    // Account identity mismatch: pending UID differs from currently authenticated UID
+                    // Clean up only the stale pending UID's local data where safe, clear stale marker after successful cleanup,
+                    // and preserve active account's session and startup flow.
+                    diagnosticLogger.warn(
                         DiagnosticCategory.AUTH,
-                        "STARTUP_PENDING_DELETION_UID_MISMATCH",
+                        "STARTUP_PENDING_DELETION_UID_MISMATCH_ISOLATED_CLEANUP",
                         mapOf("currentUid" to currentUid, "pendingUid" to pendingDeletionUid)
                     )
-                    _startupState.value = AppStartupState.Error("Security boundary violation: authenticated account does not match pending deletion.")
-                    return false
+                    return try {
+                        _isCleaning.value = true
+                        val localSessionId = sessionManager.localSessionId.first()
+                        val key = CleanupEventKey(
+                            targetUid = pendingDeletionUid,
+                            sessionInstanceId = localSessionId ?: "UNKNOWN"
+                        )
+                        val cleanupResult = logoutCoordinator.performFullCleanup(key)
+                        var playsPurged = true
+                        try {
+                            qualifiedPlayRepository?.get()?.deletePlaysForUser(pendingDeletionUid)
+                        } catch (e: Exception) {
+                            diagnosticLogger.error(DiagnosticCategory.AUTH, "QUALIFIED_PLAY_CLEANUP_FAILED_MISMATCH", throwable = e)
+                            playsPurged = false
+                        }
+
+                        if (cleanupResult.isFullySuccessful && playsPurged) {
+                            maintenanceRepository.setPendingDeletion(null)
+                            diagnosticLogger.info(DiagnosticCategory.AUTH, "STALE_PENDING_DELETION_MARKER_CLEARED", mapOf("staleUid" to pendingDeletionUid))
+                        } else {
+                            diagnosticLogger.error(DiagnosticCategory.AUTH, "STALE_PENDING_DELETION_CLEANUP_INCOMPLETE", mapOf("staleUid" to pendingDeletionUid))
+                        }
+                        true // Active user's session and startup flow are preserved!
+                    } catch (e: Exception) {
+                        diagnosticLogger.error(DiagnosticCategory.AUTH, "STALE_PENDING_DELETION_CLEANUP_FAILED", throwable = e)
+                        true // Active user's session preserved
+                    } finally {
+                        _isCleaning.value = false
+                    }
                 }
             }
 
+            // Auth absent (currentUid is empty) OR logout / dirty state
+            val targetUid = when {
+                pendingDeletionUid != null -> pendingDeletionUid
+                owningUid != null -> owningUid
+                else -> ""
+            }
+
             val reason = when {
-                isDeletionInterrupted -> "pending_deletion"
+                isDeletionInterrupted -> "pending_deletion_auth_absent"
                 isLoggingOut -> "interrupted_logout"
                 isUidMismatch -> "uid_mismatch"
                 else -> "dirty_logged_out"
@@ -420,21 +458,30 @@ class MainViewModel @Inject constructor(
             diagnosticLogger.info(
                 DiagnosticCategory.AUTH, 
                 "STARTUP_BOUNDARY_CLEANUP_TRIGGERED", 
-                mapOf("reason" to reason)
+                mapOf("reason" to reason, "targetUid" to targetUid)
             )
             
             return try {
                 _isCleaning.value = true
                 val localSessionId = sessionManager.localSessionId.first()
                 val key = CleanupEventKey(
-                    targetUid = owningUid ?: maintenanceRepository.getPendingDeletionUid() ?: "",
+                    targetUid = targetUid,
                     sessionInstanceId = localSessionId ?: "UNKNOWN"
                 )
                 val result = logoutCoordinator.performFullCleanup(key)
                 
-                if (result.isFullySuccessful) {
-                    // Clear maintenance lock only if it was the reason for cleanup to prevent infinite loops
-                    if (isDeletionInterrupted) {
+                var playsPurged = true
+                if (pendingDeletionUid != null) {
+                    try {
+                        qualifiedPlayRepository?.get()?.deletePlaysForUser(targetUid)
+                    } catch (e: Exception) {
+                        diagnosticLogger.error(DiagnosticCategory.AUTH, "QUALIFIED_PLAY_CLEANUP_FAILED_AUTH_ABSENT", throwable = e)
+                        playsPurged = false
+                    }
+                }
+
+                if (result.isFullySuccessful && playsPurged) {
+                    if (pendingDeletionUid != null) {
                         maintenanceRepository.setPendingDeletion(null)
                     }
                     true
@@ -483,6 +530,9 @@ class MainViewModel @Inject constructor(
         _startupState.value = AppStartupState.Initializing
         executeStartupJob?.cancel()
         startupCoordinator.reset()
+        if (authRepository.sessionState.value is SessionState.Unavailable) {
+            authRepository.resetSessionVerification()
+        }
         executeStartup()
     }
 
@@ -544,6 +594,16 @@ class MainViewModel @Inject constructor(
 
     private suspend fun isAppCheckOrDegradedClaimError(err: Throwable): Boolean {
         val rootCause = getRootCause(err)
+        val msg = rootCause.message.orEmpty()
+        val errStr = err.message.orEmpty()
+        val combinedMsg = "$msg $errStr"
+
+        // Pending-deletion or deleted-account rejections must never enter degraded Home mode.
+        if (combinedMsg.contains("deletion in progress", ignoreCase = true) ||
+            combinedMsg.contains("User account deleted", ignoreCase = true)
+        ) {
+            return false
+        }
 
         if (rootCause is FirebaseFirestoreException && rootCause.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
             return true
@@ -559,10 +619,6 @@ class MainViewModel @Inject constructor(
                 return true
             }
         }
-
-        val msg = rootCause.message.orEmpty()
-        val errStr = err.message.orEmpty()
-        val combinedMsg = "$msg $errStr"
 
         if (combinedMsg.contains("403") ||
             combinedMsg.contains("429") ||
@@ -591,8 +647,17 @@ class MainViewModel @Inject constructor(
     }
 
     private fun isExplicitSessionRevocation(err: Throwable): Boolean {
+        if (err is FirebaseAuthInvalidUserException ||
+            err is AppError.ReauthenticationRequired ||
+            err is AppError.Unauthenticated
+        ) {
+            return true
+        }
         val rootCause = getRootCause(err)
-        if (rootCause is FirebaseAuthInvalidUserException || rootCause is AppError.ReauthenticationRequired) {
+        if (rootCause is FirebaseAuthInvalidUserException ||
+            rootCause is AppError.ReauthenticationRequired ||
+            rootCause is AppError.Unauthenticated
+        ) {
             return true
         }
         val msg = "${rootCause.message} ${err.message}"
@@ -607,8 +672,13 @@ class MainViewModel @Inject constructor(
         if (cause is AppError.Unknown) {
             cause = cause.original
         }
-        while (cause.cause != null && cause.cause != cause) {
-            cause = cause.cause!!
+        val visited = HashSet<Throwable>()
+        var depth = 0
+        while (depth < 16 && visited.add(cause)) {
+            val next = cause.cause ?: break
+            if (next === cause) break
+            cause = next
+            depth++
         }
         return cause
     }
@@ -629,31 +699,86 @@ class MainViewModel @Inject constructor(
             InitialDestination.UNAUTHENTICATED -> Login
             InitialDestination.AUTHENTICATED -> {
                 _startupState.value = AppStartupState.Registering
-                
-                val profileResult = registrationCoordinator.ensureProfileExists()
-                val currentUid = authRepository.currentUserId
-                val isOnboardingComplete = if (currentUid.isNotEmpty() && onboardingManager != null) {
-                    onboardingManager.isMnemonicSaved(currentUid).first()
-                } else {
-                    true
-                }
 
-                val targetDestination = when (profileResult) {
-                    RegistrationResult.SuccessExistingUser -> {
-                        if (isOnboardingComplete) Home else MnemonicReveal()
+                val deviceName = Build.MODEL ?: "Android Device"
+                val gateResult = authRepository.resolveSessionGate(deviceName)
+                diagnosticLogger.info(DiagnosticCategory.AUTH, "SESSION_GATE_RESOLVED", mapOf("result" to gateResult.javaClass.simpleName))
+
+                when (gateResult) {
+                    is SessionGateResult.Approved -> {
+                        val profileResult = registrationCoordinator.ensureProfileExists()
+                        val currentUid = authRepository.currentUserId
+                        val isOnboardingComplete = if (currentUid.isNotEmpty() && onboardingManager != null) {
+                            onboardingManager.isMnemonicSaved(currentUid).first()
+                        } else {
+                            true
+                        }
+
+                        val targetDestination = when (profileResult) {
+                            RegistrationResult.SuccessExistingUser -> {
+                                if (isOnboardingComplete) Home else MnemonicReveal()
+                            }
+                            RegistrationResult.SuccessNewUser -> IdentityReveal
+                            is RegistrationResult.Failure -> {
+                                diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_REGISTRATION_FAILED", throwable = profileResult.exception)
+
+                                if (isExplicitSessionRevocation(profileResult.exception)) {
+                                    diagnosticLogger.warn(DiagnosticCategory.STARTUP, "STARTUP_SESSION_INVALID_RECOVERING")
+                                    try {
+                                        _isCleaning.value = true
+                                        val key = CleanupEventKey(
+                                            targetUid = authRepository.currentUserId,
+                                            sessionInstanceId = sessionManager.localSessionId.first() ?: "UNKNOWN"
+                                        )
+                                        logoutCoordinator.performFullCleanup(key)
+                                    } catch (cleanupErr: Exception) {
+                                        diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_SESSION_CLEANUP_FAILED", throwable = cleanupErr)
+                                    } finally {
+                                        _isCleaning.value = false
+                                    }
+                                    Login
+                                } else {
+                                    // DEGRADED AUTHENTICATED STATE:
+                                    // Remote profile verification failed (e.g. PERMISSION_DENIED due to App Check failure/unavailability or network issue),
+                                    // but the local FirebaseAuth session is valid and not revoked/terminated.
+                                    // Do NOT block the authenticated user with a global terminal StartupErrorScreen ("The path is blocked").
+                                    // Proceed to Home (the authenticated UI) in degraded mode.
+                                    diagnosticLogger.warn(
+                                        DiagnosticCategory.STARTUP,
+                                        "STARTUP_PROFILE_VERIFICATION_DEGRADED",
+                                        mapOf("reason" to (profileResult.exception.message ?: "Unknown remote failure"))
+                                    )
+                                    Home
+                                }
+                            }
+                        }
+
+                        if (targetDestination != Login) {
+                            val promptUid = authRepository.currentUser.value?.uid ?: authRepository.currentUserId
+                            if (promptUid.isNotBlank()) {
+                                viewModelScope.launch {
+                                    try {
+                                        promptSyncRepository?.get()?.ensureHydrated(promptUid)
+                                    } catch (_: Exception) {}
+                                    try {
+                                        promptSyncRepository?.get()?.schedulePromptSync(promptUid)
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                        }
+                        targetDestination
                     }
-                    RegistrationResult.SuccessNewUser -> IdentityReveal
-                    is RegistrationResult.Failure -> {
-                        diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_REGISTRATION_FAILED", throwable = profileResult.exception)
-                        
-                        val isExplicitRevocation = profileResult.exception is FirebaseAuthInvalidUserException ||
-                                profileResult.exception.message?.contains("terminated", ignoreCase = true) == true ||
-                                profileResult.exception.message?.contains("Session revoked", ignoreCase = true) == true
-
-                        if (isExplicitRevocation) {
-                            diagnosticLogger.warn(DiagnosticCategory.STARTUP, "STARTUP_SESSION_INVALID_RECOVERING")
+                    is SessionGateResult.Conflict -> {
+                        _startupState.value = AppStartupState.SessionConflict(gateResult.activeDeviceName)
+                        startupCoordinator.completeAll()
+                        return
+                    }
+                    is SessionGateResult.Failure -> {
+                        val err = gateResult.error
+                        if (isExplicitSessionRevocation(err)) {
+                            diagnosticLogger.warn(DiagnosticCategory.AUTH, "STARTUP_SESSION_REVOKED", throwable = err)
+                            _isCleaning.value = true
                             try {
-                                _isCleaning.value = true
                                 val key = CleanupEventKey(
                                     targetUid = authRepository.currentUserId,
                                     sessionInstanceId = sessionManager.localSessionId.first() ?: "UNKNOWN"
@@ -665,74 +790,13 @@ class MainViewModel @Inject constructor(
                                 _isCleaning.value = false
                             }
                             Login
-                        } else {
-                            // DEGRADED AUTHENTICATED STATE:
-                            // Remote profile verification failed (e.g. PERMISSION_DENIED due to App Check failure/unavailability or network issue),
-                            // but the local FirebaseAuth session is valid and not revoked/terminated.
-                            // Do NOT block the authenticated user with a global terminal StartupErrorScreen ("The path is blocked").
-                            // Proceed to Home (the authenticated UI) in degraded mode.
-                            diagnosticLogger.warn(
-                                DiagnosticCategory.STARTUP,
-                                "STARTUP_PROFILE_VERIFICATION_DEGRADED",
-                                mapOf("reason" to (profileResult.exception.message ?: "Unknown remote failure"))
-                            )
+                        } else if (isAppCheckOrDegradedClaimError(err)) {
+                            diagnosticLogger.warn(DiagnosticCategory.AUTH, "STARTUP_SESSION_GATE_DEGRADED", throwable = err)
                             Home
-                        }
-                    }
-                }
-
-                if (targetDestination == Login) {
-                    Login
-                } else {
-                    val deviceName = Build.MODEL ?: "Android Device"
-                    val gateResult = authRepository.resolveSessionGate(deviceName)
-                    diagnosticLogger.info(DiagnosticCategory.AUTH, "SESSION_GATE_RESOLVED", mapOf("result" to gateResult.javaClass.simpleName))
-
-                    when (gateResult) {
-                        is SessionGateResult.Approved -> {
-                            val currentUid = authRepository.currentUser.value?.uid ?: authRepository.currentUserId
-                            if (currentUid.isNotBlank()) {
-                                viewModelScope.launch {
-                                    try {
-                                        promptSyncRepository?.get()?.ensureHydrated(currentUid)
-                                    } catch (_: Exception) {}
-                                    try {
-                                        promptSyncRepository?.get()?.schedulePromptSync(currentUid)
-                                    } catch (_: Exception) {}
-                                }
-                            }
-                            targetDestination
-                        }
-                        is SessionGateResult.Conflict -> {
-                            _startupState.value = AppStartupState.SessionConflict(gateResult.activeDeviceName)
+                        } else {
+                            _startupState.value = AppStartupState.Error(err.message ?: "Failed to resolve session gate.")
                             startupCoordinator.completeAll()
                             return
-                        }
-                        is SessionGateResult.Failure -> {
-                            val err = gateResult.error
-                            if (isExplicitSessionRevocation(err)) {
-                                diagnosticLogger.warn(DiagnosticCategory.AUTH, "STARTUP_SESSION_REVOKED", throwable = err)
-                                _isCleaning.value = true
-                                try {
-                                    val key = CleanupEventKey(
-                                        targetUid = authRepository.currentUserId,
-                                        sessionInstanceId = sessionManager.localSessionId.first() ?: "UNKNOWN"
-                                    )
-                                    logoutCoordinator.performFullCleanup(key)
-                                } catch (cleanupErr: Exception) {
-                                    diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_SESSION_CLEANUP_FAILED", throwable = cleanupErr)
-                                } finally {
-                                    _isCleaning.value = false
-                                }
-                                Login
-                            } else if (isAppCheckOrDegradedClaimError(err)) {
-                                diagnosticLogger.warn(DiagnosticCategory.AUTH, "STARTUP_SESSION_GATE_DEGRADED", throwable = err)
-                                targetDestination
-                            } else {
-                                _startupState.value = AppStartupState.Error(err.message ?: "Failed to resolve session gate.")
-                                startupCoordinator.completeAll()
-                                return
-                            }
                         }
                     }
                 }
@@ -855,17 +919,22 @@ class MainViewModel @Inject constructor(
                 val tombstoneResult = settingsRepo.verifyDeletionTombstone(currentUid)
                 if (tombstoneResult.isFailure) {
                     val err = tombstoneResult.exceptionOrNull()
-                    diagnosticLogger.error(DiagnosticCategory.AUTH, "DELETION_RECOVERY_TOMBSTONE_INVALID", throwable = err)
-                    val message = when (err) {
-                        is IllegalStateException -> err.message ?: "Account deletion tombstone is missing or invalid."
-                        is java.io.IOException -> "Network unavailable. Please check your connection and try again."
-                        else -> err?.message ?: "Failed to verify account status. Please try again."
+                    if (err is com.saurabh.artifact.repository.TombstoneMissingException) {
+                        diagnosticLogger.warn(DiagnosticCategory.AUTH, "DELETION_RECOVERY_TOMBSTONE_MISSING_PROCEEDING")
+                        // Allow recovery execution when tombstone is absent (Interruption State 1)
+                    } else {
+                        diagnosticLogger.error(DiagnosticCategory.AUTH, "DELETION_RECOVERY_TOMBSTONE_INVALID", throwable = err)
+                        val message = when (err) {
+                            is IllegalStateException -> err.message ?: "Account deletion tombstone is missing or invalid."
+                            is java.io.IOException -> "Network unavailable. Please check your connection and try again."
+                            else -> err?.message ?: "Failed to verify account status. Please try again."
+                        }
+                        _deletionRecoveryState.value = DeletionRecoveryUiState(
+                            isLoading = false,
+                            errorMessage = message
+                        )
+                        return@launch
                     }
-                    _deletionRecoveryState.value = DeletionRecoveryUiState(
-                        isLoading = false,
-                        errorMessage = message
-                    )
-                    return@launch
                 }
             }
 

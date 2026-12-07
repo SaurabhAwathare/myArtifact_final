@@ -248,7 +248,6 @@ class StartupCoordinator @Inject constructor(
                     if (pendingUid != null && currentUser != null && currentUser.uid == pendingUid) {
                         ArtifactLogger.w(DiagnosticCategory.STARTUP, "INTERRUPTED_DELETION_AUTH_PENDING", mapOf(LogKeys.USER_ID to pendingUid))
                         _stage.value = StartupStage.DELETION_CLEANUP
-                        _terminalError.value = Exception("Account deletion is pending. Please complete account deletion.")
                         return@launch
                     }
 

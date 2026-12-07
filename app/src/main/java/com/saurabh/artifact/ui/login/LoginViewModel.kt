@@ -8,6 +8,7 @@ import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.repository.AuthRepository
 import com.saurabh.artifact.repository.SessionGateResult
+import com.saurabh.artifact.repository.SessionState
 import com.saurabh.artifact.domain.auth.RegistrationCoordinator
 import com.saurabh.artifact.domain.auth.RegistrationResult
 import com.saurabh.artifact.repository.PromptSyncRepository
@@ -75,6 +76,9 @@ class LoginViewModel @Inject constructor(
         if (authRepository.currentUser.value != null) {
             _loginState.value = LoginState.Loading
             viewModelScope.launch {
+                if (authRepository.sessionState.value is SessionState.Unavailable) {
+                    authRepository.resetSessionVerification()
+                }
                 completeLoginWithSessionGate()
             }
         }
@@ -86,25 +90,21 @@ class LoginViewModel @Inject constructor(
             "SESSION_RESOLUTION_STARTED",
             mapOf("hasFirebaseUser" to (authRepository.currentUser.value != null))
         )
-        val result = registrationCoordinator.ensureProfileExists()
-        when (result) {
-            is RegistrationResult.SuccessNewUser,
-            is RegistrationResult.SuccessExistingUser -> {
-                val deviceName = Build.MODEL ?: "Android Device"
+        val deviceName = Build.MODEL ?: "Android Device"
+        when (val gateResult = authRepository.resolveSessionGate(deviceName)) {
+            is SessionGateResult.Approved -> {
                 diagnosticLogger.info(
                     DiagnosticCategory.AUTH,
-                    "PROFILE_REGISTRATION_SUCCESS",
-                    mapOf("userType" to if (result is RegistrationResult.SuccessNewUser) "NEW" else "EXISTING")
+                    "LOGIN_SESSION_GATE_APPROVED",
+                    mapOf("sessionApprovalCompleted" to true)
                 )
-                when (val gateResult = authRepository.resolveSessionGate(deviceName)) {
-                    is SessionGateResult.Approved -> {
+                when (val result = registrationCoordinator.ensureProfileExists()) {
+                    is RegistrationResult.SuccessNewUser,
+                    is RegistrationResult.SuccessExistingUser -> {
                         diagnosticLogger.info(
                             DiagnosticCategory.AUTH,
-                            "LOGIN_SESSION_GATE_APPROVED",
-                            mapOf(
-                                "user_type" to if (result is RegistrationResult.SuccessNewUser) "NEW" else "EXISTING",
-                                "sessionApprovalCompleted" to true
-                            )
+                            "PROFILE_REGISTRATION_SUCCESS",
+                            mapOf("userType" to if (result is RegistrationResult.SuccessNewUser) "NEW" else "EXISTING")
                         )
                         val currentUid = authRepository.currentUser.value?.uid ?: authRepository.currentUserId
                         if (currentUid.isNotBlank()) {
@@ -119,42 +119,42 @@ class LoginViewModel @Inject constructor(
                         }
                         _loginState.value = LoginState.Success(result)
                     }
-                    is SessionGateResult.Conflict -> {
-                        diagnosticLogger.warn(
-                            DiagnosticCategory.AUTH,
-                            "LOGIN_SESSION_GATE_CONFLICT",
-                            mapOf("activeDevice" to gateResult.activeDeviceName)
-                        )
-                        _loginState.value = LoginState.Conflict(gateResult.activeDeviceName)
-                    }
-                    is SessionGateResult.Failure -> {
-                        val err = gateResult.error
+                    is RegistrationResult.Failure -> {
                         diagnosticLogger.error(
                             DiagnosticCategory.AUTH,
-                            "LOGIN_SESSION_GATE_FAILED",
+                            "PROFILE_REGISTRATION_FAILED",
                             mapOf(
-                                "stage" to "SESSION_GATE",
-                                "exceptionClass" to err.javaClass.name,
-                                "sanitizedMessage" to (err.message ?: "no message")
+                                "stage" to "PROFILE_REGISTRATION",
+                                "exceptionClass" to result.exception.javaClass.name,
+                                "sanitizedMessage" to (result.exception.message ?: "no message")
                             ),
-                            throwable = err
+                            throwable = result.exception
                         )
-                        _loginState.value = LoginState.Error(ErrorMessageMapper.map(err))
+                        _loginState.value = LoginState.Error(ErrorMessageMapper.map(result.exception))
                     }
                 }
             }
-            is RegistrationResult.Failure -> {
+            is SessionGateResult.Conflict -> {
+                diagnosticLogger.warn(
+                    DiagnosticCategory.AUTH,
+                    "LOGIN_SESSION_GATE_CONFLICT",
+                    mapOf("activeDevice" to gateResult.activeDeviceName)
+                )
+                _loginState.value = LoginState.Conflict(gateResult.activeDeviceName)
+            }
+            is SessionGateResult.Failure -> {
+                val err = gateResult.error
                 diagnosticLogger.error(
                     DiagnosticCategory.AUTH,
-                    "PROFILE_REGISTRATION_FAILED",
+                    "LOGIN_SESSION_GATE_FAILED",
                     mapOf(
-                        "stage" to "PROFILE_REGISTRATION",
-                        "exceptionClass" to result.exception.javaClass.name,
-                        "sanitizedMessage" to (result.exception.message ?: "no message")
+                        "stage" to "SESSION_GATE",
+                        "exceptionClass" to err.javaClass.name,
+                        "sanitizedMessage" to (err.message ?: "no message")
                     ),
-                    throwable = result.exception
+                    throwable = err
                 )
-                _loginState.value = LoginState.Error(ErrorMessageMapper.map(result.exception))
+                _loginState.value = LoginState.Error(ErrorMessageMapper.map(err))
             }
         }
     }

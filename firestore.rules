@@ -94,6 +94,13 @@ service cloud.firestore {
              newR >= oldR;
     }
 
+    function isValidBioUpdate(oldData, newData) {
+      return !newData.diff(oldData).affectedKeys().hasAny(['bio']) ||
+             ('bio' in newData &&
+              newData.bio is string &&
+              newData.bio.size() <= 160);
+    }
+
     function isCreationStatusValid(data) {
       let status = data.get('status', 'PENDING_UPLOAD');
       let audioUrl = data.get('audioUrl', '');
@@ -119,21 +126,126 @@ service cloud.firestore {
              (newStatus == 'DELETED');
     }
 
+    function isValidSigilConfigCreate(config, sigilSeed) {
+      return config is map &&
+             config.keys().hasOnly(['seed', 'version', 'palette', 'variant', 'style', 'weight']) &&
+             config.keys().hasAll(['seed', 'version', 'palette', 'variant', 'style', 'weight']) &&
+             config.seed is string &&
+             config.seed == sigilSeed &&
+             config.version is int &&
+             config.version == 3 &&
+             config.palette is string &&
+             config.palette in ['AURORA', 'EMBER', 'FOREST', 'MONO', 'CELESTIAL'] &&
+             config.variant is string &&
+             config.variant in ['LIGHT', 'DARK', 'GHOST'] &&
+             config.style is string &&
+             config.style in ['OUTLINE', 'FILLED', 'MIXED'] &&
+             ((config.weight is int && config.weight == 2) ||
+              (config.weight is float && config.weight == 2.0));
+    }
+
+    function isValidIdentityMetadataCreate(meta) {
+      return meta is map &&
+             meta.keys().hasOnly([
+               'lastIdentityChangeAt', 'identityChangeCount30Days', 'emergencyResetCount',
+               'identityResetVersion', 'lastCompletedIdentityVersion',
+               'resetStartedAt', 'resetCompletedAt'
+             ]) &&
+             meta.keys().hasAll([
+               'lastIdentityChangeAt', 'identityChangeCount30Days', 'emergencyResetCount',
+               'identityResetVersion', 'lastCompletedIdentityVersion',
+               'resetStartedAt', 'resetCompletedAt'
+             ]) &&
+             meta.lastIdentityChangeAt == null &&
+             meta.identityChangeCount30Days is int &&
+             meta.identityChangeCount30Days == 0 &&
+             meta.emergencyResetCount is int &&
+             meta.emergencyResetCount == 0 &&
+             meta.identityResetVersion is int &&
+             meta.identityResetVersion == 0 &&
+             meta.lastCompletedIdentityVersion is int &&
+             meta.lastCompletedIdentityVersion == 0 &&
+             meta.resetStartedAt == null &&
+             meta.resetCompletedAt == null;
+    }
+
+    function isValidUserCreate(uid, data) {
+      return data.keys().hasOnly([
+               'id', 'anonymousId', 'anonymousName', 'anonymousSigil', 'sigilSeed',
+               'sigilColor', 'sigilConfig', 'emotionalProfile', 'isAnonymous',
+               'dominantEmotion', 'usernameUpdatedAt', 'createdAt', 'bio',
+               'resonanceInCount', 'resonanceOutCount', 'followersCount', 'followingCount',
+               'artifactsCount', 'totalContributions', 'lastPromptId', 'identityMetadata',
+               'schemaVersion', 'avatarConfig'
+             ]) &&
+             data.keys().hasAll([
+               'id', 'anonymousId', 'anonymousName', 'anonymousSigil', 'sigilSeed',
+               'sigilColor', 'sigilConfig', 'emotionalProfile', 'isAnonymous',
+               'createdAt', 'bio', 'resonanceInCount', 'resonanceOutCount',
+               'followersCount', 'followingCount', 'artifactsCount', 'totalContributions',
+               'lastPromptId', 'identityMetadata', 'schemaVersion'
+             ]) &&
+             data.id is string &&
+             data.id == uid &&
+             data.isAnonymous is bool &&
+             data.isAnonymous == true &&
+             data.anonymousId is string &&
+             data.anonymousId.size() >= 1 &&
+             data.anonymousId.size() <= 64 &&
+             data.anonymousName is string &&
+             data.anonymousName.size() >= 3 &&
+             data.anonymousName.size() <= 30 &&
+             data.anonymousName == data.anonymousName.trim() &&
+             data.anonymousName.matches('^[a-zA-Z0-9_@.·][a-zA-Z0-9_@.· ]+[a-zA-Z0-9_@.·]$') &&
+             !(data.anonymousName.lower() in ['admin', 'administrator', 'moderator', 'mod', 'support', 'official', 'artifact', 'system', 'anonymous', 'root']) &&
+             data.anonymousSigil is string &&
+             data.anonymousSigil.size() >= 1 &&
+             data.anonymousSigil.size() <= 16 &&
+             data.sigilSeed is string &&
+             data.sigilSeed.size() >= 1 &&
+             data.sigilSeed.size() <= 128 &&
+             data.sigilColor is string &&
+             data.sigilColor.size() >= 4 &&
+             data.sigilColor.size() <= 16 &&
+             data.sigilColor.matches('^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$') &&
+             isValidSigilConfigCreate(data.sigilConfig, data.sigilSeed) &&
+             data.emotionalProfile is string &&
+             data.emotionalProfile.size() >= 1 &&
+             data.emotionalProfile.size() <= 64 &&
+             data.bio is string &&
+             data.bio == '' &&
+             data.lastPromptId is string &&
+             data.lastPromptId == '' &&
+             data.schemaVersion is int &&
+             data.schemaVersion == 2 &&
+             (!('dominantEmotion' in data) || data.dominantEmotion == null) &&
+             (!('usernameUpdatedAt' in data) || data.usernameUpdatedAt == null) &&
+             (!('avatarConfig' in data) || data.avatarConfig == null) &&
+             data.resonanceInCount is int &&
+             data.resonanceInCount == 0 &&
+             data.resonanceOutCount is int &&
+             data.resonanceOutCount == 0 &&
+             data.followersCount is int &&
+             data.followersCount == 0 &&
+             data.followingCount is int &&
+             data.followingCount == 0 &&
+             data.artifactsCount is int &&
+             data.artifactsCount == 0 &&
+             data.totalContributions is int &&
+             data.totalContributions == 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt == request.time &&
+             isValidIdentityMetadataCreate(data.identityMetadata);
+    }
+
     // --- USERS & PROFILES ---
     match /users/{uid} {
       allow read: if isOwner(uid) && isActiveSession(uid);
 
       allow create: if isOwner(uid) &&
                     isNotPendingDeletion(uid) &&
-                    request.resource.data.keys().hasOnly([
-                      'anonymousId', 'anonymousName', 'anonymousSigil', 'sigilSeed',
-                      'sigilColor', 'sigilConfig', 'createdAt', 'identityMetadata',
-                      'avatarConfig', 'resonanceInCount', 'resonanceOutCount',
-                      'followersCount', 'followingCount'
-                    ]) &&
-                    !("isAdmin" in request.resource.data) &&
-                    !("admin" in request.resource.data) &&
-                    !("accountStatus" in request.resource.data);
+                    isActiveSession(uid) &&
+                    isValidUserCreate(uid, request.resource.data);
 
       allow update: if resource != null &&
                     isOwner(uid) &&
@@ -144,7 +256,8 @@ service cloud.firestore {
                       'emotionPreferences', 'lastActivityTimestamp', 'softStreakCount', 'lastSeen',
                       'resonanceInCount', 'resonanceOutCount', 'followersCount', 'followingCount'
                     ]) &&
-                    isValidIdentityUpdate(resource.data, request.resource.data);
+                    isValidIdentityUpdate(resource.data, request.resource.data) &&
+                    isValidBioUpdate(resource.data, request.resource.data);
 
       allow delete: if false;
 
@@ -169,6 +282,7 @@ service cloud.firestore {
                           ])) ||
                          ((exists(/databases/$(database)/documents/deleted_users/$(uid)) ||
                            existsAfter(/databases/$(database)/documents/deleted_users/$(uid))) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeSessionId']) &&
                           (!('activeSessionId' in request.resource.data) ||
                            request.resource.data.activeSessionId == null ||
                            request.resource.data.activeSessionId == ''))
@@ -243,7 +357,7 @@ service cloud.firestore {
                                  request.resource.data.keys().hasOnly(['userId', 'artifactId', 'suppressedAt', 'type']) &&
                                  request.resource.data.keys().hasAll(['userId', 'artifactId', 'suppressedAt', 'type']);
 
-        allow delete: if isOwner(uid) && isNotPendingDeletion(uid) && isActiveSession(uid);
+        allow delete: if isOwner(uid) && (isActiveSession(uid) || exists(/databases/$(database)/documents/deleted_users/$(uid)));
       }
 
       // Resonance

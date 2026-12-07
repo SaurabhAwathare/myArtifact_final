@@ -39,6 +39,9 @@ class UserSessionManager @Inject constructor(
         val ACTIVE_DEVICE_KEY_ID = stringPreferencesKey("active_device_key_id")
         val ACTIVE_DEVICE_PUBLIC_KEY = stringPreferencesKey("active_device_public_key")
         val RECOVERY_FREEZE_UNTIL = longPreferencesKey("recovery_freeze_until")
+        val PENDING_FIRST_DEVICE_CLAIM_UID = stringPreferencesKey("pending_first_device_claim_uid")
+        val PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID = stringPreferencesKey("pending_first_device_claim_correlation_id")
+        val PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME = stringPreferencesKey("pending_first_device_claim_device_name")
     }
 
     internal val rawPreferences: Flow<Preferences> = dataStore.data
@@ -86,6 +89,114 @@ class UserSessionManager @Inject constructor(
                 preferences.remove(PreferencesKeys.RECOVERY_FREEZE_UNTIL)
             } else {
                 preferences[PreferencesKeys.RECOVERY_FREEZE_UNTIL] = freezeUntilMillis
+            }
+        }
+    }
+
+    /**
+     * Returns the persisted pending first-device claim correlation ID for [uid], or null if none
+     * exists or if the stored claim belongs to a different UID.
+     */
+    suspend fun getPendingFirstDeviceClaimCorrelationId(uid: String): String? {
+        if (uid.isBlank()) return null
+        val preferences = dataStore.data
+            .catch { exception ->
+                if (exception is IOException) {
+                    emit(emptyPreferences())
+                } else {
+                    throw exception
+                }
+            }
+            .first()
+        val storedUid = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID]
+        val storedId = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID]
+        return if (storedUid == uid && !storedId.isNullOrBlank()) storedId else null
+    }
+
+    /**
+     * Returns the persisted device name associated with the pending first-device claim for [uid],
+     * or null if unavailable or owned by another UID.
+     */
+    suspend fun getPendingFirstDeviceClaimDeviceName(uid: String): String? {
+        if (uid.isBlank()) return null
+        val preferences = dataStore.data
+            .catch { exception ->
+                if (exception is IOException) {
+                    emit(emptyPreferences())
+                } else {
+                    throw exception
+                }
+            }
+            .first()
+        val storedUid = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID]
+        val storedDeviceName = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME]
+        return if (storedUid == uid && !storedDeviceName.isNullOrBlank()) storedDeviceName else null
+    }
+
+    /**
+     * Atomically retrieves the existing pending first-device claim correlation ID for [uid],
+     * or generates and persists a new UUID before returning. If a pending claim exists for a
+     * different UID, it is replaced atomically so one UID never reuses another UID's ID.
+     */
+    suspend fun getOrCreatePendingFirstDeviceClaimCorrelationId(
+        uid: String,
+        deviceName: String? = null
+    ): String? {
+        if (uid.isBlank()) return null
+        var resolvedCorrelationId: String? = null
+        val cleanDeviceName = deviceName?.trim()?.takeIf { it.isNotEmpty() }
+        dataStore.edit { preferences ->
+            val storedUid = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID]
+            val storedId = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID]
+            if (storedUid == uid && !storedId.isNullOrBlank()) {
+                resolvedCorrelationId = storedId
+                if (cleanDeviceName != null && preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME].isNullOrBlank()) {
+                    preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME] = cleanDeviceName
+                }
+            } else {
+                val generated = UUID.randomUUID().toString()
+                preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID] = uid
+                preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID] = generated
+                if (cleanDeviceName != null) {
+                    preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME] = cleanDeviceName
+                } else {
+                    preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME)
+                }
+                resolvedCorrelationId = generated
+            }
+        }
+        return resolvedCorrelationId
+    }
+
+    /**
+     * Atomically clears the pending first-device claim correlation ID.
+     * When [expectedUid] is non-null, only clears if the stored claim belongs to [expectedUid]
+     * so stale callbacks from an old UID cannot wipe another UID's pending state.
+     */
+    suspend fun clearPendingFirstDeviceClaimCorrelationId(expectedUid: String? = null) {
+        if (expectedUid != null && expectedUid.isBlank()) return
+        dataStore.edit { preferences ->
+            val storedUid = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID]
+            if (expectedUid == null || storedUid == expectedUid) {
+                preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID)
+                preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID)
+                preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME)
+            }
+        }
+    }
+
+    /**
+     * Atomically clears any pending first-device claim owned by a UID other than [currentUid].
+     * Used on account switch while preserving [currentUid]'s own pending claim across process death.
+     */
+    suspend fun clearPendingFirstDeviceClaimForDifferentUser(currentUid: String) {
+        if (currentUid.isBlank()) return
+        dataStore.edit { preferences ->
+            val storedUid = preferences[PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID]
+            if (storedUid != null && storedUid != currentUid) {
+                preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_UID)
+                preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID)
+                preferences.remove(PreferencesKeys.PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME)
             }
         }
     }

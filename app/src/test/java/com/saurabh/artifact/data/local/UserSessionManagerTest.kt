@@ -887,5 +887,123 @@ class UserSessionManagerTest {
         assertEquals(10L, profile.resonanceOutCount)
         assertEquals(com.saurabh.artifact.model.avatar.AvatarAssetIds.FACE_OVAL_01, profile.avatarConfig?.faceShape)
     }
+
+    // ==========================================
+    // Stage 4: First-Device Claim Correlation ID Tests
+    // ==========================================
+
+    @Test
+    fun `STAGE 4 - first claim generates and persists one correlation ID`() = runTest {
+        val (manager, _) = createManager("stage4_generate.preferences_pb")
+
+        val correlationId = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+
+        assertNotNull(correlationId)
+        org.junit.Assert.assertTrue(correlationId!!.isNotBlank())
+        assertEquals(correlationId, manager.getPendingFirstDeviceClaimCorrelationId("uid_A"))
+        assertEquals("Pixel 9", manager.getPendingFirstDeviceClaimDeviceName("uid_A"))
+    }
+
+    @Test
+    fun `STAGE 4 - retry reuses the same correlation ID`() = runTest {
+        val (manager, _) = createManager("stage4_retry_reuse.preferences_pb")
+
+        val first = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+        val second = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+        val third = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+
+        assertNotNull(first)
+        assertEquals(first, second)
+        assertEquals(first, third)
+    }
+
+    @Test
+    fun `STAGE 4 - process recreation restores the same correlation ID`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = context.preferencesDataStoreFile("stage4_process_death.preferences_pb")
+        val blockStore = mockk<BlockStoreManager>(relaxed = true)
+
+        val scope1 = CoroutineScope(Dispatchers.IO + Job())
+        val ds1 = PreferenceDataStoreFactory.create(scope = scope1, produceFile = { file })
+        val manager1 = UserSessionManager(ds1, blockStore)
+
+        val initialId = manager1.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+        assertNotNull(initialId)
+
+        // Cancel first process scope before recreating DataStore on the same file
+        scope1.coroutineContext[Job]?.cancel()
+        kotlinx.coroutines.delay(50)
+
+        val manager2 = UserSessionManager(
+            PreferenceDataStoreFactory.create(scope = backgroundScope, produceFile = { file }),
+            blockStore
+        )
+
+        val restoredId = manager2.getPendingFirstDeviceClaimCorrelationId("uid_A")
+        val restoredDevice = manager2.getPendingFirstDeviceClaimDeviceName("uid_A")
+        val retriedId = manager2.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+
+        assertEquals(initialId, restoredId)
+        assertEquals("Pixel 9", restoredDevice)
+        assertEquals(initialId, retriedId)
+    }
+
+    @Test
+    fun `STAGE 4 - different UID cannot access previous UIDs correlation ID`() = runTest {
+        val (manager, _) = createManager("stage4_uid_isolation.preferences_pb")
+
+        val uidAId = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+        assertNotNull(uidAId)
+
+        // uid_B must NOT see uid_A's pending correlation ID
+        org.junit.Assert.assertNull(manager.getPendingFirstDeviceClaimCorrelationId("uid_B"))
+        org.junit.Assert.assertNull(manager.getPendingFirstDeviceClaimDeviceName("uid_B"))
+
+        // When uid_B starts a claim, it generates a distinct correlation ID
+        val uidBId = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_B", "Pixel 9")
+        assertNotNull(uidBId)
+        org.junit.Assert.assertNotEquals(uidAId, uidBId)
+        assertEquals(uidBId, manager.getPendingFirstDeviceClaimCorrelationId("uid_B"))
+        org.junit.Assert.assertNull(manager.getPendingFirstDeviceClaimCorrelationId("uid_A"))
+    }
+
+    @Test
+    fun `STAGE 4 - logout clear clears pending claim state`() = runTest {
+        val (manager, _) = createManager("stage4_logout_clear.preferences_pb")
+
+        val id = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+        assertNotNull(id)
+
+        manager.clear()
+
+        org.junit.Assert.assertNull(manager.getPendingFirstDeviceClaimCorrelationId("uid_A"))
+        org.junit.Assert.assertNull(manager.getPendingFirstDeviceClaimDeviceName("uid_A"))
+    }
+
+    @Test
+    fun `STAGE 4 - account switch clears old UID pending state while preserving active UID`() = runTest {
+        val (manager, _) = createManager("stage4_account_switch.preferences_pb")
+
+        manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_A", "Pixel 9")
+        manager.clearPendingFirstDeviceClaimForDifferentUser("uid_B")
+
+        org.junit.Assert.assertNull(manager.getPendingFirstDeviceClaimCorrelationId("uid_A"))
+
+        val uidBId = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_B", "Pixel 10")
+        // Calling clearPendingFirstDeviceClaimForDifferentUser for uid_B itself must NOT wipe uid_B
+        manager.clearPendingFirstDeviceClaimForDifferentUser("uid_B")
+        assertEquals(uidBId, manager.getPendingFirstDeviceClaimCorrelationId("uid_B"))
+    }
+
+    @Test
+    fun `STAGE 4 - old UID callback cannot clear another UIDs pending claim state`() = runTest {
+        val (manager, _) = createManager("stage4_old_uid_guard.preferences_pb")
+
+        val uidBId = manager.getOrCreatePendingFirstDeviceClaimCorrelationId("uid_B", "Pixel 10")
+        manager.clearPendingFirstDeviceClaimCorrelationId(expectedUid = "uid_A")
+
+        assertEquals(uidBId, manager.getPendingFirstDeviceClaimCorrelationId("uid_B"))
+        assertEquals("Pixel 10", manager.getPendingFirstDeviceClaimDeviceName("uid_B"))
+    }
 }
 

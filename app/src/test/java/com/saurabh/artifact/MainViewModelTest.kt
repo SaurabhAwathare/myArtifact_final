@@ -1547,4 +1547,147 @@ class MainViewModelTest {
         // Verify determineInitialRoute (via getInitialDestinationUseCase) was called only once for the active attempt
         coVerify(exactly = 1) { getInitialDestinationUseCase() }
     }
+
+    @Test
+    fun `STAGE 1 - cold start resolves session before profile access`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Approved
+        coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
+        every { onboardingManager.isMnemonicSaved("user123") } returns flowOf(true)
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        coVerifyOrder {
+            authRepository.resolveSessionGate(any())
+            registrationCoordinator.ensureProfileExists()
+        }
+        assertEquals(
+            AppStartupState.Ready(startDestination = Home, securityStatus = SecurityStatus.PENDING),
+            viewModel.startupState.value
+        )
+    }
+
+    @Test
+    fun `STAGE 1 - conflict enters SessionConflict without profile initialization`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Conflict("Pixel 9 Pro")
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { registrationCoordinator.ensureProfileExists() }
+        assertEquals(AppStartupState.SessionConflict("Pixel 9 Pro"), viewModel.startupState.value)
+    }
+
+    @Test
+    fun `STAGE 1 - explicit revocation from session gate performs full cleanup without profile access`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        coEvery { logoutCoordinator.performFullCleanup(any()) } returns CleanupResult(CleanupStatus.COMPLETED)
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Failure(
+            AppError.Unauthenticated("Session revoked")
+        )
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { registrationCoordinator.ensureProfileExists() }
+        coVerify(exactly = 1) { logoutCoordinator.performFullCleanup(any()) }
+        assertEquals(
+            AppStartupState.Ready(startDestination = Login, securityStatus = SecurityStatus.PENDING),
+            viewModel.startupState.value
+        )
+    }
+
+    @Test
+    fun `STAGE 1 - App Check degraded-mode fallback from session gate reaches Ready(Home) safely`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        val appCheckError = mockk<FirebaseException> {
+            every { message } returns "AppCheck token unavailable (403)"
+            every { cause } returns null
+        }
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Failure(appCheckError)
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { registrationCoordinator.ensureProfileExists() }
+        coVerify(exactly = 0) { logoutCoordinator.performFullCleanup(any()) }
+        assertEquals(
+            AppStartupState.Ready(startDestination = Home, securityStatus = SecurityStatus.PENDING),
+            viewModel.startupState.value
+        )
+    }
+
+    @Test
+    fun `STAGE 1 - successful session approval routes new user to IdentityReveal`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Approved
+        coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessNewUser
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        coVerifyOrder {
+            authRepository.resolveSessionGate(any())
+            registrationCoordinator.ensureProfileExists()
+        }
+        assertEquals(
+            AppStartupState.Ready(startDestination = IdentityReveal, securityStatus = SecurityStatus.PENDING),
+            viewModel.startupState.value
+        )
+    }
+
+    @Test
+    fun `STAGE 4 - retryStartup resets session verification when sessionState is Unavailable`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user123" }
+        every { authRepository.currentUserId } returns "user123"
+        testAuthFlow.value = user
+        sessionStateFlow.value = SessionState.Unavailable(Exception("Callable timeout"))
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+        coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Approved
+
+        viewModel.retryStartup()
+        advanceUntilIdle()
+
+        verify(exactly = 1) { authRepository.resetSessionVerification() }
+        assertTrue(viewModel.startupState.value is AppStartupState.Ready)
+        assertEquals(Home, (viewModel.startupState.value as AppStartupState.Ready).startDestination)
+    }
+
+    @Test
+    fun `STAGE 4 - pending-deletion rejection from session gate does not enter degraded Home`() = runTest {
+        val user = mockk<FirebaseUser> { every { uid } returns "user_deleted" }
+        every { authRepository.currentUserId } returns "user_deleted"
+        testAuthFlow.value = user
+        coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
+
+        val functionsErr = mockk<com.google.firebase.FirebaseException> {
+            every { message } returns "PERMISSION_DENIED: User account deleted or deletion in progress."
+            every { cause } returns null
+        }
+        coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Failure(AppError.from(functionsErr))
+
+        viewModel.start()
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { registrationCoordinator.ensureProfileExists() }
+        assertTrue(viewModel.startupState.value is AppStartupState.Error)
+    }
 }

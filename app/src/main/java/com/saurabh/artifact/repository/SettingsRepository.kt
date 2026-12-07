@@ -32,6 +32,8 @@ import javax.inject.Singleton
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
+class TombstoneMissingException(userId: String) : IllegalStateException("Account deletion tombstone is missing for user: $userId")
+
 @Singleton
 class SettingsRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
@@ -243,12 +245,16 @@ class SettingsRepository @Inject constructor(
             maintenanceRepository.setPendingDeletion(userId)
 
             // 3. Purge private suppression subcollection documents BEFORE tombstone & activeSessionId invalidation
-            // (Security rules require isNotPendingDeletion && isActiveSession for suppression document deletion)
-            val suppressionDocs = firestore.collection("users").document(userId)
-                .collection("private").document("suppressions")
-                .collection("artifacts").get().await()
+            val suppressionDocs = try {
+                firestore.collection("users").document(userId)
+                    .collection("private").document("suppressions")
+                    .collection("artifacts").get().await()
+            } catch (e: Exception) {
+                Log.w("SettingsRepository", "Suppression fetch during deletion failed: ${e.message}")
+                null
+            }
 
-            if (!suppressionDocs.isEmpty) {
+            if (suppressionDocs != null && !suppressionDocs.isEmpty) {
                 val chunks = suppressionDocs.documents.chunked(500)
                 for (chunk in chunks) {
                     val batch = firestore.batch()
@@ -278,16 +284,16 @@ class SettingsRepository @Inject constructor(
                 }
             }.await()
 
-            // 4. Delete the Firebase Authentication account (authoritative point of no return)
+            // 5. Delete the Firebase Authentication account (authoritative point of no return)
             authRepository.deleteCurrentUser().getOrThrow()
 
-            // 5. Complete local cleanup (Hardening)
+            // 6. Complete local cleanup (Hardening)
             val cleanupResult = logoutCoordinator.get().performFullCleanup(key)
             if (!cleanupResult.isFullySuccessful) {
                 throw IllegalStateException("Local cleanup incomplete: ${cleanupResult.status}")
             }
 
-            // 6. Purge only the deleting account's pending Qualified Play records
+            // 7. Purge only the deleting account's pending Qualified Play records
             try {
                 qualifiedPlayRepository.get().deletePlaysForUser(userId)
             } catch (e: Exception) {
@@ -295,7 +301,7 @@ class SettingsRepository @Inject constructor(
                 throw e
             }
 
-            // 7. Clear local deletion marker only after successful cleanup
+            // 8. Clear local deletion marker only after successful cleanup
             maintenanceRepository.setPendingDeletion(null)
 
             Result.success(Unit)
@@ -313,7 +319,7 @@ class SettingsRepository @Inject constructor(
             val tombstoneRef = firestore.collection("deleted_users").document(userId)
             val tombstoneDoc = tombstoneRef.get().await()
             if (!tombstoneDoc.exists()) {
-                return Result.failure(IllegalStateException("Account deletion tombstone is missing."))
+                return Result.failure(TombstoneMissingException(userId))
             }
             val state = tombstoneDoc.getString("state")
             if (state != "PENDING_DELETION" && state != "PENDING" && state != "DELETED") {
@@ -342,10 +348,15 @@ class SettingsRepository @Inject constructor(
             return Result.failure(IllegalStateException("Authenticated UID ($currentUid) does not match pending deletion UID ($pendingUid)."))
         }
 
-        // 2. Confirm existing PENDING_DELETION tombstone is still present and belongs to that UID
+        // 2. Confirm existing PENDING_DELETION tombstone is present and belongs to that UID
         val tombstoneVerification = verifyDeletionTombstone(currentUid)
         if (tombstoneVerification.isFailure) {
-            return tombstoneVerification
+            val err = tombstoneVerification.exceptionOrNull()
+            if (err is TombstoneMissingException) {
+                Log.w("SettingsRepository", "Tombstone missing during deletion recovery for $currentUid; proceeding with reauthentication and deletion sequence", err)
+            } else {
+                return tombstoneVerification
+            }
         }
 
         // 3. Reauthenticate existing Firebase Authentication user

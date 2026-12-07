@@ -10,6 +10,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.model.AppError
@@ -38,11 +39,13 @@ import javax.inject.Inject
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Singleton
 
+import android.os.Build
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.messaging.FirebaseMessaging
 import com.saurabh.artifact.data.local.UserSessionManager
 import com.saurabh.artifact.model.UserPrivateSettings
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 sealed class RemoteProfileState {
@@ -105,6 +108,9 @@ class AuthRepository @Inject constructor(
     private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
     val authMutex = Mutex()
+    private val claimMutex = Mutex()
+    private val pendingClaimFallbackLock = Any()
+    private var pendingClaimFallback: Pair<String, String>? = null
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -143,6 +149,7 @@ class AuthRepository @Inject constructor(
     internal var userDataListenerId: Int = -1
     private var userDataListenerCreatedAt: Long = 0
     internal var userDataRetryJob: Job? = null
+    internal var activeUserDataUid: String? = null
     internal val activeUserDataListenerGeneration = AtomicInteger(0)
 
     internal var privateSettingsListener: ListenerRegistration? = null
@@ -188,7 +195,7 @@ class AuthRepository @Inject constructor(
                         _remoteProfileState.value = RemoteProfileState.Loading(user.uid)
                     }
 
-                    if (!isNewUser && (authInitializationJob?.isActive == true || (activeAuthUid == user.uid && userDataListener != null))) {
+                    if (!isNewUser && (authInitializationJob?.isActive == true || (activeAuthUid == user.uid && (privateSettingsListener != null || userDataListener != null)))) {
                         ArtifactLogger.d(
                             DiagnosticCategory.AUTH,
                             "AUTH_STATE_CHANGED_DUPLICATE_CALLBACK_IGNORED",
@@ -289,8 +296,8 @@ class AuthRepository @Inject constructor(
                             }
                         }
 
+                        clearPendingFirstDeviceClaimForDifferentUser(targetUid)
                         ArtifactLogger.d(DiagnosticCategory.AUTH, "AUTH_LISTENERS_STARTED")
-                        observeUserData(targetUid)
                         observePrivateSettings(targetUid)
                     }
                 }
@@ -303,6 +310,14 @@ class AuthRepository @Inject constructor(
                     _userData.value = null
                     _privateSettings.value = null
                     _sessionState.value = SessionState.NoActiveSession
+                }
+                val signedOutUid = previousUser?.uid
+                repositoryScope.launch {
+                    if (signedOutUid != null) {
+                        clearPendingFirstDeviceClaim(signedOutUid)
+                    } else if (firebaseAuth.currentUser == null) {
+                        clearPendingFirstDeviceClaim(null)
+                    }
                 }
             }
         }
@@ -345,7 +360,7 @@ class AuthRepository @Inject constructor(
             userDataRetryJob?.cancel()
             userDataRetryJob = null
 
-            if (firebaseAuth.currentUser?.uid != userId) {
+            if (firebaseAuth.currentUser?.uid != userId || _sessionState.value is SessionState.Revoked) {
                 ArtifactLogger.w(DiagnosticCategory.AUTH, "USER_DATA_LISTEN_ABORTED_USER_MISMATCH")
                 return
             }
@@ -362,6 +377,7 @@ class AuthRepository @Inject constructor(
                 }
             }
 
+            activeUserDataUid = userId
             listenerGen = activeUserDataListenerGeneration.incrementAndGet()
         }
 
@@ -384,7 +400,8 @@ class AuthRepository @Inject constructor(
             .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 synchronized(listenerLock) {
                     if (listenerGen != activeUserDataListenerGeneration.get() ||
-                        firebaseAuth.currentUser?.uid != userId) {
+                        firebaseAuth.currentUser?.uid != userId ||
+                        _sessionState.value is SessionState.Revoked) {
                         ArtifactLogger.w(
                             DiagnosticCategory.AUTH,
                             "USER_DATA_CALLBACK_STALE_IGNORED",
@@ -444,7 +461,8 @@ class AuthRepository @Inject constructor(
                                 delay(backoffMs)
                                 val shouldRetry = synchronized(listenerLock) {
                                     listenerGen == activeUserDataListenerGeneration.get() &&
-                                        firebaseAuth.currentUser?.uid == userId
+                                        firebaseAuth.currentUser?.uid == userId &&
+                                        _sessionState.value !is SessionState.Revoked
                                 }
                                 if (shouldRetry) {
                                     observeUserData(userId, attempt + 1)
@@ -540,7 +558,8 @@ class AuthRepository @Inject constructor(
 
         synchronized(listenerLock) {
             if (listenerGen == activeUserDataListenerGeneration.get() &&
-                firebaseAuth.currentUser?.uid == userId) {
+                firebaseAuth.currentUser?.uid == userId &&
+                _sessionState.value !is SessionState.Revoked) {
 
                 userDataListener?.let { oldListener ->
                     val lifetime = System.currentTimeMillis() - userDataListenerCreatedAt
@@ -607,6 +626,9 @@ class AuthRepository @Inject constructor(
         }
 
         firebaseAuth.currentUser?.getIdToken(false)
+
+        // Guard per-listener generation so repeated snapshots never trigger an automatic retry loop
+        val recoveryAttemptedForListener = AtomicBoolean(false)
 
         val registration = firestore.collection("users").document(userId)
             .collection("private").document("settings")
@@ -694,6 +716,12 @@ class AuthRepository @Inject constructor(
                     val activeDeviceName = settings?.activeDeviceName ?: "Unknown Device"
 
                     repositoryScope.launch {
+                        val isStaleBeforeWork = synchronized(listenerLock) {
+                            listenerGen != activePrivateSettingsListenerGeneration.get() ||
+                                firebaseAuth.currentUser?.uid != userId
+                        }
+                        if (isStaleBeforeWork) return@launch
+
                         val localSessionId = userSessionManager?.localSessionId?.first() ?: ""
                         var tokenVerified = false
                         if (serverActiveSessionId == localSessionId && localSessionId.isNotEmpty()) {
@@ -705,6 +733,17 @@ class AuthRepository @Inject constructor(
                                 }
                             }
                         }
+
+                        val pendingClaim = if (!serverActiveSessionId.isNullOrEmpty() && localSessionId.isEmpty()) {
+                            getPendingFirstDeviceClaim(userId)
+                        } else {
+                            null
+                        }
+
+                        var shouldStartUserData = false
+                        var shouldStopUserData = false
+                        var shouldClearPendingClaimUid: String? = null
+                        var shouldAttemptRecovery: Pair<String, String?>? = null
 
                         synchronized(listenerLock) {
                             if (listenerGen != activePrivateSettingsListenerGeneration.get() ||
@@ -718,9 +757,15 @@ class AuthRepository @Inject constructor(
                                         _sessionState.value = SessionState.NoActiveSession
                                     } else if (serverActiveSessionId == localSessionId && tokenVerified) {
                                         _sessionState.value = SessionState.Active
+                                        shouldStartUserData = true
+                                        shouldClearPendingClaimUid = userId
                                         repositoryScope.launch { synchronizeSessionToken(localSessionId) }
                                     } else if (serverActiveSessionId == localSessionId) {
                                         _sessionState.value = SessionState.PendingServerVerification
+                                    } else if (localSessionId.isEmpty() && pendingClaim != null) {
+                                        if (recoveryAttemptedForListener.compareAndSet(false, true)) {
+                                            shouldAttemptRecovery = pendingClaim
+                                        }
                                     } else {
                                         _sessionState.value = SessionState.SessionExistsOnOtherDevice(activeDeviceName)
                                     }
@@ -728,6 +773,7 @@ class AuthRepository @Inject constructor(
                                 is SessionState.Active -> {
                                     if (!snapshot.exists() || serverActiveSessionId.isNullOrEmpty()) {
                                         _sessionState.value = SessionState.NoActiveSession
+                                        shouldStopUserData = true
                                     } else if (serverActiveSessionId != localSessionId) {
                                         ArtifactLogger.w(
                                             DiagnosticCategory.AUTH,
@@ -735,10 +781,43 @@ class AuthRepository @Inject constructor(
                                             mapOf("serverSession" to (serverActiveSessionId ?: ""), "localSession" to localSessionId)
                                         )
                                         _sessionState.value = SessionState.Revoked
+                                        shouldStopUserData = true
                                     }
                                 }
                                 else -> {
                                     // Maintain current terminal state
+                                }
+                            }
+                        }
+
+                        if (shouldClearPendingClaimUid != null) {
+                            clearPendingFirstDeviceClaim(shouldClearPendingClaimUid)
+                        }
+                        if (shouldStartUserData) {
+                            ensureUserDataObserved(userId)
+                        } else if (shouldStopUserData) {
+                            stopUserDataObservation()
+                        } else {
+                            val recovery = shouldAttemptRecovery
+                            if (recovery != null) {
+                                val (correlationId, storedDeviceName) = recovery
+                                val recoveryDeviceName = storedDeviceName ?: defaultDeviceName()
+                                val recoveryResult = claimFirstDeviceInternal(
+                                    deviceName = recoveryDeviceName,
+                                    clientCorrelationId = correlationId,
+                                    expectedUid = userId,
+                                    expectedListenerGen = listenerGen
+                                )
+                                if (recoveryResult.isFailure) {
+                                    val err = recoveryResult.exceptionOrNull()
+                                        ?: Exception("First-device claim recovery failed")
+                                    synchronized(listenerLock) {
+                                        if (listenerGen == activePrivateSettingsListenerGeneration.get() &&
+                                            firebaseAuth.currentUser?.uid == userId &&
+                                            _sessionState.value is SessionState.PendingServerVerification) {
+                                            _sessionState.value = SessionState.Unavailable(err)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -846,10 +925,145 @@ class AuthRepository @Inject constructor(
         }
     }
 
+    internal fun ensureUserDataObserved(userId: String) {
+        if (userId.isBlank()) return
+        val shouldStart = synchronized(listenerLock) {
+            firebaseAuth.currentUser?.uid == userId &&
+                _sessionState.value is SessionState.Active &&
+                (userDataListener == null || activeUserDataUid != userId)
+        }
+        if (shouldStart) {
+            observeUserData(userId, attempt = 1)
+        }
+    }
+
+    internal fun stopUserDataObservation(reason: String = "SESSION_INVALIDATED") {
+        synchronized(listenerLock) {
+            userDataRetryJob?.cancel()
+            userDataRetryJob = null
+
+            if (userDataListener != null) {
+                val lifetime = System.currentTimeMillis() - userDataListenerCreatedAt
+                ArtifactLogger.i(
+                    DiagnosticCategory.AUTH,
+                    "LISTENER_REMOVED",
+                    mapOf(
+                        "path" to "userData",
+                        "listenerId" to userDataListenerId,
+                        "lifetimeMs" to lifetime,
+                        "reason" to reason
+                    )
+                )
+                userDataListener?.remove()
+                ArtifactLogger.i(DiagnosticCategory.AUTH, "LISTENER_TERMINATED", mapOf("path" to "userData"))
+            }
+            userDataListener = null
+            activeUserDataUid = null
+            activeUserDataListenerGeneration.incrementAndGet()
+            _remoteProfileState.value = null
+            _userData.value = null
+        }
+    }
+
+    private fun defaultDeviceName(): String {
+        return Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Device"
+    }
+
+    private suspend fun getOrCreatePendingFirstDeviceClaimCorrelationId(uid: String, deviceName: String): String {
+        val persisted = userSessionManager
+            ?.getOrCreatePendingFirstDeviceClaimCorrelationId(uid, deviceName)
+            ?.takeIf { it.isNotBlank() }
+        if (persisted != null) {
+            return persisted
+        }
+        return synchronized(pendingClaimFallbackLock) {
+            val existing = pendingClaimFallback
+            if (existing != null && existing.first == uid) {
+                existing.second
+            } else {
+                val generated = UUID.randomUUID().toString()
+                pendingClaimFallback = uid to generated
+                generated
+            }
+        }
+    }
+
+    private suspend fun getPendingFirstDeviceClaim(uid: String): Pair<String, String?>? {
+        val sessionManager = userSessionManager
+        val persistedId = sessionManager
+            ?.getPendingFirstDeviceClaimCorrelationId(uid)
+            ?.takeIf { it.isNotBlank() }
+        if (persistedId != null) {
+            val persistedDeviceName = sessionManager
+                .getPendingFirstDeviceClaimDeviceName(uid)
+                ?.takeIf { it.isNotBlank() }
+            return persistedId to persistedDeviceName
+        }
+        return synchronized(pendingClaimFallbackLock) {
+            val existing = pendingClaimFallback
+            if (existing != null && existing.first == uid) {
+                existing.second to null
+            } else {
+                null
+            }
+        }
+    }
+
+    private suspend fun clearPendingFirstDeviceClaim(expectedUid: String? = null) {
+        synchronized(pendingClaimFallbackLock) {
+            if (expectedUid == null || pendingClaimFallback?.first == expectedUid) {
+                pendingClaimFallback = null
+            }
+        }
+        userSessionManager?.clearPendingFirstDeviceClaimCorrelationId(expectedUid)
+    }
+
+    private suspend fun clearPendingFirstDeviceClaimForDifferentUser(currentUid: String) {
+        synchronized(pendingClaimFallbackLock) {
+            if (pendingClaimFallback != null && pendingClaimFallback?.first != currentUid) {
+                pendingClaimFallback = null
+            }
+        }
+        userSessionManager?.clearPendingFirstDeviceClaimForDifferentUser(currentUid)
+    }
+
+    private suspend fun claimAndVerifyFirstDevice(
+        user: FirebaseUser,
+        deviceName: String
+    ): SessionGateResult {
+        val correlationId = getOrCreatePendingFirstDeviceClaimCorrelationId(user.uid, deviceName)
+        val claimRes = claimFirstDeviceInternal(deviceName, correlationId)
+        return if (claimRes.isSuccess) {
+            when (val claimVal = claimRes.getOrNull()) {
+                is ClaimResult.Success -> {
+                    val localSessionId = userSessionManager?.localSessionId?.first() ?: ""
+                    val tokenClaim = user.getIdToken(false).await().claims["activeSessionId"] as? String
+                    if (tokenClaim == localSessionId && localSessionId.isNotEmpty()) {
+                        ensureUserDataObserved(user.uid)
+                        SessionGateResult.Approved
+                    } else {
+                        SessionGateResult.Failure(Exception("Token claim activeSessionId mismatch after claim"))
+                    }
+                }
+                is ClaimResult.SessionExists -> {
+                    SessionGateResult.Conflict(claimVal.activeDeviceName)
+                }
+                is ClaimResult.Failure -> {
+                    SessionGateResult.Failure(claimVal.error)
+                }
+                null -> SessionGateResult.Failure(Exception("Unknown session claim result"))
+            }
+        } else {
+            val err = claimRes.exceptionOrNull() ?: Exception("Failed to claim active session")
+            SessionGateResult.Failure(err)
+        }
+    }
+
     suspend fun resolveSessionGate(deviceName: String): SessionGateResult = authMutex.withLock {
         val user = firebaseAuth.currentUser ?: return@withLock SessionGateResult.Failure(AppError.Unauthenticated())
 
         return@withLock try {
+            val initialSessionState = _sessionState.value
             val session = awaitAuthoritativeSessionState()
             when (session) {
                 is SessionState.Active -> {
@@ -869,48 +1083,83 @@ class AuthRepository @Inject constructor(
                     }
 
                     if (tokenClaim == localSessionId && localSessionId.isNotEmpty()) {
+                        ensureUserDataObserved(user.uid)
                         SessionGateResult.Approved
                     } else {
                         SessionGateResult.Failure(Exception("Token claim activeSessionId mismatch"))
                     }
                 }
                 is SessionState.NoActiveSession -> {
-                    val claimRes = claimFirstDeviceInternal(deviceName)
-                    if (claimRes.isSuccess) {
-                        when (val claimVal = claimRes.getOrNull()) {
-                            is ClaimResult.Success -> {
-                                val localSessionId = userSessionManager?.localSessionId?.first() ?: ""
-                                val tokenClaim = user.getIdToken(false).await().claims["activeSessionId"] as? String
-                                if (tokenClaim == localSessionId && localSessionId.isNotEmpty()) {
-                                    SessionGateResult.Approved
-                                } else {
-                                    SessionGateResult.Failure(Exception("Token claim activeSessionId mismatch after claim"))
-                                }
-                            }
-                            is ClaimResult.SessionExists -> {
-                                SessionGateResult.Conflict(claimVal.activeDeviceName)
-                            }
-                            is ClaimResult.Failure -> {
-                                SessionGateResult.Failure(claimVal.error)
-                            }
-                            null -> SessionGateResult.Failure(Exception("Unknown session claim result"))
-                        }
-                    } else {
-                        val err = claimRes.exceptionOrNull() ?: Exception("Failed to claim active session")
-                        SessionGateResult.Failure(err)
-                    }
+                    claimAndVerifyFirstDevice(user, deviceName)
                 }
                 is SessionState.SessionExistsOnOtherDevice -> {
                     SessionGateResult.Conflict(session.deviceName)
                 }
                 is SessionState.Revoked -> {
-                    SessionGateResult.Failure(AppError.Unauthenticated())
+                    stopUserDataObservation("SESSION_REVOKED")
+                    SessionGateResult.Failure(AppError.Unauthenticated("Session revoked"))
                 }
                 is SessionState.TokenRefreshFailed -> {
-                    SessionGateResult.Failure(session.cause)
+                    val refreshResult = refreshSession()
+                    if (refreshResult.isFailure) {
+                        val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh failed")
+                        _sessionState.value = SessionState.TokenRefreshFailed(cause)
+                        return@withLock SessionGateResult.Failure(cause)
+                    }
+
+                    val settingsRef = firestore.collection("users").document(user.uid)
+                        .collection("private").document("settings")
+                    val settingsSnap = try {
+                        settingsRef.get(Source.SERVER).await()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val err = if (e is FirebaseFirestoreException) e else AppError.from(e)
+                        _sessionState.value = SessionState.TokenRefreshFailed(err)
+                        return@withLock SessionGateResult.Failure(err)
+                    }
+
+                    val settings = if (settingsSnap.exists()) settingsSnap.toObject(UserPrivateSettings::class.java) else null
+                    _privateSettings.value = settings
+
+                    val serverActiveSessionId = settings?.activeSessionId
+                    val activeDeviceName = settings?.activeDeviceName ?: "Unknown Device"
+                    val localSessionId = userSessionManager?.localSessionId?.first() ?: ""
+
+                    if (!settingsSnap.exists() || serverActiveSessionId.isNullOrEmpty()) {
+                        _sessionState.value = SessionState.NoActiveSession
+                        return@withLock claimAndVerifyFirstDevice(user, deviceName)
+                    }
+
+                    if (localSessionId.isEmpty() && getPendingFirstDeviceClaim(user.uid) != null) {
+                        return@withLock claimAndVerifyFirstDevice(user, deviceName)
+                    }
+
+                    if (serverActiveSessionId != localSessionId || localSessionId.isEmpty()) {
+                        _sessionState.value = SessionState.SessionExistsOnOtherDevice(activeDeviceName)
+                        return@withLock SessionGateResult.Conflict(activeDeviceName)
+                    }
+
+                    val tokenResult = user.getIdToken(false).await()
+                    val tokenClaim = tokenResult.claims["activeSessionId"] as? String
+                    if (tokenClaim == serverActiveSessionId) {
+                        synchronizeSessionToken(localSessionId)
+                        clearPendingFirstDeviceClaim(user.uid)
+                        _sessionState.value = SessionState.Active
+                        ensureUserDataObserved(user.uid)
+                        SessionGateResult.Approved
+                    } else {
+                        val mismatchErr = Exception("Token claim activeSessionId mismatch")
+                        _sessionState.value = SessionState.TokenRefreshFailed(mismatchErr)
+                        SessionGateResult.Failure(mismatchErr)
+                    }
                 }
                 is SessionState.Unavailable -> {
-                    SessionGateResult.Failure(session.cause)
+                    if (initialSessionState is SessionState.Unavailable && getPendingFirstDeviceClaim(user.uid) != null) {
+                        claimAndVerifyFirstDevice(user, deviceName)
+                    } else {
+                        SessionGateResult.Failure(session.cause)
+                    }
                 }
                 is SessionState.Uninitialized,
                 is SessionState.PendingServerVerification -> {
@@ -944,28 +1193,7 @@ class AuthRepository @Inject constructor(
             authInitializationJob = null
             activeAuthUid = null
 
-            userDataRetryJob?.cancel()
-            userDataRetryJob = null
-
-            if (userDataListener != null) {
-                val lifetime = System.currentTimeMillis() - userDataListenerCreatedAt
-                ArtifactLogger.i(
-                    DiagnosticCategory.AUTH,
-                    "LISTENER_REMOVED",
-                    mapOf(
-                        "path" to "userData",
-                        "listenerId" to userDataListenerId,
-                        "lifetimeMs" to lifetime,
-                        "reason" to "CLEANUP"
-                    )
-                )
-                userDataListener?.remove()
-                ArtifactLogger.i(DiagnosticCategory.AUTH, "LISTENER_TERMINATED", mapOf("path" to "userData"))
-            }
-            userDataListener = null
-            activeUserDataListenerGeneration.incrementAndGet()
-            _remoteProfileState.value = null
-            _userData.value = null
+            stopUserDataObservation("CLEANUP")
 
             privateSettingsRetryJob?.cancel()
             privateSettingsRetryJob = null
@@ -1017,12 +1245,14 @@ class AuthRepository @Inject constructor(
 
     suspend fun deleteCurrentUser(): Result<Unit> = authMutex.withLock {
         val user = firebaseAuth.currentUser ?: return@withLock Result.failure(AppError.Unauthenticated())
+        val deletingUid = user.uid
         try {
             // Hardening: Clear FCM token and Firestore reference before deletion while session is valid.
             // This ensures the device is de-registered even if deletion is interrupted.
             clearFcmToken()
 
             user.delete().await()
+            clearPendingFirstDeviceClaim(deletingUid)
             Result.success(Unit)
         } catch (_: com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException) {
             Result.failure(AppError.ReauthenticationRequired())
@@ -1032,6 +1262,7 @@ class AuthRepository @Inject constructor(
     }
 
     suspend fun signOut(): Result<Unit> = authMutex.withLock {
+        val signingOutUid = firebaseAuth.currentUser?.uid
         try {
             // Phase 2: Clear FCM token before signing out
             // Dependency: Requires active firebaseAuth.currentUser
@@ -1039,6 +1270,12 @@ class AuthRepository @Inject constructor(
 
             // Clear credential state (sign out from Google via Credential Manager)
             credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            // Clear UID-scoped pending first-device claim state before signing out
+            if (signingOutUid != null) {
+                clearPendingFirstDeviceClaim(signingOutUid)
+            } else {
+                clearPendingFirstDeviceClaim(null)
+            }
             // Sign out from Firebase
             firebaseAuth.signOut()
             Result.success(Unit)
@@ -1090,6 +1327,7 @@ class AuthRepository @Inject constructor(
                 return@withLock Result.success(Unit)
             }
 
+            clearPendingFirstDeviceClaim(targetUid)
             firebaseAuth.signOut()
             Result.success(Unit)
         } catch (e: Exception) {
@@ -1122,40 +1360,100 @@ class AuthRepository @Inject constructor(
         claimFirstDeviceInternal(deviceName, clientCorrelationId)
     }
 
-    internal suspend fun claimFirstDeviceInternal(deviceName: String, clientCorrelationId: String? = null): Result<ClaimResult> {
-        if (firebaseAuth.currentUser == null) return Result.failure(AppError.Unauthenticated())
-        return try {
-            val data = hashMapOf<String, Any>(
-                "deviceName" to deviceName,
-                "clientCorrelationId" to (clientCorrelationId ?: UUID.randomUUID().toString())
-            )
-            val resultMap = callCallable("claimFirstDevice", data)
-            val status = resultMap?.get("status") as? String
-            val activeSessionId = resultMap?.get("activeSessionId") as? String
-            val activeDeviceName = (resultMap?.get("activeDeviceName") as? String) ?: "Unknown Device"
+    internal suspend fun claimFirstDeviceInternal(
+        deviceName: String,
+        clientCorrelationId: String? = null,
+        expectedUid: String? = null,
+        expectedListenerGen: Int? = null
+    ): Result<ClaimResult> {
+        val initialUser = firebaseAuth.currentUser ?: return Result.failure(AppError.Unauthenticated())
+        val targetUid = expectedUid ?: initialUser.uid
+        if (initialUser.uid != targetUid) {
+            return Result.failure(AppError.Unauthenticated())
+        }
 
-            if (status == "CLAIM_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
-                synchronizeSessionToken(activeSessionId)
-                val refreshResult = refreshSession()
-                if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
-                    _sessionState.value = SessionState.Active
-                    Result.success(ClaimResult.Success)
-                } else {
-                    val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
-                    _sessionState.value = SessionState.TokenRefreshFailed(cause)
-                    Result.failure(cause)
-                }
-            } else if (status == "SESSION_EXISTS") {
-                _sessionState.value = SessionState.SessionExistsOnOtherDevice(activeDeviceName)
-                Result.success(ClaimResult.SessionExists(activeDeviceName))
-            } else {
-                Result.failure(Exception("Unknown claim status: $status"))
+        return claimMutex.withLock {
+            val activeUserBefore = firebaseAuth.currentUser
+            if (activeUserBefore == null || activeUserBefore.uid != targetUid) {
+                return@withLock Result.failure(AppError.Unauthenticated())
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            ArtifactLogger.e(DiagnosticCategory.AUTH, "CLAIM_FIRST_DEVICE_FAILED", throwable = e)
-            Result.failure(AppError.from(e))
+
+            try {
+                val resolvedCorrelationId = clientCorrelationId?.takeIf { it.isNotBlank() }
+                    ?: getOrCreatePendingFirstDeviceClaimCorrelationId(targetUid, deviceName)
+
+                val data = hashMapOf<String, Any>(
+                    "deviceName" to deviceName,
+                    "clientCorrelationId" to resolvedCorrelationId
+                )
+                val resultMap = callCallable("claimFirstDevice", data)
+
+                val activeUserAfterCall = firebaseAuth.currentUser
+                if (activeUserAfterCall == null || activeUserAfterCall.uid != targetUid) {
+                    ArtifactLogger.w(
+                        DiagnosticCategory.AUTH,
+                        "CLAIM_FIRST_DEVICE_STALE_UID_IGNORED",
+                        mapOf("expectedUid" to targetUid, "currentUid" to (activeUserAfterCall?.uid ?: "null"))
+                    )
+                    return@withLock Result.failure(AppError.Unauthenticated("Authenticated user changed during claim"))
+                }
+
+                val status = resultMap?.get("status") as? String
+                val activeSessionId = resultMap?.get("activeSessionId") as? String
+                val activeDeviceName = (resultMap?.get("activeDeviceName") as? String) ?: "Unknown Device"
+
+                if (status == "CLAIM_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
+                    synchronizeSessionToken(activeSessionId)
+                    val refreshResult = refreshSession()
+                    val claimVerified = refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)
+
+                    val activeUserAfterVerify = firebaseAuth.currentUser
+                    if (activeUserAfterVerify == null || activeUserAfterVerify.uid != targetUid) {
+                        ArtifactLogger.w(
+                            DiagnosticCategory.AUTH,
+                            "CLAIM_FIRST_DEVICE_STALE_UID_POST_VERIFY",
+                            mapOf("expectedUid" to targetUid, "currentUid" to (activeUserAfterVerify?.uid ?: "null"))
+                        )
+                        return@withLock Result.failure(AppError.Unauthenticated("Authenticated user changed during claim verification"))
+                    }
+
+                    if (claimVerified) {
+                        clearPendingFirstDeviceClaim(targetUid)
+                        synchronized(listenerLock) {
+                            if (firebaseAuth.currentUser?.uid == targetUid) {
+                                _sessionState.value = SessionState.Active
+                            }
+                        }
+                        ensureUserDataObserved(targetUid)
+                        Result.success(ClaimResult.Success)
+                    } else {
+                        val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
+                        synchronized(listenerLock) {
+                            if (firebaseAuth.currentUser?.uid == targetUid &&
+                                (expectedListenerGen == null || expectedListenerGen == activePrivateSettingsListenerGeneration.get())) {
+                                _sessionState.value = SessionState.TokenRefreshFailed(cause)
+                            }
+                        }
+                        Result.failure(cause)
+                    }
+                } else if (status == "SESSION_EXISTS") {
+                    clearPendingFirstDeviceClaim(targetUid)
+                    synchronized(listenerLock) {
+                        if (firebaseAuth.currentUser?.uid == targetUid &&
+                            (expectedListenerGen == null || expectedListenerGen == activePrivateSettingsListenerGeneration.get())) {
+                            _sessionState.value = SessionState.SessionExistsOnOtherDevice(activeDeviceName)
+                        }
+                    }
+                    Result.success(ClaimResult.SessionExists(activeDeviceName))
+                } else {
+                    Result.failure(Exception("Unknown claim status: $status"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ArtifactLogger.e(DiagnosticCategory.AUTH, "CLAIM_FIRST_DEVICE_FAILED", throwable = e)
+                Result.failure(AppError.from(e))
+            }
         }
     }
 
@@ -1177,6 +1475,7 @@ class AuthRepository @Inject constructor(
                 val refreshResult = refreshSession()
                 if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
                     _sessionState.value = SessionState.Active
+                    firebaseAuth.currentUser?.uid?.let { ensureUserDataObserved(it) }
                     Result.success(EnrollResult.Success)
                 } else {
                     val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
@@ -1199,6 +1498,7 @@ class AuthRepository @Inject constructor(
         clientCorrelationId: String
     ): Result<TransferResult> = authMutex.withLock {
         val currentUser = firebaseAuth.currentUser ?: return@withLock Result.failure(AppError.Unauthenticated())
+        val targetUid = currentUser.uid
         try {
             val data = hashMapOf<String, Any>(
                 "deviceName" to deviceName,
@@ -1213,7 +1513,11 @@ class AuthRepository @Inject constructor(
                 synchronizeSessionToken(activeSessionId)
                 val refreshResult = refreshSession()
                 if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
-                    _sessionState.value = SessionState.Active
+                    if (firebaseAuth.currentUser?.uid == targetUid) {
+                        clearPendingFirstDeviceClaim(targetUid)
+                        _sessionState.value = SessionState.Active
+                        ensureUserDataObserved(targetUid)
+                    }
                     Result.success(TransferResult.Success)
                 } else {
                     val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
@@ -1253,6 +1557,7 @@ class AuthRepository @Inject constructor(
                 val refreshResult = refreshSession()
                 if (refreshResult.isSuccess && verifyActiveSessionTokenClaim(activeSessionId)) {
                     _sessionState.value = SessionState.Active
+                    currentUser.uid.let { ensureUserDataObserved(it) }
                     Result.success(RecoveryResult.Success(recoveryFreezeUntil))
                 } else {
                     val cause = refreshResult.exceptionOrNull() ?: Exception("Token refresh or claim verification failed")
