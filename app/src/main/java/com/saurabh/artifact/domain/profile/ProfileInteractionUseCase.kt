@@ -21,7 +21,7 @@ class ProfileInteractionUseCase @Inject constructor(
         val expectedGen = if (expectedBaseGeneration != null) {
             expectedBaseGeneration
         } else {
-            val genResult = userRepository.fetchAuthoritativeRelationshipGeneration(currentUserId, targetUserId)
+            val genResult = userRepository.resolveRelationshipGenerationForEnqueue(currentUserId, targetUserId)
             genResult.getOrElse { return Result.failure(it) }
         }
 

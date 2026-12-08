@@ -12,12 +12,14 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlin.Result as KResult
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.data.local.*
 import com.saurabh.artifact.data.remote.model.CommentPayload
 import com.saurabh.artifact.domain.auth.SessionConstants
+import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.model.Comment
 import com.saurabh.artifact.model.ReactionType
 import com.saurabh.artifact.model.SyncState
@@ -26,8 +28,11 @@ import com.saurabh.artifact.repository.ArtifactRepository
 import com.saurabh.artifact.repository.AuthRepository
 import com.saurabh.artifact.repository.EngagementRepository
 import com.saurabh.artifact.repository.FirestoreEngagementRepository
+import com.saurabh.artifact.repository.ProcessFollowResponse
+import com.saurabh.artifact.repository.ProcessFollowStatus
 import com.saurabh.artifact.repository.ReactionRepository
 import com.saurabh.artifact.repository.UserRepository
+import com.saurabh.artifact.security.AppCheckHealthResult
 import com.saurabh.artifact.startup.StartupCoordinator
 import dagger.Lazy
 import dagger.assisted.Assisted
@@ -39,6 +44,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 @HiltWorker
@@ -193,10 +199,9 @@ class InteractionSyncWorker @AssistedInject constructor(
             isRetryRequired = true
         }
 
-        // 1B. Reconcile/Recover Pending Comment & Follow Intents
+        // 1B. Reconcile/Recover Pending Comment Intents
         try {
             commentRepository.syncPendingCommentIntents(currentUserId)
-            userRepository.syncPendingFollowIntents(currentUserId)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             ArtifactLogger.w(
@@ -242,11 +247,23 @@ class InteractionSyncWorker @AssistedInject constructor(
                 
                 ArtifactLogger.logInteraction(processingInteraction, "PROCESSING")
 
+                if (interaction.interactionType == InteractionType.FOLLOW) {
+                    when (processFollowInteraction(interaction, processingInteraction, currentUserId, workerId)) {
+                        FollowSyncStepOutcome.Continue -> continue
+                        FollowSyncStepOutcome.Retry -> {
+                            hasInteractionTransientFailure = true
+                            break
+                        }
+                        FollowSyncStepOutcome.AbortOwnershipChange -> {
+                            return@withContext Result.failure()
+                        }
+                    }
+                }
+
                 val result = processInteraction(processingInteraction, currentUserId)
                 if (result.isSuccess) {
                     ArtifactLogger.logInteraction(processingInteraction, "SUCCESS")
-                    val isPendingIntentType = interaction.interactionType == InteractionType.COMMENT ||
-                        (interaction.interactionType == InteractionType.FOLLOW && interaction.action == InteractionAction.ADD)
+                    val isPendingIntentType = interaction.interactionType == InteractionType.COMMENT
                     if (!isPendingIntentType) {
                         pendingInteractionDao.get().delete(interaction)
                     }
@@ -407,10 +424,537 @@ class InteractionSyncWorker @AssistedInject constructor(
         return !hasTransientFailure
     }
 
+    private sealed interface FollowSyncStepOutcome {
+        data object Continue : FollowSyncStepOutcome
+        data object Retry : FollowSyncStepOutcome
+        data object AbortOwnershipChange : FollowSyncStepOutcome
+    }
+
+    private suspend fun processFollowInteraction(
+        interaction: PendingInteractionEntity,
+        processingInteraction: PendingInteractionEntity,
+        currentUserId: String,
+        workerId: String
+    ): FollowSyncStepOutcome {
+        val now = System.currentTimeMillis()
+        val freezeUntil = try {
+            userSessionManager.get().recoveryFreezeUntil.firstOrNull()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            null
+        }
+        if (freezeUntil != null && freezeUntil > now) {
+            val delayMs = (freezeUntil - now).coerceAtLeast(1_000L)
+            ArtifactLogger.w(
+                DiagnosticCategory.SYNC,
+                "FOLLOW_DEFERRED_RECOVERY_FREEZE",
+                mapOf(
+                    "correlationId" to interaction.correlationId,
+                    "targetAnonId" to interaction.artifactId,
+                    "delayMs" to delayMs
+                )
+            )
+            scheduleDelayedFollowRetry(currentUserId, interaction.artifactId, delayMs)
+            return FollowSyncStepOutcome.Retry
+        }
+
+        val appCheckHealth = errorClassifier.probeAppCheckHealth()
+        if (appCheckHealth !is AppCheckHealthResult.Healthy) {
+            ArtifactLogger.w(
+                DiagnosticCategory.SYNC,
+                "FOLLOW_DEFERRED_APP_CHECK_UNHEALTHY",
+                mapOf(
+                    "correlationId" to interaction.correlationId,
+                    "targetAnonId" to interaction.artifactId,
+                    "appCheckState" to appCheckHealth.javaClass.simpleName
+                )
+            )
+            if (appCheckHealth is AppCheckHealthResult.Throttled &&
+                appCheckHealth.retryAfterMillis != null &&
+                appCheckHealth.retryAfterMillis > 0L
+            ) {
+                scheduleDelayedFollowRetry(currentUserId, interaction.artifactId, appCheckHealth.retryAfterMillis)
+            }
+            return FollowSyncStepOutcome.Retry
+        }
+
+        val preCallUid = FirebaseAuth.getInstance().currentUser?.uid
+        if (isStopped || preCallUid != currentUserId || interaction.userId != currentUserId) {
+            return FollowSyncStepOutcome.AbortOwnershipChange
+        }
+
+        val actionName = if (interaction.action == InteractionAction.ADD) "FOLLOW" else "UNFOLLOW"
+        val callResult = userRepository.syncFollowViaCallable(
+            currentUserId = currentUserId,
+            targetAnonymousId = interaction.artifactId,
+            operationId = interaction.correlationId,
+            intentCreatedAtMs = interaction.createdAt,
+            action = actionName,
+            expectedBaseGeneration = interaction.expectedBaseGeneration
+        )
+
+        val postCallUid = FirebaseAuth.getInstance().currentUser?.uid
+        if (postCallUid != currentUserId) {
+            ArtifactLogger.w(
+                DiagnosticCategory.SYNC,
+                "FOLLOW_POST_CALL_ABORTED_OWNERSHIP_CHANGE",
+                mapOf(
+                    "correlationId" to interaction.correlationId,
+                    "workerUid" to currentUserId,
+                    "authUid" to (postCallUid ?: "null")
+                )
+            )
+            return FollowSyncStepOutcome.AbortOwnershipChange
+        }
+
+        if (callResult.isSuccess) {
+            return handleFollowCallableResponse(
+                interaction = interaction,
+                processingInteraction = processingInteraction,
+                currentUserId = currentUserId,
+                workerId = workerId,
+                response = callResult.getOrThrow()
+            )
+        }
+
+        return handleFollowCallableFailure(
+            interaction = interaction,
+            processingInteraction = processingInteraction,
+            currentUserId = currentUserId,
+            workerId = workerId,
+            error = callResult.exceptionOrNull() ?: Exception("Unknown processFollow failure")
+        )
+    }
+
+    private suspend fun handleFollowCallableResponse(
+        interaction: PendingInteractionEntity,
+        processingInteraction: PendingInteractionEntity,
+        currentUserId: String,
+        workerId: String,
+        response: ProcessFollowResponse
+    ): FollowSyncStepOutcome {
+        return when {
+            response.status.isSuccessEquivalent -> {
+                ArtifactLogger.logInteraction(
+                    processingInteraction,
+                    "SUCCESS",
+                    mapOf(
+                        "processFollowStatus" to response.rawStatus,
+                        "generation" to response.generation
+                    )
+                )
+                val deletedRows = pendingInteractionDao.get().deleteIfMatchingCorrelationAndAction(
+                    userId = currentUserId,
+                    artifactId = interaction.artifactId,
+                    interactionType = InteractionType.FOLLOW,
+                    correlationId = interaction.correlationId,
+                    action = interaction.action
+                )
+                if (deletedRows == 0) {
+                    ArtifactLogger.i(
+                        DiagnosticCategory.SYNC,
+                        "FOLLOW_STALE_RESULT_IGNORED",
+                        mapOf(
+                            "correlationId" to interaction.correlationId,
+                            "action" to interaction.action,
+                            "targetAnonId" to interaction.artifactId
+                        )
+                    )
+                }
+                FollowSyncStepOutcome.Continue
+            }
+
+            response.status == ProcessFollowStatus.RATE_LIMITED -> {
+                val now = System.currentTimeMillis()
+                val delayMs = response.waitTimeMs?.coerceAtLeast(1_000L)
+                    ?: response.rateLimitResetAt?.let { (it - now).coerceAtLeast(1_000L) }
+                    ?: 10_000L
+                val updated = pendingInteractionDao.get().updateRetryStateIfMatching(
+                    userId = currentUserId,
+                    artifactId = interaction.artifactId,
+                    interactionType = InteractionType.FOLLOW,
+                    correlationId = interaction.correlationId,
+                    action = interaction.action,
+                    workerId = workerId,
+                    retryCount = interaction.retryCount, // Preserve retry budget on rate-limit
+                    lastError = "RATE_LIMITED(waitTimeMs=$delayMs)"
+                )
+                if (updated == 0) {
+                    ArtifactLogger.i(
+                        DiagnosticCategory.SYNC,
+                        "FOLLOW_RATE_LIMIT_STALE_ROW_IGNORED",
+                        mapOf("correlationId" to interaction.correlationId, "targetAnonId" to interaction.artifactId)
+                    )
+                    return FollowSyncStepOutcome.Continue
+                }
+                ArtifactLogger.logInteraction(
+                    interaction,
+                    "FOLLOW_RATE_LIMITED",
+                    mapOf("delayMs" to delayMs, "rateLimitResetAt" to (response.rateLimitResetAt ?: 0L))
+                )
+                scheduleDelayedFollowRetry(currentUserId, interaction.artifactId, delayMs)
+                FollowSyncStepOutcome.Retry
+            }
+
+            response.status == ProcessFollowStatus.TRANSIENT_INFRASTRUCTURE_FAILURE -> {
+                if (processingInteraction.retryCount >= MAX_RETRIES) {
+                    moveMatchingFollowToDeadLetter(
+                        interaction = interaction,
+                        processingInteraction = processingInteraction,
+                        currentUserId = currentUserId,
+                        failureType = "RETRY_LIMIT_EXCEEDED",
+                        reason = response.rawStatus
+                    )
+                    FollowSyncStepOutcome.Continue
+                } else {
+                    val updated = pendingInteractionDao.get().updateRetryStateIfMatching(
+                        userId = currentUserId,
+                        artifactId = interaction.artifactId,
+                        interactionType = InteractionType.FOLLOW,
+                        correlationId = interaction.correlationId,
+                        action = interaction.action,
+                        workerId = workerId,
+                        retryCount = processingInteraction.retryCount,
+                        lastError = response.rawStatus
+                    )
+                    if (updated == 0) FollowSyncStepOutcome.Continue else FollowSyncStepOutcome.Retry
+                }
+            }
+
+            response.status == ProcessFollowStatus.REJECTED_STALE_BASE_GENERATION ||
+                response.status == ProcessFollowStatus.INVALID_BASE_GENERATION -> {
+                handleFollowGenerationConflict(
+                    interaction = interaction,
+                    processingInteraction = processingInteraction,
+                    currentUserId = currentUserId,
+                    response = response
+                )
+            }
+
+            response.status == ProcessFollowStatus.OPERATION_ID_PAYLOAD_MISMATCH -> {
+                moveMatchingFollowToDeadLetter(
+                    interaction = interaction,
+                    processingInteraction = processingInteraction,
+                    currentUserId = currentUserId,
+                    failureType = "OPERATION_ID_PAYLOAD_MISMATCH",
+                    reason = "processFollow reported OPERATION_ID_PAYLOAD_MISMATCH for operationId=${interaction.correlationId}"
+                )
+                FollowSyncStepOutcome.Continue
+            }
+
+            response.status.isTerminalBusinessRejection -> {
+                val failureType = response.rawStatus ?: response.status.name
+                moveMatchingFollowToDeadLetter(
+                    interaction = interaction,
+                    processingInteraction = processingInteraction,
+                    currentUserId = currentUserId,
+                    failureType = failureType,
+                    reason = "Terminal business rejection from processFollow: $failureType"
+                )
+                FollowSyncStepOutcome.Continue
+            }
+
+            else -> {
+                val failureType = response.rawStatus ?: response.status.name
+                moveMatchingFollowToDeadLetter(
+                    interaction = interaction,
+                    processingInteraction = processingInteraction,
+                    currentUserId = currentUserId,
+                    failureType = failureType,
+                    reason = "Unhandled processFollow status: $failureType"
+                )
+                FollowSyncStepOutcome.Continue
+            }
+        }
+    }
+
+    private suspend fun handleFollowGenerationConflict(
+        interaction: PendingInteractionEntity,
+        processingInteraction: PendingInteractionEntity,
+        currentUserId: String,
+        response: ProcessFollowResponse
+    ): FollowSyncStepOutcome {
+        val currentPending = pendingInteractionDao.get()
+            .getPendingByUserIdAndCorrelationId(currentUserId, interaction.correlationId)
+        if (currentPending == null ||
+            currentPending.artifactId != interaction.artifactId ||
+            currentPending.interactionType != InteractionType.FOLLOW ||
+            currentPending.action != interaction.action
+        ) {
+            ArtifactLogger.i(
+                DiagnosticCategory.SYNC,
+                "FOLLOW_STALE_GEN_IGNORED_NEWER_PENDING",
+                mapOf("correlationId" to interaction.correlationId, "targetAnonId" to interaction.artifactId)
+            )
+            return FollowSyncStepOutcome.Continue
+        }
+
+        val authoritativeGen = when {
+            response.generation >= 0L && response.generation != interaction.expectedBaseGeneration -> response.generation
+            else -> userRepository.fetchAuthoritativeRelationshipGeneration(currentUserId, interaction.artifactId)
+                .getOrNull()
+                ?.takeIf { it >= 0L && it != interaction.expectedBaseGeneration }
+        }
+
+        if (authoritativeGen != null && processingInteraction.retryCount < MAX_RETRIES) {
+            val newOperationId = UUID.randomUUID().toString()
+            val auditEntry = DeadLetterInteractionEntity(
+                userId = interaction.userId,
+                originalId = interaction.id,
+                artifactId = interaction.artifactId,
+                interactionType = interaction.interactionType,
+                action = interaction.action,
+                metadata = interaction.metadata,
+                createdAt = interaction.createdAt,
+                correlationId = interaction.correlationId,
+                failureReason = "Base generation ${interaction.expectedBaseGeneration} stale; reconciled to $authoritativeGen via replacement operation $newOperationId",
+                failureType = "${response.status.name}_RECONCILED",
+                retryCount = processingInteraction.retryCount
+            )
+            deadLetterInteractionDao.get().insert(auditEntry)
+
+            val replacement = PendingInteractionEntity(
+                userId = currentUserId,
+                artifactId = interaction.artifactId,
+                interactionType = InteractionType.FOLLOW,
+                action = interaction.action,
+                metadata = interaction.metadata,
+                expectedBaseGeneration = authoritativeGen,
+                createdAt = System.currentTimeMillis(),
+                correlationId = newOperationId,
+                workerId = null,
+                retryCount = processingInteraction.retryCount,
+                lastError = "${response.rawStatus}(reconciledFrom=${interaction.expectedBaseGeneration})"
+            )
+
+            val replaced = pendingInteractionDao.get().replacePendingIfMatching(
+                userId = currentUserId,
+                artifactId = interaction.artifactId,
+                interactionType = InteractionType.FOLLOW,
+                expectedCorrelationId = interaction.correlationId,
+                expectedAction = interaction.action,
+                replacement = replacement
+            )
+            return if (replaced) {
+                ArtifactLogger.logInteraction(
+                    replacement,
+                    "FOLLOW_STALE_GENERATION_RECONCILED",
+                    mapOf(
+                        "previousOperationId" to interaction.correlationId,
+                        "previousExpectedGen" to interaction.expectedBaseGeneration,
+                        "authoritativeGen" to authoritativeGen
+                    )
+                )
+                FollowSyncStepOutcome.Retry
+            } else {
+                FollowSyncStepOutcome.Continue
+            }
+        }
+
+        val failureType = response.rawStatus ?: response.status.name
+        moveMatchingFollowToDeadLetter(
+            interaction = interaction,
+            processingInteraction = processingInteraction,
+            currentUserId = currentUserId,
+            failureType = failureType,
+            reason = "Unable to safely reconcile $failureType (expected=${interaction.expectedBaseGeneration}, reported=${response.generation}, retries=${processingInteraction.retryCount})"
+        )
+        return FollowSyncStepOutcome.Continue
+    }
+
+    private suspend fun handleFollowCallableFailure(
+        interaction: PendingInteractionEntity,
+        processingInteraction: PendingInteractionEntity,
+        currentUserId: String,
+        workerId: String,
+        error: Throwable
+    ): FollowSyncStepOutcome {
+        val classification = errorClassifier.classify(
+            error = error,
+            interactionType = InteractionType.FOLLOW
+        )
+
+        if (classification is InteractionErrorClassification.TransientSessionRefreshRequired) {
+            val authUid = FirebaseAuth.getInstance().currentUser?.uid
+            if (authUid != currentUserId) {
+                return FollowSyncStepOutcome.AbortOwnershipChange
+            }
+            val refreshResult = try {
+                authRepository.get().refreshSession()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                KResult.failure(e)
+            }
+            val refreshErr = refreshResult.exceptionOrNull()
+            if (refreshErr is AppError.Unauthenticated || refreshErr is FirebaseAuthInvalidUserException) {
+                moveMatchingFollowToDeadLetter(
+                    interaction = interaction,
+                    processingInteraction = processingInteraction,
+                    currentUserId = currentUserId,
+                    failureType = "UNAUTHENTICATED_TERMINAL",
+                    reason = refreshErr.message ?: error.message
+                )
+                return FollowSyncStepOutcome.Continue
+            }
+        }
+
+        if (classification is InteractionErrorClassification.TransientRecoveryFreeze) {
+            val now = System.currentTimeMillis()
+            val freezeUntil = try {
+                userSessionManager.get().recoveryFreezeUntil.firstOrNull()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null
+            }
+            val updated = pendingInteractionDao.get().updateRetryStateIfMatching(
+                userId = currentUserId,
+                artifactId = interaction.artifactId,
+                interactionType = InteractionType.FOLLOW,
+                correlationId = interaction.correlationId,
+                action = interaction.action,
+                workerId = workerId,
+                retryCount = interaction.retryCount, // Preserve retry budget during recovery freeze
+                lastError = error.message
+            )
+            if (updated == 0) return FollowSyncStepOutcome.Continue
+            if (freezeUntil != null && freezeUntil > now) {
+                scheduleDelayedFollowRetry(currentUserId, interaction.artifactId, (freezeUntil - now).coerceAtLeast(1_000L))
+            }
+            return FollowSyncStepOutcome.Retry
+        }
+
+        val errorInteraction = processingInteraction.copy(
+            lastError = error.message,
+            retryCount = processingInteraction.retryCount
+        )
+
+        return if (classification.isRetryable) {
+            if (errorInteraction.retryCount >= MAX_RETRIES) {
+                ArtifactLogger.logInteraction(
+                    errorInteraction,
+                    "RETRY_LIMIT_EXCEEDED",
+                    mapOf(
+                        "error" to (error.message ?: ""),
+                        "exception" to error.javaClass.simpleName,
+                        "classification" to classification.javaClass.simpleName
+                    )
+                )
+                moveMatchingFollowToDeadLetter(
+                    interaction = interaction,
+                    processingInteraction = errorInteraction,
+                    currentUserId = currentUserId,
+                    failureType = "RETRY_LIMIT_EXCEEDED",
+                    reason = error.message
+                )
+                FollowSyncStepOutcome.Continue
+            } else {
+                val updated = pendingInteractionDao.get().updateRetryStateIfMatching(
+                    userId = currentUserId,
+                    artifactId = interaction.artifactId,
+                    interactionType = InteractionType.FOLLOW,
+                    correlationId = interaction.correlationId,
+                    action = interaction.action,
+                    workerId = workerId,
+                    retryCount = errorInteraction.retryCount,
+                    lastError = error.message
+                )
+                if (updated == 0) {
+                    ArtifactLogger.i(
+                        DiagnosticCategory.SYNC,
+                        "FOLLOW_RETRY_STALE_ROW_IGNORED",
+                        mapOf("correlationId" to interaction.correlationId, "targetAnonId" to interaction.artifactId)
+                    )
+                    FollowSyncStepOutcome.Continue
+                } else {
+                    FollowSyncStepOutcome.Retry
+                }
+            }
+        } else {
+            val failureType = if (classification is InteractionErrorClassification.PermanentSecurityRulesDenial) {
+                "SECURITY_RULES_DENIED"
+            } else {
+                "PERMANENT"
+            }
+            ArtifactLogger.logInteraction(
+                errorInteraction,
+                "PERMANENT_FAILURE",
+                mapOf(
+                    "artifactId" to interaction.artifactId,
+                    "error" to (error.message ?: ""),
+                    "failureType" to failureType,
+                    "classification" to classification.javaClass.simpleName
+                )
+            )
+            moveMatchingFollowToDeadLetter(
+                interaction = interaction,
+                processingInteraction = errorInteraction,
+                currentUserId = currentUserId,
+                failureType = failureType,
+                reason = error.message
+            )
+            FollowSyncStepOutcome.Continue
+        }
+    }
+
+    private suspend fun moveMatchingFollowToDeadLetter(
+        interaction: PendingInteractionEntity,
+        processingInteraction: PendingInteractionEntity,
+        currentUserId: String,
+        failureType: String,
+        reason: String?
+    ) {
+        val currentPending = pendingInteractionDao.get()
+            .getPendingByUserIdAndCorrelationId(currentUserId, interaction.correlationId)
+        if (currentPending != null &&
+            currentPending.artifactId == interaction.artifactId &&
+            currentPending.interactionType == InteractionType.FOLLOW &&
+            currentPending.action == interaction.action
+        ) {
+            moveToDeadLetterQueue(
+                interaction = processingInteraction,
+                failureType = failureType,
+                reason = reason,
+                pendingToDelete = currentPending
+            )
+        } else {
+            ArtifactLogger.i(
+                DiagnosticCategory.SYNC,
+                "FOLLOW_DLQ_SKIPPED_STALE_ROW",
+                mapOf(
+                    "correlationId" to interaction.correlationId,
+                    "targetAnonId" to interaction.artifactId,
+                    "failureType" to failureType
+                )
+            )
+        }
+    }
+
+    private fun scheduleDelayedFollowRetry(
+        userId: String,
+        targetId: String,
+        delayMs: Long
+    ) {
+        try {
+            enqueueDelayed(
+                context = appContext,
+                delayMs = delayMs,
+                userId = userId,
+                targetId = targetId
+            )
+        } catch (e: Exception) {
+            ArtifactLogger.w(
+                DiagnosticCategory.WORKER,
+                "FOLLOW_DELAYED_ENQUEUE_FALLBACK",
+                mapOf("userId" to userId, "targetId" to targetId, "error" to (e.message ?: ""))
+            )
+        }
+    }
+
     private suspend fun moveToDeadLetterQueue(
         interaction: PendingInteractionEntity,
         failureType: String,
-        reason: String?
+        reason: String?,
+        pendingToDelete: PendingInteractionEntity = interaction
     ) {
         val dlqEntry = DeadLetterInteractionEntity(
             userId = interaction.userId,
@@ -425,7 +969,7 @@ class InteractionSyncWorker @AssistedInject constructor(
             failureType = failureType,
             retryCount = interaction.retryCount
         )
-        deadLetterInteractionDao.get().moveToDeadLetter(dlqEntry, interaction)
+        deadLetterInteractionDao.get().moveToDeadLetter(dlqEntry, pendingToDelete)
         ArtifactLogger.w(DiagnosticCategory.SYNC, "DLQ_MOVE", mapOf("interactionId" to interaction.id, "failureType" to failureType, "reason" to (reason ?: "unknown")))
     }
 
@@ -509,18 +1053,6 @@ class InteractionSyncWorker @AssistedInject constructor(
                         )
                     } else {
                         artifactLibraryRepository.syncUnsave(userId, interaction.artifactId)
-                    }
-                }
-                InteractionType.FOLLOW -> {
-                    val targetUserId = interaction.artifactId
-                    if (interaction.action == InteractionAction.ADD) {
-                        val syncResult = userRepository.syncFollowToFirestore(userId, targetUserId)
-                        if (syncResult.isSuccess) {
-                            userRepository.observeFollowIntentStatus(userId, targetUserId)
-                        }
-                        syncResult
-                    } else {
-                        userRepository.syncUnfollowFromFirestore(userId, targetUserId)
                     }
                 }
                 InteractionType.ARTIFACT_COUNT -> {

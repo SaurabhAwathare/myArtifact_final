@@ -437,7 +437,12 @@ export interface ProcessFollowRequest {
   targetAnonId: string;
   operationId: string;
   intentCreatedAtMs: number;
-  expectedBaseGeneration: number;
+  action: "FOLLOW" | "UNFOLLOW";
+  expectedBaseGeneration?: number;
+  nonce?: string;
+  signatureMetadata?: {
+    nonce?: string;
+  };
 }
 
 export interface ProcessFollowResult {
@@ -616,6 +621,7 @@ export async function processFollowTx(
 
       const actorUserRef = db.collection("users").doc(actorUid);
       const targetUserRef = db.collection("users").doc(targetUid);
+      const targetTombstoneRef = db.collection("deleted_users").doc(targetUid);
       const resonanceOutRef = actorUserRef.collection("resonance_out").doc(targetAnonId);
       const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
       const targetSettingsRef = targetUserRef.collection("private").doc("settings");
@@ -627,6 +633,7 @@ export async function processFollowTx(
       const [
         actorUserSnap,
         targetUserSnap,
+        targetTombstoneSnap,
         outSnap,
         inSnap,
         settingsSnap,
@@ -635,12 +642,17 @@ export async function processFollowTx(
       ] = await Promise.all([
         transaction.get(actorUserRef),
         transaction.get(targetUserRef),
+        transaction.get(targetTombstoneRef),
         transaction.get(resonanceOutRef),
         transaction.get(resonanceInRef),
         transaction.get(targetSettingsRef),
         transaction.get(targetIgnoreRef),
         transaction.get(notifRef),
       ]);
+
+      if (targetTombstoneSnap.exists) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
 
       if (!actorUserSnap.exists || !targetUserSnap.exists) {
         return { status: "REJECTED_USER_MISSING", generation: currentGen };
@@ -690,6 +702,7 @@ export async function processFollowTx(
         if (isOutMissing) {
           transaction.set(resonanceOutRef, {
             targetAnonymousId: targetAnonId,
+            actorAnonymousId: actorAnonId,
             status: "ACTIVE",
             generation: currentGen,
             operationId: operationId,
@@ -699,6 +712,7 @@ export async function processFollowTx(
         if (isInMissing) {
           transaction.set(resonanceInRef, {
             followerAnonymousId: actorAnonId,
+            targetAnonymousId: targetAnonId,
             status: "ACTIVE",
             generation: currentGen,
             operationId: operationId,
@@ -761,6 +775,7 @@ export async function processFollowTx(
       // Write 3 & 4: Outgoing & Incoming Projections
       transaction.set(resonanceOutRef, {
         targetAnonymousId: targetAnonId,
+        actorAnonymousId: actorAnonId,
         status: "ACTIVE",
         generation: nextGen,
         operationId: operationId,
@@ -769,6 +784,7 @@ export async function processFollowTx(
 
       transaction.set(resonanceInRef, {
         followerAnonymousId: actorAnonId,
+        targetAnonymousId: targetAnonId,
         status: "ACTIVE",
         generation: nextGen,
         operationId: operationId,
@@ -975,6 +991,7 @@ export async function processUnfollowTx(
 
       const actorUserRef = db.collection("users").doc(actorUid);
       const targetUserRef = db.collection("users").doc(targetUid);
+      const targetTombstoneRef = db.collection("deleted_users").doc(targetUid);
       const resonanceOutRef = actorUserRef.collection("resonance_out").doc(targetAnonId);
       const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
 
@@ -983,14 +1000,20 @@ export async function processUnfollowTx(
       const [
         actorUserSnap,
         targetUserSnap,
+        targetTombstoneSnap,
         outSnap,
         inSnap,
       ] = await Promise.all([
         transaction.get(actorUserRef),
         transaction.get(targetUserRef),
+        transaction.get(targetTombstoneRef),
         transaction.get(resonanceOutRef),
         transaction.get(resonanceInRef),
       ]);
+
+      if (targetTombstoneSnap.exists) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
 
       if (!actorUserSnap.exists || !targetUserSnap.exists) {
         return { status: "REJECTED_USER_MISSING", generation: currentGen };
@@ -2149,86 +2172,381 @@ export const onUserDeleted = functions
     }
   });
 
+function isResonanceMarkerActive(data: FirebaseFirestore.DocumentData | undefined): boolean {
+  if (!data) return false;
+  if (data.status !== undefined && data.status !== null) {
+    return data.status === "ACTIVE";
+  }
+  // Legacy pre-SMGA markers lacked a status field; existence denoted an active relationship.
+  return true;
+}
+
+function isReciprocalIdentityVerified(
+  type: "in" | "out",
+  otherPersonaId: string,
+  myCandidatePersonaId: string,
+  reciprocalData: FirebaseFirestore.DocumentData | undefined
+): boolean {
+  if (!reciprocalData) return false;
+  if (type === "out") {
+    // Reciprocal is otherUser/resonance_in/{myCandidatePersonaId}
+    if (
+      typeof reciprocalData.followerAnonymousId === "string" &&
+      reciprocalData.followerAnonymousId.trim() !== "" &&
+      reciprocalData.followerAnonymousId.trim() !== myCandidatePersonaId
+    ) {
+      return false;
+    }
+    if (
+      typeof reciprocalData.targetAnonymousId === "string" &&
+      reciprocalData.targetAnonymousId.trim() !== "" &&
+      reciprocalData.targetAnonymousId.trim() !== otherPersonaId
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Reciprocal is otherUser/resonance_out/{myCandidatePersonaId}
+  if (
+    typeof reciprocalData.targetAnonymousId === "string" &&
+    reciprocalData.targetAnonymousId.trim() !== "" &&
+    reciprocalData.targetAnonymousId.trim() !== myCandidatePersonaId
+  ) {
+    return false;
+  }
+  if (
+    typeof reciprocalData.actorAnonymousId === "string" &&
+    reciprocalData.actorAnonymousId.trim() !== "" &&
+    reciprocalData.actorAnonymousId.trim() !== otherPersonaId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Scales resonance cleanup by processing in pages and using parallel transactions.
+ * Supports both new-schema symmetric markers (actorAnonymousId / targetAnonymousId)
+ * and legacy markers via current-persona and verified historical-persona fallback.
  */
-async function scaleResonanceCleanup(
+export async function scaleResonanceCleanup(
   db: admin.firestore.Firestore,
   uid: string,
   type: "in" | "out",
   myPersonaId?: string
 ): Promise<number> {
   const collectionName = type === "in" ? "resonance_in" : "resonance_out";
+  const reciprocalCollection = type === "out" ? "resonance_in" : "resonance_out";
   const batchSize = 100;
-  let totalProcessed = 0;
   let totalDeleted = 0;
+
+  let historicalPersonasPromise: Promise<string[]> | null = null;
+  const getHistoricalPersonaIds = (): Promise<string[]> => {
+    if (!historicalPersonasPromise) {
+      historicalPersonasPromise = (async () => {
+        const historySnap = await db
+          .collection("users")
+          .doc(uid)
+          .collection("private")
+          .doc("identity_history")
+          .collection("personas")
+          .get();
+        const historyDocs = historySnap && Array.isArray(historySnap.docs) ? historySnap.docs : [];
+        const ids: string[] = [];
+        const seen = new Set<string>();
+        for (const hDoc of historyDocs) {
+          const hData = typeof hDoc.data === "function" ? hDoc.data() : {};
+          const candId =
+            typeof hData?.anonymousId === "string" && hData.anonymousId.trim() !== ""
+              ? hData.anonymousId.trim()
+              : hDoc.id;
+          if (candId && !seen.has(candId)) {
+            seen.add(candId);
+            ids.push(candId);
+          }
+        }
+        return ids;
+      })();
+    }
+    return historicalPersonasPromise;
+  };
+
+  const updateData =
+    type === "out"
+      ? {
+          resonanceInCount: FieldValue.increment(-1),
+          followersCount: FieldValue.increment(-1),
+        }
+      : {
+          resonanceOutCount: FieldValue.increment(-1),
+          followingCount: FieldValue.increment(-1),
+        };
 
   try {
     // eslint-disable-next-line no-constant-condition
     while (true) {
-      const snapshot = await db.collection("users").doc(uid).collection(collectionName).limit(batchSize).get();
-      if (snapshot.empty) break;
+      const snapshot = await db
+        .collection("users")
+        .doc(uid)
+        .collection(collectionName)
+        .limit(batchSize)
+        .get();
 
-      const promises = snapshot.docs.map(async (doc) => {
+      if (snapshot.empty || snapshot.docs.length === 0) break;
+
+      const promises = snapshot.docs.map(async (doc): Promise<{ deleted: boolean; alreadyGone: boolean }> => {
         const otherPersonaId = doc.id;
+        const markerRef = doc.ref;
+        const snapshotMarkerData = typeof doc.data === "function" ? (doc.data() || {}) : {};
 
-        // R045 FIX: Resolve personaId to UID via persona_mapping
+        const deleteOrphanMarkerTx = async (): Promise<{ deleted: boolean; alreadyGone: boolean }> => {
+          const deleted = await db.runTransaction(async (transaction) => {
+            const markerDoc = await transaction.get(markerRef);
+            if (!markerDoc.exists) return false;
+            transaction.delete(markerRef);
+            return true;
+          });
+          return { deleted, alreadyGone: !deleted };
+        };
+
+        // Resolve otherPersonaId -> otherUserId via persona_mapping
         const mappingDoc = await db.collection("persona_mapping").doc(otherPersonaId).get();
-        if (!mappingDoc.exists) {
-          logger.warn(`[RESONANCE_CLEANUP] Mapping missing for persona: ${otherPersonaId}`);
-          // Delete orphaned marker
-          await doc.ref.delete();
-          return;
+        const otherUserId =
+          mappingDoc.exists && typeof mappingDoc.data()?.userId === "string"
+            ? mappingDoc.data()!.userId.trim()
+            : "";
+
+        if (!otherUserId || otherUserId === uid) {
+          logger.warn(`[RESONANCE_CLEANUP] Mapping missing or invalid for persona: ${otherPersonaId} (UID=${uid})`);
+          return await deleteOrphanMarkerTx();
         }
 
-        const otherUserId = mappingDoc.data()?.userId;
-        if (!otherUserId) return;
+        const otherUserRef = db.collection("users").doc(otherUserId);
 
-        return db.runTransaction(async (transaction) => {
-          const markerRef = doc.ref;
-          const otherUserRef = db.collection("users").doc(otherUserId);
+        // 1. New-schema fast path using explicit symmetric reciprocal identity field
+        const explicitField =
+          type === "out" ? snapshotMarkerData.actorAnonymousId : snapshotMarkerData.targetAnonymousId;
+        const explicitMyPersonaId =
+          typeof explicitField === "string" && explicitField.trim() !== ""
+            ? explicitField.trim()
+            : null;
 
-          let reciprocalRef;
-          let updateData: any = {};
+        if (explicitMyPersonaId) {
+          const deleted = await db.runTransaction(async (transaction) => {
+            const reciprocalRef = otherUserRef.collection(reciprocalCollection).doc(explicitMyPersonaId);
 
-          // We need User A's persona ID to find the reciprocal marker.
-          let personaIdToMatch = myPersonaId;
-          if (!personaIdToMatch) {
+            // ALL READS FIRST
+            const [markerDoc, reciprocalDoc, otherUserDoc] = await Promise.all([
+              transaction.get(markerRef),
+              transaction.get(reciprocalRef),
+              transaction.get(otherUserRef),
+            ]);
+
+            if (!markerDoc.exists) return false;
+
+            const currentMarkerData = markerDoc.data() || {};
+            const reciprocalData = reciprocalDoc.exists ? reciprocalDoc.data() : undefined;
+            const verified =
+              reciprocalDoc.exists &&
+              isReciprocalIdentityVerified(type, otherPersonaId, explicitMyPersonaId, reciprocalData);
+
+            transaction.delete(markerRef);
+
+            if (verified) {
+              transaction.delete(reciprocalRef);
+              if (
+                otherUserDoc.exists &&
+                isResonanceMarkerActive(currentMarkerData) &&
+                isResonanceMarkerActive(reciprocalData)
+              ) {
+                transaction.update(otherUserRef, updateData);
+              }
+            }
+            return true;
+          });
+          return { deleted, alreadyGone: !deleted };
+        }
+
+        // 2. Legacy fallback: try current-persona resolution first
+        const tx1Result = await db.runTransaction(async (transaction) => {
+          let candidatePersonaId =
+            typeof myPersonaId === "string" && myPersonaId.trim() !== ""
+              ? myPersonaId.trim()
+              : null;
+
+          if (!candidatePersonaId) {
             const userDoc = await transaction.get(db.collection("users").doc(uid));
-            personaIdToMatch = userDoc.data()?.anonymousId;
+            const rawAnonId = userDoc.exists ? userDoc.data()?.anonymousId : null;
+            candidatePersonaId =
+              typeof rawAnonId === "string" && rawAnonId.trim() !== ""
+                ? rawAnonId.trim()
+                : null;
           }
 
-          if (!personaIdToMatch) return;
-
-          if (type === "out") {
-            // reciprocal is other user's resonance_in
-            reciprocalRef = otherUserRef.collection("resonance_in").doc(personaIdToMatch);
-            updateData = {
-              resonanceInCount: FieldValue.increment(-1),
-              followersCount: FieldValue.increment(-1)
-            };
-          } else {
-            // reciprocal is other user's resonance_out
-            reciprocalRef = otherUserRef.collection("resonance_out").doc(personaIdToMatch);
-            updateData = {
-              resonanceOutCount: FieldValue.increment(-1),
-              followingCount: FieldValue.increment(-1)
-            };
+          if (!candidatePersonaId) {
+            const markerDoc = await transaction.get(markerRef);
+            if (!markerDoc.exists) {
+              return { status: "ALREADY_GONE" as const, checkedPersonaId: null };
+            }
+            return { status: "NEEDS_HISTORY_FALLBACK" as const, checkedPersonaId: null };
           }
 
-          const markerDoc = await transaction.get(markerRef);
-          if (!markerDoc.exists) return;
+          const reciprocalRef = otherUserRef.collection(reciprocalCollection).doc(candidatePersonaId);
+          // ALL READS FIRST
+          const [markerDoc, reciprocalDoc, otherUserDoc] = await Promise.all([
+            transaction.get(markerRef),
+            transaction.get(reciprocalRef),
+            transaction.get(otherUserRef),
+          ]);
+
+          if (!markerDoc.exists) {
+            return { status: "ALREADY_GONE" as const, checkedPersonaId: candidatePersonaId };
+          }
+
+          const currentMarkerData = markerDoc.data() || {};
+          const reciprocalData = reciprocalDoc.exists ? reciprocalDoc.data() : undefined;
+          const verified =
+            reciprocalDoc.exists &&
+            isReciprocalIdentityVerified(type, otherPersonaId, candidatePersonaId, reciprocalData);
+
+          if (verified) {
+            transaction.delete(markerRef);
+            transaction.delete(reciprocalRef);
+            if (
+              otherUserDoc.exists &&
+              isResonanceMarkerActive(currentMarkerData) &&
+              isResonanceMarkerActive(reciprocalData)
+            ) {
+              transaction.update(otherUserRef, updateData);
+            }
+            return { status: "DELETED" as const, checkedPersonaId: candidatePersonaId };
+          }
+
+          return { status: "NEEDS_HISTORY_FALLBACK" as const, checkedPersonaId: candidatePersonaId };
+        });
+
+        if (tx1Result.status === "DELETED") {
+          return { deleted: true, alreadyGone: false };
+        }
+        if (tx1Result.status === "ALREADY_GONE") {
+          return { deleted: false, alreadyGone: true };
+        }
+
+        // 3. Legacy historical fallback: inspect identity_history/personas and verify candidates
+        const historicalIds = await getHistoricalPersonaIds();
+        const remainingCandidates = historicalIds.filter((id) => id !== tx1Result.checkedPersonaId);
+
+        let verifiedHistoricalPersonaId: string | null = null;
+        if (remainingCandidates.length > 0) {
+          const candidateChecks = await Promise.all(
+            remainingCandidates.map(async (candId) => {
+              const candSnap = await otherUserRef.collection(reciprocalCollection).doc(candId).get();
+              if (!candSnap.exists) return null;
+              const candData = candSnap.data();
+              if (!isReciprocalIdentityVerified(type, otherPersonaId, candId, candData)) {
+                return null;
+              }
+              return { personaId: candId, data: candData };
+            })
+          );
+
+          const matchedCandidates = candidateChecks.filter(
+            (c): c is { personaId: string; data: FirebaseFirestore.DocumentData | undefined } => c !== null
+          );
+
+          if (matchedCandidates.length === 1) {
+            verifiedHistoricalPersonaId = matchedCandidates[0].personaId;
+          } else if (matchedCandidates.length > 1) {
+            // Attempt deterministic disambiguation via operationId, or single active match; never guess arbitrarily.
+            if (typeof snapshotMarkerData.operationId === "string" && snapshotMarkerData.operationId.trim() !== "") {
+              const opMatches = matchedCandidates.filter(
+                (c) => c.data?.operationId === snapshotMarkerData.operationId
+              );
+              if (opMatches.length === 1) {
+                verifiedHistoricalPersonaId = opMatches[0].personaId;
+              }
+            }
+            if (!verifiedHistoricalPersonaId && isResonanceMarkerActive(snapshotMarkerData)) {
+              const activeMatches = matchedCandidates.filter((c) => isResonanceMarkerActive(c.data));
+              if (activeMatches.length === 1) {
+                verifiedHistoricalPersonaId = activeMatches[0].personaId;
+              }
+            }
+          }
+        }
+
+        if (!verifiedHistoricalPersonaId) {
+          // No verified reciprocal relationship found: classify local marker as orphan and remove safely.
+          logger.warn(`[RESONANCE_CLEANUP] Orphan/unresolvable ${collectionName} marker removed: ${otherPersonaId} (UID=${uid})`);
+          return await deleteOrphanMarkerTx();
+        }
+
+        // Re-verify inside atomic transaction before deleting reciprocal marker / decrementing counters
+        const tx2Deleted = await db.runTransaction(async (transaction) => {
+          const reciprocalRef = otherUserRef.collection(reciprocalCollection).doc(verifiedHistoricalPersonaId!);
+          // ALL READS FIRST
+          const [markerDoc, reciprocalDoc, otherUserDoc] = await Promise.all([
+            transaction.get(markerRef),
+            transaction.get(reciprocalRef),
+            transaction.get(otherUserRef),
+          ]);
+
+          if (!markerDoc.exists) return false;
+
+          const currentMarkerData = markerDoc.data() || {};
+          const reciprocalData = reciprocalDoc.exists ? reciprocalDoc.data() : undefined;
+          const verified =
+            reciprocalDoc.exists &&
+            isReciprocalIdentityVerified(type, otherPersonaId, verifiedHistoricalPersonaId!, reciprocalData);
 
           transaction.delete(markerRef);
-          transaction.delete(reciprocalRef);
-          transaction.update(otherUserRef, updateData);
+
+          if (verified) {
+            transaction.delete(reciprocalRef);
+            if (
+              otherUserDoc.exists &&
+              isResonanceMarkerActive(currentMarkerData) &&
+              isResonanceMarkerActive(reciprocalData)
+            ) {
+              transaction.update(otherUserRef, updateData);
+            }
+          }
+          return true;
         });
+
+        return { deleted: tx2Deleted, alreadyGone: !tx2Deleted };
       });
 
-      await Promise.all(promises);
-      totalDeleted += snapshot.size;
-      totalProcessed += snapshot.size;
-      if (snapshot.size < batchSize) break;
+      const results = await Promise.all(promises);
+      let batchDeleted = 0;
+      let alreadyGone = 0;
+      for (const res of results) {
+        if (res.deleted) batchDeleted++;
+        else if (res.alreadyGone) alreadyGone++;
+      }
+
+      totalDeleted += batchDeleted;
+
+      if (batchDeleted === 0) {
+        if (alreadyGone < snapshot.docs.length) {
+          throw new Error(
+            `[RESONANCE_CLEANUP] Zero progress while ${snapshot.docs.length - alreadyGone} documents remain unprocessed in ${collectionName} for UID=${uid}.`
+          );
+        }
+        const remainingSnap = await db
+          .collection("users")
+          .doc(uid)
+          .collection(collectionName)
+          .limit(1)
+          .get();
+        if (!remainingSnap.empty) {
+          throw new Error(
+            `[RESONANCE_CLEANUP] Zero progress made while documents remain in ${collectionName} for UID=${uid}.`
+          );
+        }
+        break;
+      }
     }
     return totalDeleted;
   } catch (e) {

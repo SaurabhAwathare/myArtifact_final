@@ -29,6 +29,30 @@ interface PendingInteractionDao {
     @Query("SELECT * FROM pending_interactions WHERE userId = :userId AND correlationId = :correlationId")
     suspend fun getPendingByUserIdAndCorrelationId(userId: String, correlationId: String): PendingInteractionEntity?
 
+    @Query("SELECT * FROM pending_interactions WHERE userId = :userId AND interactionType = :type ORDER BY createdAt ASC")
+    fun observePendingByTypeForUser(userId: String, type: String): Flow<List<PendingInteractionEntity>>
+
+    @Query("DELETE FROM pending_interactions WHERE userId = :userId AND artifactId = :artifactId AND interactionType = :interactionType AND correlationId = :correlationId AND `action` = :action")
+    suspend fun deleteIfMatchingCorrelationAndAction(
+        userId: String,
+        artifactId: String,
+        interactionType: String,
+        correlationId: String,
+        action: String
+    ): Int
+
+    @Query("UPDATE pending_interactions SET workerId = :workerId, retryCount = :retryCount, lastError = :lastError WHERE userId = :userId AND artifactId = :artifactId AND interactionType = :interactionType AND correlationId = :correlationId AND `action` = :action")
+    suspend fun updateRetryStateIfMatching(
+        userId: String,
+        artifactId: String,
+        interactionType: String,
+        correlationId: String,
+        action: String,
+        workerId: String?,
+        retryCount: Int,
+        lastError: String?
+    ): Int
+
     /**
      * Atomically replaces any existing pending interaction for the given user, artifact, and interaction type.
      * Guarantees that delete-then-insert occurs within a single Room transaction.
@@ -37,5 +61,34 @@ interface PendingInteractionDao {
     suspend fun replacePendingInteraction(interaction: PendingInteractionEntity) {
         deleteByType(interaction.artifactId, interaction.userId, interaction.interactionType)
         insert(interaction)
+    }
+
+    /**
+     * Atomically replaces the matching pending interaction only if the stored row still matches
+     * [expectedCorrelationId] and [expectedAction]. Prevents an older worker result from overwriting
+     * a newer user action queued while the previous request was in flight.
+     */
+    @Transaction
+    suspend fun replacePendingIfMatching(
+        userId: String,
+        artifactId: String,
+        interactionType: String,
+        expectedCorrelationId: String,
+        expectedAction: String,
+        replacement: PendingInteractionEntity
+    ): Boolean {
+        val deleted = deleteIfMatchingCorrelationAndAction(
+            userId = userId,
+            artifactId = artifactId,
+            interactionType = interactionType,
+            correlationId = expectedCorrelationId,
+            action = expectedAction
+        )
+        return if (deleted > 0) {
+            insert(replacement)
+            true
+        } else {
+            false
+        }
     }
 }

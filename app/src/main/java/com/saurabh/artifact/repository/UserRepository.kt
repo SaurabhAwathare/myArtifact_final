@@ -13,13 +13,13 @@ import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.Source
 import com.saurabh.artifact.data.local.UserSessionManager
 import com.saurabh.artifact.domain.profile.BioValidator
+import com.saurabh.artifact.model.AppError
+import com.saurabh.artifact.model.SigilConfig
+import com.saurabh.artifact.model.User
+import com.saurabh.artifact.model.UserPrivateSettings
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
 import com.saurabh.artifact.model.avatar.DefaultAvatarAssetValidator
-import kotlinx.coroutines.Job
-import com.saurabh.artifact.model.AppError
-import com.saurabh.artifact.model.User
-import com.saurabh.artifact.model.SigilConfig
-import com.saurabh.artifact.model.UserPrivateSettings
+import com.saurabh.artifact.util.NetworkUtils
 import com.saurabh.artifact.util.SecureString
 import com.saurabh.artifact.util.UsernameGenerator
 import com.saurabh.artifact.data.local.UserDao
@@ -55,14 +55,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import dagger.Lazy
 import javax.inject.Inject
 import javax.inject.Singleton
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import com.saurabh.artifact.data.local.DeadLetterInteractionDao
-import com.saurabh.artifact.data.local.DeadLetterInteractionEntity
 import com.saurabh.artifact.data.local.InteractionAction
 import com.saurabh.artifact.data.local.InteractionType
 import com.saurabh.artifact.data.local.PendingInteractionEntity
@@ -73,7 +72,6 @@ import com.saurabh.artifact.worker.InteractionSyncWorker
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -108,6 +106,7 @@ open class UserRepository @Inject constructor(
 
     companion object {
         const val CREATOR_PROFILE_CACHE_TTL_MS: Long = 24 * 60 * 60 * 1000L // 24 hours
+        const val SERVER_GENERATION_LOOKUP_TIMEOUT_MS: Long = 2500L
     }
 
     private val repositoryScope = CoroutineScope(
@@ -117,44 +116,6 @@ open class UserRepository @Inject constructor(
     private val activeRefreshesMutex = Mutex()
     private val bioUpdateMutex = Mutex()
     private val activeRefreshes = mutableMapOf<String, Deferred<User?>>()
-    private val activeFollowIntentListeners = ConcurrentHashMap<String, ListenerRegistration>()
-    private val activeFollowRetryTimerJobs = ConcurrentHashMap<String, Job>()
-
-    private fun scheduleFollowRetryTimer(userId: String, targetAnonymousId: String, delayMs: Long) {
-        val key = "${userId}_$targetAnonymousId"
-        activeFollowRetryTimerJobs[key]?.cancel()
-        activeFollowRetryTimerJobs[key] = repositoryScope.launch {
-            delay(delayMs)
-            val pendingList = pendingInteractionDao.get().getPendingByType(
-                artifactId = targetAnonymousId,
-                userId = userId,
-                type = InteractionType.FOLLOW
-            )
-            val hasPendingAdd = pendingList.any { it.action == InteractionAction.ADD }
-            if (hasPendingAdd) {
-                val docRef = usersCollection.document(userId)
-                    .collection("private").document("intents")
-                    .collection("follow").document(targetAnonymousId)
-                val snapshot = try {
-                    docRef.get(Source.SERVER).await()
-                } catch (_: Exception) {
-                    try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-                }
-                if (snapshot != null && snapshot.exists() && snapshot.getString("status") == "RATE_LIMITED") {
-                    val rateLimitResetAt = snapshot.getLong("rateLimitResetAt") ?: 0L
-                    val lastRetryReq = snapshot.getLong("clientRetryRequestedAt") ?: 0L
-                    if (!snapshot.metadata.hasPendingWrites() && System.currentTimeMillis() >= rateLimitResetAt && lastRetryReq < rateLimitResetAt) {
-                        requestFollowRetry(userId, targetAnonymousId)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun cancelFollowRetryTimer(userId: String, targetAnonymousId: String) {
-        val key = "${userId}_$targetAnonymousId"
-        activeFollowRetryTimerJobs.remove(key)?.cancel()
-    }
 
     private val usersCollection = firestore.collection("users")
     private val usernamesCollection = firestore.collection("usernames")
@@ -1081,6 +1042,36 @@ open class UserRepository @Inject constructor(
      * - Failure(DataCorruption) if the document exists but generation is missing, invalid type, negative, or unsupported numeric representation.
      * - Failure(exception) if the server cannot be reached, network is unavailable, or auth fails.
      */
+    private fun parseRelationshipGeneration(snapshot: DocumentSnapshot): Result<Long>? {
+        if (!snapshot.exists()) return null
+        if (!snapshot.contains("generation") || snapshot.get("generation") == null) {
+            return Result.failure(AppError.DataCorruption("Relationship document exists but generation field is missing"))
+        }
+        val rawVal = snapshot.get("generation")
+        return when (rawVal) {
+            is Number -> {
+                val doubleVal = rawVal.toDouble()
+                val longVal = rawVal.toLong()
+                if (doubleVal != longVal.toDouble()) {
+                    Result.failure(
+                        AppError.DataCorruption("Relationship generation has unsupported numeric representation: $rawVal")
+                    )
+                } else if (longVal < 0L) {
+                    Result.failure(
+                        AppError.DataCorruption("Relationship generation cannot be negative: $longVal")
+                    )
+                } else {
+                    Result.success(longVal)
+                }
+            }
+            else -> {
+                Result.failure(
+                    AppError.DataCorruption("Relationship generation has invalid type: ${rawVal?.javaClass?.simpleName ?: "null"}")
+                )
+            }
+        }
+    }
+
     suspend fun fetchAuthoritativeRelationshipGeneration(
         actorUid: String,
         targetAnonId: String
@@ -1099,35 +1090,7 @@ open class UserRepository @Inject constructor(
                 .collection("relationships")
                 .document(tId)
             val snapshot = relDocRef.get(Source.SERVER).await()
-            if (!snapshot.exists()) {
-                Result.success(0L)
-            } else if (!snapshot.contains("generation") || snapshot.get("generation") == null) {
-                Result.failure(AppError.DataCorruption("Relationship document exists but generation field is missing"))
-            } else {
-                val rawVal = snapshot.get("generation")
-                when (rawVal) {
-                    is Number -> {
-                        val doubleVal = rawVal.toDouble()
-                        val longVal = rawVal.toLong()
-                        if (doubleVal != longVal.toDouble()) {
-                            Result.failure(
-                                AppError.DataCorruption("Relationship generation has unsupported numeric representation: $rawVal")
-                            )
-                        } else if (longVal < 0L) {
-                            Result.failure(
-                                AppError.DataCorruption("Relationship generation cannot be negative: $longVal")
-                            )
-                        } else {
-                            Result.success(longVal)
-                        }
-                    }
-                    else -> {
-                        Result.failure(
-                            AppError.DataCorruption("Relationship generation has invalid type: ${rawVal?.javaClass?.simpleName ?: "null"}")
-                        )
-                    }
-                }
-            }
+            parseRelationshipGeneration(snapshot) ?: Result.success(0L)
         } catch (e: Exception) {
             diagnosticLogger.error(
                 DiagnosticCategory.RESONANCE,
@@ -1140,8 +1103,131 @@ open class UserRepository @Inject constructor(
     }
 
     /**
+     * Resolves an expected base generation for enqueuing a follow/unfollow interaction without
+     * blocking offline persistence on network availability:
+     * 1. When online, attempts a bounded server lookup via [fetchAuthoritativeRelationshipGeneration].
+     * 2. When offline or when server lookup fails/times out due to connectivity, falls back to:
+     *    - Firestore local cache for `users/{actorUid}/relationships/{targetAnonId}`
+     *    - Firestore local cache for `users/{actorUid}/resonance_out/{targetAnonId}`
+     *    - Existing pending Room follow interaction for this pair
+     *    - Documented initial fallback `0L` (which the backend validates authoritatively).
+     */
+    open suspend fun resolveRelationshipGenerationForEnqueue(
+        actorUid: String,
+        targetAnonId: String
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        val aId = actorUid.trim()
+        val tId = targetAnonId.trim()
+        if (aId.isBlank() || tId.isBlank()) {
+            return@withContext Result.failure(AppError.InvalidInput("User IDs cannot be blank"))
+        }
+        if (aId == tId) {
+            return@withContext Result.failure(AppError.InvalidInput("Cannot resonate with yourself"))
+        }
+
+        val networkAvailable = runCatching { NetworkUtils.isNetworkAvailable(context) }.getOrNull()
+        if (networkAvailable != false) {
+            val serverResult = try {
+                withTimeoutOrNull(SERVER_GENERATION_LOOKUP_TIMEOUT_MS) {
+                    fetchAuthoritativeRelationshipGeneration(aId, tId)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Result.failure(e)
+            }
+
+            if (serverResult != null) {
+                if (serverResult.isSuccess) {
+                    return@withContext serverResult
+                }
+                val err = serverResult.exceptionOrNull()
+                if (err is AppError.Unauthenticated ||
+                    err is AppError.InvalidInput ||
+                    err is AppError.DataCorruption
+                ) {
+                    return@withContext Result.failure(err)
+                }
+            }
+        }
+
+        readCachedRelationshipGeneration(aId, tId)
+    }
+
+    private suspend fun readCachedRelationshipGeneration(
+        actorUid: String,
+        targetAnonId: String
+    ): Result<Long> {
+        val relCacheResult = try {
+            val relSnap = usersCollection.document(actorUid)
+                .collection("relationships")
+                .document(targetAnonId)
+                .get(Source.CACHE)
+                .await()
+            parseRelationshipGeneration(relSnap)
+        } catch (_: Exception) {
+            null
+        }
+        if (relCacheResult != null) {
+            if (relCacheResult.isSuccess) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.RESONANCE,
+                    "FOLLOW_GENERATION_CACHE_HIT",
+                    mapOf("targetAnonId" to targetAnonId, "source" to "relationships_cache", "generation" to relCacheResult.getOrDefault(0L))
+                )
+            }
+            return relCacheResult
+        }
+
+        val resonanceOutGen = try {
+            val outSnap = usersCollection.document(actorUid)
+                .collection("resonance_out")
+                .document(targetAnonId)
+                .get(Source.CACHE)
+                .await()
+            if (outSnap.exists() && outSnap.contains("generation")) {
+                parseRelationshipGeneration(outSnap)?.getOrNull()
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (resonanceOutGen != null) {
+            diagnosticLogger.info(
+                DiagnosticCategory.RESONANCE,
+                "FOLLOW_GENERATION_CACHE_HIT",
+                mapOf("targetAnonId" to targetAnonId, "source" to "resonance_out_cache", "generation" to resonanceOutGen)
+            )
+            return Result.success(resonanceOutGen)
+        }
+
+        val pendingFollow = try {
+            pendingInteractionDao.get()
+                .getPendingByType(targetAnonId, actorUid, InteractionType.FOLLOW)
+                .lastOrNull()
+        } catch (_: Exception) {
+            null
+        }
+        if (pendingFollow != null) {
+            diagnosticLogger.info(
+                DiagnosticCategory.RESONANCE,
+                "FOLLOW_GENERATION_CACHE_HIT",
+                mapOf("targetAnonId" to targetAnonId, "source" to "room_pending", "generation" to pendingFollow.expectedBaseGeneration)
+            )
+            return Result.success(pendingFollow.expectedBaseGeneration)
+        }
+
+        diagnosticLogger.info(
+            DiagnosticCategory.RESONANCE,
+            "FOLLOW_GENERATION_OFFLINE_FALLBACK",
+            mapOf("targetAnonId" to targetAnonId, "fallbackGeneration" to 0L)
+        )
+        return Result.success(0L)
+    }
+
+    /**
      * Establishes a resonance relationship between two presences atomically.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * PUBLIC API: Used by ViewModels. Enqueues interaction in Room and triggers InteractionSyncWorker.
      */
     suspend fun resonateWithUser(
         currentUserId: String,
@@ -1156,6 +1242,8 @@ open class UserRepository @Inject constructor(
         if (cId == tId) return@withContext Result.failure(Exception("Cannot resonate with yourself"))
 
         try {
+            InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
+
             val pending = PendingInteractionEntity(
                 userId = cId,
                 artifactId = tId, // Using artifactId field for targetUserId
@@ -1177,7 +1265,7 @@ open class UserRepository @Inject constructor(
 
     /**
      * Removes a resonance relationship between two presences atomically.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * PUBLIC API: Used by ViewModels. Enqueues interaction in Room and triggers InteractionSyncWorker.
      */
     suspend fun stopResonatingWithUser(
         currentUserId: String,
@@ -1192,8 +1280,6 @@ open class UserRepository @Inject constructor(
         if (cId == tId) return@withContext Result.failure(Exception("Cannot resonate with yourself"))
 
         try {
-            stopFollowIntentObservation(tId)
-            cancelFollowRetryTimer(cId, tId)
             InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
 
             val pending = PendingInteractionEntity(
@@ -1216,344 +1302,101 @@ open class UserRepository @Inject constructor(
     }
 
     /**
-     * Internal synchronization method for follow.
-     * INTERNAL SYNC API: Intended exclusively for InteractionSyncWorker.
-     * Performs direct Firestore write without enqueuing. Sets explicit status = PENDING.
+     * Synchronizes a follow or unfollow operation via the authoritative `processFollow` Cloud Function callable.
+     * INTERNAL SYNC API: Intended exclusively for [InteractionSyncWorker].
+     *
+     * Never supplies actorUid in the request body (backend derives it from context.auth.uid)
+     * and never passes operationId as nonce.
      */
-    internal suspend fun syncFollowToFirestore(currentUserId: String, targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    internal open suspend fun syncFollowViaCallable(
+        currentUserId: String,
+        targetAnonymousId: String,
+        operationId: String,
+        intentCreatedAtMs: Long,
+        action: String,
+        expectedBaseGeneration: Long
+    ): Result<ProcessFollowResponse> = withContext(Dispatchers.IO) {
         val cId = currentUserId.trim()
         val tId = targetAnonymousId.trim()
-        if (cId.isBlank() || tId.isBlank()) {
-            return@withContext Result.failure(AppError.InvalidInput("User IDs cannot be blank"))
+        val opId = operationId.trim()
+        val normalizedAction = action.trim()
+
+        if (cId.isBlank() || tId.isBlank() || opId.isBlank()) {
+            return@withContext Result.failure(AppError.InvalidInput("Follow parameters cannot be blank"))
+        }
+        if (cId == tId) {
+            return@withContext Result.failure(AppError.InvalidInput("Cannot resonate with yourself"))
+        }
+        if (normalizedAction != "FOLLOW" && normalizedAction != "UNFOLLOW") {
+            return@withContext Result.failure(AppError.InvalidInput("Invalid follow action: $action"))
+        }
+        if (intentCreatedAtMs <= 0L || expectedBaseGeneration < 0L) {
+            return@withContext Result.failure(AppError.InvalidInput("Invalid intent timestamp or expectedBaseGeneration"))
+        }
+
+        val authenticatedUid = auth.currentUser?.uid
+        if (authenticatedUid == null || authenticatedUid != cId) {
+            return@withContext Result.failure(AppError.Unauthenticated("Authenticated user mismatch for processFollow"))
         }
 
         try {
-            val intentRef = usersCollection.document(cId)
-                .collection("private").document("intents")
-                .collection("follow").document(tId)
+            val payload = hashMapOf<String, Any>(
+                "targetAnonId" to tId,
+                "operationId" to opId,
+                "intentCreatedAtMs" to intentCreatedAtMs,
+                "action" to normalizedAction,
+                "expectedBaseGeneration" to expectedBaseGeneration
+            )
 
-            intentRef.set(mapOf(
-                "targetAnonymousId" to tId,
-                "action" to "FOLLOW",
-                "status" to "PENDING",
-                "createdAt" to FieldValue.serverTimestamp(),
-                "timestamp" to FieldValue.serverTimestamp(),
-                "version" to 1
-            )).await()
+            val callResult = functions.get().getHttpsCallable("processFollow").call(payload).await()
+            val data = callResult.data as? Map<*, *>
+                ?: return@withContext Result.failure(AppError.DataCorruption("Invalid processFollow response: missing payload map"))
 
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_CREATED", mapOf("targetAnonymousId" to tId))
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_WRITE_FAILED", mapOf("targetAnonymousId" to tId), e)
-            Result.failure(e)
-        }
-    }
+            val rawStatus = data["status"] as? String
+                ?: return@withContext Result.failure(AppError.DataCorruption("Invalid processFollow response: missing status"))
+            val generation = (data["generation"] as? Number)?.toLong() ?: 0L
+            val rateLimitResetAt = (data["rateLimitResetAt"] as? Number)?.toLong()
+            val waitTimeMs = (data["waitTimeMs"] as? Number)?.toLong()
 
-    open suspend fun observeFollowIntentStatus(userId: String, targetAnonymousId: String) {
-        if (userId.isEmpty() || targetAnonymousId.isEmpty()) return
-        if (activeFollowIntentListeners.containsKey(targetAnonymousId)) return
-
-        val currentAuthUid = authRepository.get().currentUserId
-        if (currentAuthUid != userId) return
-
-        val docRef = usersCollection.document(userId)
-            .collection("private").document("intents")
-            .collection("follow").document(targetAnonymousId)
-
-        val listenerRegistration = docRef.addSnapshotListener { snapshot, error ->
-            if (error != null) {
-                diagnosticLogger.warn(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_LISTEN_ERROR",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "error" to (error.message ?: ""))
-                )
-                return@addSnapshotListener
-            }
-
-            if (snapshot == null || !snapshot.exists()) {
-                diagnosticLogger.info(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_DOC_REMOVED",
-                    mapOf("targetAnonymousId" to targetAnonymousId)
-                )
-                stopFollowIntentObservation(targetAnonymousId)
-                cancelFollowRetryTimer(userId, targetAnonymousId)
-                InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonymousId)
-                return@addSnapshotListener
-            }
-
-            val status = snapshot.getString("status") ?: "PENDING"
-            repositoryScope.launch {
-                handleFollowIntentSnapshotUpdate(userId, targetAnonymousId, status, snapshot)
-            }
-        }
-
-        activeFollowIntentListeners[targetAnonymousId] = listenerRegistration
-    }
-
-    fun stopFollowIntentObservation(targetAnonymousId: String) {
-        activeFollowIntentListeners.remove(targetAnonymousId)?.remove()
-        activeFollowRetryTimerJobs.keys.filter { it.endsWith("_$targetAnonymousId") || it == targetAnonymousId }.forEach { k ->
-            activeFollowRetryTimerJobs.remove(k)?.cancel()
-        }
-    }
-
-    private suspend fun handleFollowIntentSnapshotUpdate(
-        userId: String,
-        targetAnonymousId: String,
-        status: String,
-        snapshot: DocumentSnapshot
-    ) {
-        if (authRepository.get().currentUserId != userId) {
-            stopFollowIntentObservation(targetAnonymousId)
-            cancelFollowRetryTimer(userId, targetAnonymousId)
-            return
-        }
-
-        val pendingList = pendingInteractionDao.get().getPendingByType(
-            artifactId = targetAnonymousId,
-            userId = userId,
-            type = InteractionType.FOLLOW
-        )
-
-        val matchingInteraction = pendingList.firstOrNull { it.action == InteractionAction.ADD }
-
-        when (status) {
-            "PROCESSED" -> {
-                diagnosticLogger.info(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_PROCESSED_SUCCESS",
-                    mapOf("targetAnonymousId" to targetAnonymousId)
-                )
-                stopFollowIntentObservation(targetAnonymousId)
-                cancelFollowRetryTimer(userId, targetAnonymousId)
-                InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonymousId)
-                if (matchingInteraction != null) {
-                    pendingInteractionDao.get().delete(matchingInteraction)
-                }
-            }
-
-            "RATE_LIMITED" -> {
-                val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-                val waitTimeMs = snapshot.getLong("waitTimeMs") ?: 0L
-
-                diagnosticLogger.warn(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_RATE_LIMITED",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "resetAt" to (rateLimitResetAt ?: 0L), "waitTimeMs" to waitTimeMs)
-                )
-
-                if (matchingInteraction != null) {
-                    val updatedInteraction = matchingInteraction.copy(
-                        lastError = "RATE_LIMITED: wait $waitTimeMs ms"
-                    )
-                    pendingInteractionDao.get().insert(updatedInteraction)
-                }
-
-                if (rateLimitResetAt != null && rateLimitResetAt > 0) {
-                    val delayMs = maxOf(0L, rateLimitResetAt - System.currentTimeMillis())
-                    InteractionSyncWorker.enqueueDelayed(context, delayMs, userId = userId, targetId = targetAnonymousId)
-                    if (delayMs > 0) {
-                        scheduleFollowRetryTimer(userId, targetAnonymousId, delayMs)
-                    } else {
-                        val lastRetryReq = snapshot.getLong("clientRetryRequestedAt") ?: 0L
-                        if (!snapshot.metadata.hasPendingWrites() && lastRetryReq < rateLimitResetAt) {
-                            requestFollowRetry(userId, targetAnonymousId)
-                        }
-                    }
-                }
-            }
-
-            "REJECTED_NOT_FOUND", "REJECTED_UNAUTHORIZED", "REJECTED_INVALID" -> {
-                val rejectionReason = snapshot.getString("rejectionReason") ?: "Follow intent rejected: $status"
-                diagnosticLogger.error(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_TERMINAL_REJECTION",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "status" to status, "reason" to rejectionReason),
-                    null
-                )
-                stopFollowIntentObservation(targetAnonymousId)
-                cancelFollowRetryTimer(userId, targetAnonymousId)
-                InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonymousId)
-
-                if (matchingInteraction != null) {
-                    val dlqEntry = DeadLetterInteractionEntity(
-                        userId = userId,
-                        originalId = matchingInteraction.id,
-                        artifactId = targetAnonymousId,
-                        interactionType = InteractionType.FOLLOW,
-                        action = matchingInteraction.action,
-                        metadata = matchingInteraction.metadata,
-                        createdAt = matchingInteraction.createdAt,
-                        correlationId = matchingInteraction.correlationId,
-                        failureReason = rejectionReason,
-                        failureType = status,
-                        retryCount = matchingInteraction.retryCount
-                    )
-                    try {
-                        deadLetterInteractionDao.get().moveToDeadLetter(dlqEntry, matchingInteraction)
-                    } catch (_: Exception) {
-                        pendingInteractionDao.get().delete(matchingInteraction)
-                    }
-                }
-            }
-
-            "PENDING" -> {
-                // Awaiting backend processing
-            }
-        }
-    }
-
-    open suspend fun requestFollowRetry(userId: String, targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (userId.isEmpty() || targetAnonymousId.isEmpty()) return@withContext Result.failure(AppError.Unauthenticated())
-
-        val currentAuthUid = authRepository.get().currentUserId
-        if (currentAuthUid != userId) return@withContext Result.failure(AppError.Unauthenticated("Auth UID mismatch"))
-
-        try {
-            val docRef = usersCollection.document(userId)
-                .collection("private").document("intents")
-                .collection("follow").document(targetAnonymousId)
-
-            val snapshot = try {
-                docRef.get(Source.SERVER).await()
-            } catch (_: Exception) {
-                try {
-                    docRef.get(Source.CACHE).await()
-                } catch (_: Exception) {
-                    null
-                }
-            }
-
-            if (snapshot == null || !snapshot.exists()) {
-                return@withContext Result.failure(AppError.NotFound("FollowIntent", targetAnonymousId))
-            }
-
-            val status = snapshot.getString("status")
-            if (status != "RATE_LIMITED") {
-                diagnosticLogger.info(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_RETRY_SKIPPED_NOT_RATE_LIMITED",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "status" to (status ?: "null"))
-                )
-                return@withContext Result.success(Unit)
-            }
-
-            val oldClientRetry = snapshot.getLong("clientRetryRequestedAt")
-            val lastConsumed = snapshot.getLong("lastConsumedRetryAt")
-            val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-
-            val baseTime = rateLimitResetAt ?: System.currentTimeMillis()
-            val lastReq = maxOf(oldClientRetry ?: 0L, lastConsumed ?: 0L)
-            val retryTimestamp = maxOf(System.currentTimeMillis(), maxOf(baseTime, lastReq + 1L))
-
-            docRef.update("clientRetryRequestedAt", retryTimestamp).await()
+            val response = ProcessFollowResponse(
+                status = ProcessFollowStatus.fromRaw(rawStatus),
+                rawStatus = rawStatus,
+                generation = generation,
+                rateLimitResetAt = rateLimitResetAt,
+                waitTimeMs = waitTimeMs
+            )
 
             diagnosticLogger.info(
                 DiagnosticCategory.RESONANCE,
-                "FOLLOW_RETRY_REQUESTED_SUCCESS",
-                mapOf("targetAnonymousId" to targetAnonymousId, "retryTimestamp" to retryTimestamp)
+                "PROCESS_FOLLOW_CALLABLE_RESPONSE",
+                mapOf(
+                    "targetAnonId" to tId,
+                    "operationId" to opId,
+                    "action" to normalizedAction,
+                    "status" to rawStatus,
+                    "generation" to generation
+                )
             )
-
-            Result.success(Unit)
+            Result.success(response)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             diagnosticLogger.error(
                 DiagnosticCategory.RESONANCE,
-                "FOLLOW_RETRY_REQUEST_FAILED",
-                mapOf("targetAnonymousId" to targetAnonymousId),
+                "PROCESS_FOLLOW_CALLABLE_FAILED",
+                mapOf(
+                    "targetAnonId" to tId,
+                    "operationId" to opId,
+                    "action" to normalizedAction
+                ),
                 e
             )
-            Result.failure(AppError.from(e))
-        }
-    }
-
-    open suspend fun syncPendingFollowIntents(userId: String) = withContext(Dispatchers.IO) {
-        if (userId.isEmpty()) return@withContext
-        val currentAuthUid = authRepository.get().currentUserId
-        if (currentAuthUid != userId) return@withContext
-
-        val pendingList = pendingInteractionDao.get().getPendingForUser(userId)
-        val pendingFollows = pendingList.filter {
-            it.interactionType == InteractionType.FOLLOW && it.action == InteractionAction.ADD
-        }
-
-        for (interaction in pendingFollows) {
-            val targetAnonId = interaction.artifactId
-            val docRef = usersCollection.document(userId)
-                .collection("private").document("intents")
-                .collection("follow").document(targetAnonId)
-
-            val snapshot = try {
-                docRef.get(Source.SERVER).await()
-            } catch (_: Exception) {
-                try {
-                    docRef.get(Source.CACHE).await()
-                } catch (_: Exception) {
-                    null
-                }
-            }
-
-            if (snapshot != null && snapshot.exists()) {
-                val status = snapshot.getString("status") ?: "PENDING"
-                if (status == "PROCESSED") {
-                    stopFollowIntentObservation(targetAnonId)
-                    cancelFollowRetryTimer(userId, targetAnonId)
-                    InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonId)
-                    pendingInteractionDao.get().delete(interaction)
-                } else if (status == "RATE_LIMITED") {
-                    val rateLimitResetAt = snapshot.getLong("rateLimitResetAt") ?: 0L
-                    val delayMs = maxOf(0L, rateLimitResetAt - System.currentTimeMillis())
-                    if (delayMs == 0L) {
-                        val lastRetryReq = snapshot.getLong("clientRetryRequestedAt") ?: 0L
-                        if (!snapshot.metadata.hasPendingWrites() && lastRetryReq < rateLimitResetAt) {
-                            requestFollowRetry(userId, targetAnonId)
-                        }
-                    } else {
-                        InteractionSyncWorker.enqueueDelayed(context, delayMs, userId = userId, targetId = targetAnonId)
-                        scheduleFollowRetryTimer(userId, targetAnonId, delayMs)
-                    }
-                    observeFollowIntentStatus(userId, targetAnonId)
-                } else if (status == "PENDING") {
-                    observeFollowIntentStatus(userId, targetAnonId)
-                }
-            }
-        }
-    }
-
-    /**
-     * Internal synchronization method for unfollow.
-     * INTERNAL SYNC API: Intended exclusively for InteractionSyncWorker.
-     * Performs direct Firestore write without enqueuing.
-     */
-    internal suspend fun syncUnfollowFromFirestore(currentUserId: String, targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val cId = currentUserId.trim()
-        val tId = targetAnonymousId.trim()
-        if (cId.isBlank() || tId.isBlank()) {
-            return@withContext Result.failure(AppError.InvalidInput("User IDs cannot be blank"))
-        }
-
-        try {
-            stopFollowIntentObservation(tId)
-            cancelFollowRetryTimer(cId, tId)
-            InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
-
-            val intentRef = usersCollection.document(cId)
-                .collection("private").document("intents")
-                .collection("follow").document(tId)
-
-            intentRef.delete().await()
-
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_REMOVED", mapOf("targetAnonymousId" to tId))
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_INTENT_REMOVE_FAILED", mapOf("targetAnonymousId" to tId), e)
             Result.failure(e)
         }
     }
 
     /**
      * Streams the resonance relationship status between two users.
-     * Upgraded to be fully reactive across both modern and legacy collections.
+     * Combines authoritative (`resonance_out`), legacy (`following`), and Room pending follow state.
      */
     fun observeIsResonating(currentUserId: String, targetPersonaId: String): Flow<Boolean> {
         if (currentUserId.isBlank() || targetPersonaId.isBlank()) {
@@ -1569,18 +1412,13 @@ open class UserRepository @Inject constructor(
         val legacyRef = usersCollection.document(cId)
             .collection("following").document(tId)
 
-        val intentRef = usersCollection.document(cId)
-            .collection("private").document("intents")
-            .collection("follow").document(tId)
-
         val pendingFlow = pendingInteractionDao.get().observePendingForArtifact(tId, cId)
 
         return combine(
             observeDocumentExists(modernRef),
             observeDocumentExists(legacyRef),
-            observeDocumentExists(intentRef),
             pendingFlow
-        ) { modern, legacy, intent, pendingList ->
+        ) { modern, legacy, pendingList ->
             val followPending = pendingList.filter { it.interactionType == InteractionType.FOLLOW }
             val pendingAdd = followPending.any { it.action == InteractionAction.ADD }
             val pendingRemove = followPending.any { it.action == InteractionAction.REMOVE }
@@ -1588,7 +1426,7 @@ open class UserRepository @Inject constructor(
             when {
                 pendingAdd -> true
                 pendingRemove -> false
-                else -> modern || legacy || intent
+                else -> modern || legacy
             }
         }
     }
@@ -1598,12 +1436,22 @@ open class UserRepository @Inject constructor(
         
         val modernRef = usersCollection.document(userId).collection("resonance_out")
         val legacyRef = usersCollection.document(userId).collection("following")
+        val pendingFollowFlow = pendingInteractionDao.get()
+            .observePendingByTypeForUser(userId, InteractionType.FOLLOW)
         
         return combine(
             observeCollectionIds(modernRef),
-            observeCollectionIds(legacyRef)
-        ) { modern, legacy ->
-            modern + legacy
+            observeCollectionIds(legacyRef),
+            pendingFollowFlow
+        ) { modern, legacy, pendingFollows ->
+            val resolved = (modern + legacy).toMutableSet()
+            for (pending in pendingFollows) {
+                when (pending.action) {
+                    InteractionAction.ADD -> resolved.add(pending.artifactId)
+                    InteractionAction.REMOVE -> resolved.remove(pending.artifactId)
+                }
+            }
+            resolved
         }
     }
 

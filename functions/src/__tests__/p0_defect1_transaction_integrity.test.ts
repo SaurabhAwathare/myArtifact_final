@@ -421,7 +421,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
       }
     });
 
-    it("5. Device key replaced after preflight but before Follow mutation is rejected", async () => {
+    it("5. Active session replaced after preflight but before Follow mutation is rejected", async () => {
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const targetAnonId = "target_a5";
       mockFirestoreDocs.set("persona_mapping/target_a5", { userId: "target_uid_a5" });
@@ -442,10 +442,10 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
 
       const originalRunTransaction = mockFirestore.runTransaction;
       mockFirestore.runTransaction = jest.fn(async (cb: any) => {
-        // Mutate device key in settings right as processFollowTx starts
+        // Mutate activeSessionId in settings right as processFollowTx starts
         mockFirestoreDocs.set(`users/${uid}/private/settings`, {
-          activeSessionId,
-          activeDeviceKeyId: "key_replaced_follow",
+          activeSessionId: "session_replaced_follow",
+          activeDeviceKeyId: keyPair.deviceKeyId,
           activeDevicePublicKey: keyPair.spkiBase64,
         });
         return cb(mockTransaction);
@@ -457,7 +457,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
             { ...payload, ...sigData },
             { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
           )
-        ).rejects.toThrow("Device key missing, revoked, or device key mismatch.");
+        ).rejects.toThrow("Session revoked or active session mismatch.");
       } finally {
         mockFirestore.runTransaction = originalRunTransaction;
       }

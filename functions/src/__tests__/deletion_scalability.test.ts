@@ -129,8 +129,8 @@ describe("Account Deletion Scalability", () => {
       })
     );
 
-    // Verify idempotency check: marker existence was checked in each transaction (+1 tombstone tx)
-    expect(mockTransaction.get).toHaveBeenCalledTimes(301);
+    // Verify idempotency & verification reads: user, marker, reciprocal, and target user checked in each transaction (+1 tombstone tx)
+    expect(mockTransaction.get).toHaveBeenCalledTimes(601);
   });
 
   it("should cleanup authored reports using paged batch deletion", async () => {

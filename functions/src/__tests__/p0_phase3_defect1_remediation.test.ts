@@ -220,8 +220,8 @@ describe("Phase 3 Defect 1: Elimination of Legacy Follow Intent Authorization By
     });
   });
 
-  describe("2. Callable Function processFollow (Follow & Unfollow) Tier 3 Authorization", () => {
-    it("A. Valid Tier 3 signed processFollow request creates ACTIVE relationship", async () => {
+  describe("2. Callable Function processFollow (Follow & Unfollow) Active Session & App Check Authorization", () => {
+    it("A. Valid active-session processFollow request creates ACTIVE relationship", async () => {
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const currentTs = Date.now();
       const nonce = "nonce_follow_valid_001";
@@ -258,7 +258,7 @@ describe("Phase 3 Defect 1: Elimination of Legacy Follow Intent Authorization By
       expect(relDoc.generation).toBe(1);
     });
 
-    it("B. Valid Tier 3 signed processFollow request with action UNFOLLOW transitions relationship to INACTIVE", async () => {
+    it("B. Valid active-session processFollow request with action UNFOLLOW transitions relationship to INACTIVE", async () => {
       // Seed relationship as ACTIVE gen 1
       mockFirestoreDocs.set(`users/${uid}/relationships/${targetAnonId}`, {
         state: "ACTIVE",
@@ -279,7 +279,6 @@ describe("Phase 3 Defect 1: Elimination of Legacy Follow Intent Authorization By
         action: "UNFOLLOW",
       };
 
-      // Android UserRepository signs endpoint "processFollow" for both Follow and Unfollow requests
       const sigData = generateSignature(
         keyPair.privateKey,
         uid,
@@ -304,53 +303,46 @@ describe("Phase 3 Defect 1: Elimination of Legacy Follow Intent Authorization By
       expect(relDoc.generation).toBe(2);
     });
 
-    it("C. Missing signature or signatureMetadata is rejected with invalid-argument", async () => {
+    it("C. Unsigned request with valid App Check and active session succeeds without Tier 3 device signature", async () => {
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const currentTs = Date.now();
 
       const payload = {
         targetAnonId,
-        operationId: "op_unsigned_001",
-        intentCreatedAtMs: currentTs,
-        expectedBaseGeneration: 0,
-      };
-
-      await expect(
-        wrapped(payload, { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any)
-      ).rejects.toThrow("Signature and signatureMetadata (deviceKeyId, timestamp, nonce) are required for physical device enforcement.");
-    });
-
-    it("D. Invalid signature (wrong key) is rejected with unauthenticated", async () => {
-      const wrapped = testEnv.wrap(myFunctions.processFollow);
-      const currentTs = Date.now();
-
-      const wrongKeyPair = generateP256KeyPair();
-      const payload = {
-        targetAnonId,
-        operationId: "op_bad_sig_001",
+        operationId: "op_unsigned_active_001",
         intentCreatedAtMs: currentTs,
         expectedBaseGeneration: 0,
         action: "FOLLOW",
       };
 
-      const sigData = generateSignature(
-        wrongKeyPair.privateKey, // Signed with wrong key!
-        uid,
-        activeSessionId,
-        keyPair.deviceKeyId,
-        "TOGGLE_FOLLOW",
-        "processFollow",
-        String(currentTs),
-        "nonce_bad_sig_001",
-        payload
+      const res = await wrapped(
+        payload,
+        { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
       );
+
+      expect(res).toEqual({ status: "SUCCESS", generation: 1 });
+      const relDoc = mockFirestoreDocs.get(`users/${uid}/relationships/${targetAnonId}`);
+      expect(relDoc?.state).toBe("ACTIVE");
+    });
+
+    it("D. Missing App Check attestation is rejected with failed-precondition", async () => {
+      const wrapped = testEnv.wrap(myFunctions.processFollow);
+      const currentTs = Date.now();
+
+      const payload = {
+        targetAnonId,
+        operationId: "op_no_appcheck_001",
+        intentCreatedAtMs: currentTs,
+        expectedBaseGeneration: 0,
+        action: "FOLLOW",
+      };
 
       await expect(
         wrapped(
-          { ...payload, ...sigData },
-          { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
+          payload,
+          { auth: { uid, token: { activeSessionId } } } as any
         )
-      ).rejects.toThrow("Invalid device signature.");
+      ).rejects.toThrow("App Check verification failed.");
     });
 
     it("E. Replayed nonce is rejected with already-exists", async () => {
@@ -426,56 +418,37 @@ describe("Phase 3 Defect 1: Elimination of Legacy Follow Intent Authorization By
         action: "FOLLOW",
       };
 
-      const sigData = generateSignature(
-        keyPair.privateKey,
-        uid,
-        "old_stale_session_123", // Mismatched active session!
-        keyPair.deviceKeyId,
-        "TOGGLE_FOLLOW",
-        "processFollow",
-        String(currentTs),
-        "nonce_session_001",
-        payload
-      );
-
       await expect(
         wrapped(
-          { ...payload, ...sigData },
+          payload,
           { app: { appId: "test" }, auth: { uid, token: { activeSessionId: "old_stale_session_123" } } } as any
         )
       ).rejects.toThrow("Session revoked or active session mismatch.");
     });
 
-    it("G. Mismatched active device key ID is rejected with permission-denied", async () => {
+    it("G. Revoked activeSessionId in settings is rejected with permission-denied", async () => {
+      mockFirestoreDocs.set(`users/${uid}/private/settings`, {
+        activeDeviceKeyId: keyPair.deviceKeyId,
+        activeDevicePublicKey: keyPair.spkiBase64,
+      });
+
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const currentTs = Date.now();
 
       const payload = {
         targetAnonId,
-        operationId: "op_bad_key_id_001",
+        operationId: "op_revoked_session_001",
         intentCreatedAtMs: currentTs,
         expectedBaseGeneration: 0,
         action: "FOLLOW",
       };
 
-      const sigData = generateSignature(
-        keyPair.privateKey,
-        uid,
-        activeSessionId,
-        "key_wrong_device_id", // Mismatched device key ID!
-        "TOGGLE_FOLLOW",
-        "processFollow",
-        String(currentTs),
-        "nonce_key_001",
-        payload
-      );
-
       await expect(
         wrapped(
-          { ...payload, ...sigData },
+          payload,
           { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
         )
-      ).rejects.toThrow("Device key ID mismatch.");
+      ).rejects.toThrow("Session revoked or active session mismatch.");
     });
 
     it("H. Active account recovery freeze blocks processFollow with permission-denied", async () => {
@@ -497,129 +470,74 @@ describe("Phase 3 Defect 1: Elimination of Legacy Follow Intent Authorization By
         action: "FOLLOW",
       };
 
-      const sigData = generateSignature(
-        keyPair.privateKey,
-        uid,
-        activeSessionId,
-        keyPair.deviceKeyId,
-        "TOGGLE_FOLLOW",
-        "processFollow",
-        String(currentTs),
-        "nonce_freeze_001",
-        payload
-      );
-
       await expect(
         wrapped(
-          { ...payload, ...sigData },
+          payload,
           { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
         )
       ).rejects.toThrow("Publication or engagement frozen due to recent account recovery.");
     });
 
-    it("I. Endpoint mismatch (signing processUnfollow but calling processFollow) is rejected", async () => {
+    it("I. Unauthenticated request is rejected with unauthenticated", async () => {
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const currentTs = Date.now();
 
       const payload = {
         targetAnonId,
-        operationId: "op_ep_mismatch_001",
+        operationId: "op_unauth_001",
         intentCreatedAtMs: currentTs,
         expectedBaseGeneration: 0,
         action: "UNFOLLOW",
       };
 
-      // Mismatch: sign endpoint "processUnfollow" but send to processFollow callable
-      const sigData = generateSignature(
-        keyPair.privateKey,
-        uid,
-        activeSessionId,
-        keyPair.deviceKeyId,
-        "TOGGLE_FOLLOW",
-        "processUnfollow",
-        String(currentTs),
-        "nonce_ep_mismatch_001",
-        payload
-      );
-
       await expect(
         wrapped(
-          { ...payload, ...sigData },
-          { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
+          payload,
+          { app: { appId: "test" } } as any
         )
-      ).rejects.toThrow("Invalid device signature.");
+      ).rejects.toThrow("Authentication required.");
     });
 
-    it("J. Operation mismatch (wrong operationName in canonical request) is rejected", async () => {
+    it("J. Missing activeSessionId claim in auth token is rejected with permission-denied", async () => {
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const currentTs = Date.now();
 
       const payload = {
         targetAnonId,
-        operationId: "op_op_mismatch_001",
+        operationId: "op_missing_claim_001",
         intentCreatedAtMs: currentTs,
         expectedBaseGeneration: 0,
         action: "UNFOLLOW",
       };
 
-      // Mismatch: sign operationName "WRONG_OPERATION" instead of "TOGGLE_FOLLOW"
-      const sigData = generateSignature(
-        keyPair.privateKey,
-        uid,
-        activeSessionId,
-        keyPair.deviceKeyId,
-        "WRONG_OPERATION",
-        "processFollow",
-        String(currentTs),
-        "nonce_op_mismatch_001",
-        payload
-      );
-
       await expect(
         wrapped(
-          { ...payload, ...sigData },
-          { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
+          payload,
+          { app: { appId: "test" }, auth: { uid, token: {} } } as any
         )
-      ).rejects.toThrow("Invalid device signature.");
+      ).rejects.toThrow("Active session claim missing or unverified.");
     });
 
-    it("K. Action payload mismatch (signing FOLLOW payload digest but sending UNFOLLOW action) is rejected", async () => {
+    it("K. Actor with deletion tombstone is rejected with permission-denied", async () => {
+      mockFirestoreDocs.set(`deleted_users/${uid}`, { state: "PENDING" });
+
       const wrapped = testEnv.wrap(myFunctions.processFollow);
       const currentTs = Date.now();
 
-      const followPayload = {
+      const payload = {
         targetAnonId,
-        operationId: "op_action_mismatch_001",
+        operationId: "op_actor_deleted_001",
         intentCreatedAtMs: currentTs,
         expectedBaseGeneration: 0,
         action: "FOLLOW",
       };
 
-      // Sign payload for FOLLOW
-      const sigData = generateSignature(
-        keyPair.privateKey,
-        uid,
-        activeSessionId,
-        keyPair.deviceKeyId,
-        "TOGGLE_FOLLOW",
-        "processFollow",
-        String(currentTs),
-        "nonce_action_mismatch_001",
-        followPayload
-      );
-
-      // Submit payload with UNFOLLOW
-      const unfollowPayload = {
-        ...followPayload,
-        action: "UNFOLLOW",
-      };
-
       await expect(
         wrapped(
-          { ...unfollowPayload, ...sigData },
+          payload,
           { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
         )
-      ).rejects.toThrow("Payload digest mismatch.");
+      ).rejects.toThrow("User account deleted or deletion in progress.");
     });
 
     it("L. Idempotency and exact retry of Unfollow preserves state and returns established generation", async () => {

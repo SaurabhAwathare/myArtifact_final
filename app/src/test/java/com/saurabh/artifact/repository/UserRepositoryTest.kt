@@ -8,6 +8,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.*
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.HttpsCallableReference
+import com.google.firebase.functions.HttpsCallableResult
 import com.saurabh.artifact.data.local.InteractionAction
 import com.saurabh.artifact.data.local.InteractionType
 import com.saurabh.artifact.data.local.PendingInteractionDao
@@ -416,33 +419,38 @@ class UserRepositoryTest {
     }
 
     @Test
-    fun `syncFollowToFirestore fails when currentUserId or targetAnonymousId is blank`() = runBlocking {
-        val res1 = repository.syncFollowToFirestore("", "target123")
-        assertTrue(res1.isFailure)
+    fun `syncFollowViaCallable fails validation for blank inputs, self-follow, invalid action, or uid mismatch`() = runBlocking {
+        val firebaseUser = mockk<FirebaseUser>()
+        every { firebaseUser.uid } returns "user123"
+        every { auth.currentUser } returns firebaseUser
 
-        val res2 = repository.syncFollowToFirestore("user123", "  ")
-        assertTrue(res2.isFailure)
+        assertTrue(repository.syncFollowViaCallable("", "target123", "op1", 1000L, "FOLLOW", 0L).isFailure)
+        assertTrue(repository.syncFollowViaCallable("user123", "  ", "op1", 1000L, "FOLLOW", 0L).isFailure)
+        assertTrue(repository.syncFollowViaCallable("user123", "user123", "op1", 1000L, "FOLLOW", 0L).isFailure)
+        assertTrue(repository.syncFollowViaCallable("user123", "target123", "op1", 1000L, "INVALID", 0L).isFailure)
+
+        every { firebaseUser.uid } returns "other_user"
+        val mismatchResult = repository.syncFollowViaCallable("user123", "target123", "op1", 1000L, "FOLLOW", 0L)
+        assertTrue(mismatchResult.isFailure)
+        assertTrue(mismatchResult.exceptionOrNull() is AppError.Unauthenticated)
     }
 
     @Test
-    fun `syncFollowToFirestore creates intent document in Firestore private follow collection`() = runBlocking {
-        val mockFunctions = mockk<com.google.firebase.functions.FirebaseFunctions>(relaxed = true)
-        val userDoc = mockk<DocumentReference>(relaxed = true)
-        val privateColl = mockk<CollectionReference>(relaxed = true)
-        val intentsDoc = mockk<DocumentReference>(relaxed = true)
-        val followColl = mockk<CollectionReference>(relaxed = true)
-        val intentDoc = mockk<DocumentReference>(relaxed = true)
+    fun `syncFollowViaCallable invokes processFollow with exact contract and omits actorUid and nonce`() = runBlocking {
+        val mockFunctions = mockk<FirebaseFunctions>()
+        val callableRef = mockk<HttpsCallableReference>(relaxed = true)
+        val callableTask = mockk<Task<HttpsCallableResult>>(relaxed = true)
+        val callableResult = mockk<HttpsCallableResult>(relaxed = true)
 
-        every { mockColl.document("user123") } returns userDoc
-        every { userDoc.collection("private") } returns privateColl
-        every { privateColl.document("intents") } returns intentsDoc
-        every { intentsDoc.collection("follow") } returns followColl
-        every { followColl.document("target123") } returns intentDoc
+        val firebaseUser = mockk<FirebaseUser>()
+        every { firebaseUser.uid } returns "user123"
+        every { auth.currentUser } returns firebaseUser
 
-        val setMapSlot = slot<Map<String, Any>>()
-        val mockTask = mockk<Task<Void>>(relaxed = true)
-        every { intentDoc.set(capture(setMapSlot)) } returns mockTask
-        coEvery { mockTask.await() } returns mockk(relaxed = true)
+        val payloadSlot = slot<Any>()
+        every { mockFunctions.getHttpsCallable("processFollow") } returns callableRef
+        every { callableRef.call(capture(payloadSlot)) } returns callableTask
+        coEvery { callableTask.await() } returns callableResult
+        every { callableResult.getData() } returns mapOf("status" to "SUCCESS", "generation" to 1L)
 
         val testRepo = UserRepository(
             context, auth, firestore,
@@ -456,67 +464,51 @@ class UserRepositoryTest {
             authRepository = Lazy { authRepository }
         )
 
-        val result = testRepo.syncFollowToFirestore("user123", "target123")
+        val result = testRepo.syncFollowViaCallable(
+            currentUserId = "user123",
+            targetAnonymousId = "target123",
+            operationId = "op-123",
+            intentCreatedAtMs = 1_700_000_000_000L,
+            action = "FOLLOW",
+            expectedBaseGeneration = 0L
+        )
 
         assertTrue(result.isSuccess)
-        assertEquals("target123", setMapSlot.captured["targetAnonymousId"])
-        assertEquals("FOLLOW", setMapSlot.captured["action"])
-        assertEquals("PENDING", setMapSlot.captured["status"])
-        assertEquals(1, setMapSlot.captured["version"])
-        verify(exactly = 0) { mockFunctions.getHttpsCallable(any()) }
+        val response = result.getOrThrow()
+        assertEquals(ProcessFollowStatus.SUCCESS, response.status)
+        assertEquals(1L, response.generation)
+
+        val sentPayload = payloadSlot.captured as Map<*, *>
+        assertEquals("target123", sentPayload["targetAnonId"])
+        assertEquals("op-123", sentPayload["operationId"])
+        assertEquals(1_700_000_000_000L, sentPayload["intentCreatedAtMs"])
+        assertEquals("FOLLOW", sentPayload["action"])
+        assertEquals(0L, sentPayload["expectedBaseGeneration"])
+        assertFalse(sentPayload.containsKey("actorUid"))
+        assertFalse(sentPayload.containsKey("nonce"))
     }
 
     @Test
-    fun `syncFollowToFirestore returns failure when Firestore write fails`() = runBlocking {
-        val userDoc = mockk<DocumentReference>(relaxed = true)
-        val privateColl = mockk<CollectionReference>(relaxed = true)
-        val intentsDoc = mockk<DocumentReference>(relaxed = true)
-        val followColl = mockk<CollectionReference>(relaxed = true)
-        val intentDoc = mockk<DocumentReference>(relaxed = true)
+    fun `syncFollowViaCallable invokes processFollow for UNFOLLOW and parses RATE_LIMITED fields`() = runBlocking {
+        val mockFunctions = mockk<FirebaseFunctions>()
+        val callableRef = mockk<HttpsCallableReference>(relaxed = true)
+        val callableTask = mockk<Task<HttpsCallableResult>>(relaxed = true)
+        val callableResult = mockk<HttpsCallableResult>(relaxed = true)
 
-        every { mockColl.document("user123") } returns userDoc
-        every { userDoc.collection("private") } returns privateColl
-        every { privateColl.document("intents") } returns intentsDoc
-        every { intentsDoc.collection("follow") } returns followColl
-        every { followColl.document("target123") } returns intentDoc
+        val firebaseUser = mockk<FirebaseUser>()
+        every { firebaseUser.uid } returns "user123"
+        every { auth.currentUser } returns firebaseUser
 
-        val mockTask = mockk<Task<Void>>(relaxed = true)
-        every { intentDoc.set(any()) } returns mockTask
-        coEvery { mockTask.await() } throws RuntimeException("Firestore write error")
-
-        val result = repository.syncFollowToFirestore("user123", "target123")
-
-        assertTrue(result.isFailure)
-        assertEquals("Firestore write error", result.exceptionOrNull()?.message)
-    }
-
-    @Test
-    fun `syncUnfollowFromFirestore fails when currentUserId or targetAnonymousId is blank`() = runBlocking {
-        val res1 = repository.syncUnfollowFromFirestore("", "target123")
-        assertTrue(res1.isFailure)
-
-        val res2 = repository.syncUnfollowFromFirestore("user123", "  ")
-        assertTrue(res2.isFailure)
-    }
-
-    @Test
-    fun `syncUnfollowFromFirestore deletes intent document in Firestore private follow collection`() = runBlocking {
-        val mockFunctions = mockk<com.google.firebase.functions.FirebaseFunctions>(relaxed = true)
-        val userDoc = mockk<DocumentReference>(relaxed = true)
-        val privateColl = mockk<CollectionReference>(relaxed = true)
-        val intentsDoc = mockk<DocumentReference>(relaxed = true)
-        val followColl = mockk<CollectionReference>(relaxed = true)
-        val intentDoc = mockk<DocumentReference>(relaxed = true)
-
-        every { mockColl.document("user123") } returns userDoc
-        every { userDoc.collection("private") } returns privateColl
-        every { privateColl.document("intents") } returns intentsDoc
-        every { intentsDoc.collection("follow") } returns followColl
-        every { followColl.document("target123") } returns intentDoc
-
-        val mockTask = mockk<Task<Void>>(relaxed = true)
-        every { intentDoc.delete() } returns mockTask
-        coEvery { mockTask.await() } returns mockk(relaxed = true)
+        val payloadSlot = slot<Any>()
+        every { mockFunctions.getHttpsCallable("processFollow") } returns callableRef
+        every { callableRef.call(capture(payloadSlot)) } returns callableTask
+        coEvery { callableTask.await() } returns callableResult
+        every { callableResult.getData() } returns mapOf(
+            "status" to "RATE_LIMITED",
+            "generation" to 4L,
+            "waitTimeMs" to 15_000L,
+            "rateLimitResetAt" to 1_700_000_015_000L
+        )
 
         val testRepo = UserRepository(
             context, auth, firestore,
@@ -530,35 +522,84 @@ class UserRepositoryTest {
             authRepository = Lazy { authRepository }
         )
 
-        val result = testRepo.syncUnfollowFromFirestore("user123", "target123")
+        val result = testRepo.syncFollowViaCallable(
+            currentUserId = "user123",
+            targetAnonymousId = "target123",
+            operationId = "op-unfollow-1",
+            intentCreatedAtMs = 1_700_000_000_500L,
+            action = "UNFOLLOW",
+            expectedBaseGeneration = 4L
+        )
 
         assertTrue(result.isSuccess)
-        verify(exactly = 1) { intentDoc.delete() }
-        verify(exactly = 0) { mockFunctions.getHttpsCallable(any()) }
+        val response = result.getOrThrow()
+        assertEquals(ProcessFollowStatus.RATE_LIMITED, response.status)
+        assertEquals(4L, response.generation)
+        assertEquals(15_000L, response.waitTimeMs)
+        assertEquals(1_700_000_015_000L, response.rateLimitResetAt)
+
+        val sentPayload = payloadSlot.captured as Map<*, *>
+        assertEquals("UNFOLLOW", sentPayload["action"])
+        assertEquals(4L, sentPayload["expectedBaseGeneration"])
     }
 
     @Test
-    fun `syncUnfollowFromFirestore returns failure when Firestore delete fails`() = runBlocking {
+    fun `resolveRelationshipGenerationForEnqueue uses cached relationship generation when offline`() = runBlocking {
+        mockkObject(com.saurabh.artifact.util.NetworkUtils)
+        every { com.saurabh.artifact.util.NetworkUtils.isNetworkAvailable(any()) } returns false
+
         val userDoc = mockk<DocumentReference>(relaxed = true)
-        val privateColl = mockk<CollectionReference>(relaxed = true)
-        val intentsDoc = mockk<DocumentReference>(relaxed = true)
-        val followColl = mockk<CollectionReference>(relaxed = true)
-        val intentDoc = mockk<DocumentReference>(relaxed = true)
+        val relColl = mockk<CollectionReference>(relaxed = true)
+        val targetRelDoc = mockk<DocumentReference>(relaxed = true)
+        val cacheTask = mockk<Task<DocumentSnapshot>>(relaxed = true)
+        val cacheSnap = mockk<DocumentSnapshot>(relaxed = true)
 
         every { mockColl.document("user123") } returns userDoc
-        every { userDoc.collection("private") } returns privateColl
-        every { privateColl.document("intents") } returns intentsDoc
-        every { intentsDoc.collection("follow") } returns followColl
-        every { followColl.document("target123") } returns intentDoc
+        every { userDoc.collection("relationships") } returns relColl
+        every { relColl.document("target123") } returns targetRelDoc
+        every { targetRelDoc.get(Source.CACHE) } returns cacheTask
+        coEvery { cacheTask.await() } returns cacheSnap
+        every { cacheSnap.exists() } returns true
+        every { cacheSnap.contains("generation") } returns true
+        every { cacheSnap.get("generation") } returns 6L
 
-        val mockTask = mockk<Task<Void>>(relaxed = true)
-        every { intentDoc.delete() } returns mockTask
-        coEvery { mockTask.await() } throws RuntimeException("Firestore delete error")
+        val result = repository.resolveRelationshipGenerationForEnqueue("user123", "target123")
 
-        val result = repository.syncUnfollowFromFirestore("user123", "target123")
+        assertTrue(result.isSuccess)
+        assertEquals(6L, result.getOrNull())
+        verify(exactly = 0) { targetRelDoc.get(Source.SERVER) }
+        unmockkObject(com.saurabh.artifact.util.NetworkUtils)
+    }
 
-        assertTrue(result.isFailure)
-        assertEquals("Firestore delete error", result.exceptionOrNull()?.message)
+    @Test
+    fun `resolveRelationshipGenerationForEnqueue falls back to 0L when offline with no cache`() = runBlocking {
+        mockkObject(com.saurabh.artifact.util.NetworkUtils)
+        every { com.saurabh.artifact.util.NetworkUtils.isNetworkAvailable(any()) } returns false
+
+        val userDoc = mockk<DocumentReference>(relaxed = true)
+        val relColl = mockk<CollectionReference>(relaxed = true)
+        val targetRelDoc = mockk<DocumentReference>(relaxed = true)
+        val outColl = mockk<CollectionReference>(relaxed = true)
+        val outDoc = mockk<DocumentReference>(relaxed = true)
+        val missingCacheTask = mockk<Task<DocumentSnapshot>>(relaxed = true)
+        val missingSnap = mockk<DocumentSnapshot>(relaxed = true)
+
+        every { mockColl.document("user123") } returns userDoc
+        every { userDoc.collection("relationships") } returns relColl
+        every { relColl.document("target123") } returns targetRelDoc
+        every { userDoc.collection("resonance_out") } returns outColl
+        every { outColl.document("target123") } returns outDoc
+        every { targetRelDoc.get(Source.CACHE) } returns missingCacheTask
+        every { outDoc.get(Source.CACHE) } returns missingCacheTask
+        coEvery { missingCacheTask.await() } returns missingSnap
+        every { missingSnap.exists() } returns false
+        coEvery { pendingInteractionDao.getPendingByType("target123", "user123", InteractionType.FOLLOW) } returns emptyList()
+
+        val result = repository.resolveRelationshipGenerationForEnqueue("user123", "target123")
+
+        assertTrue(result.isSuccess)
+        assertEquals(0L, result.getOrNull())
+        unmockkObject(com.saurabh.artifact.util.NetworkUtils)
     }
 
     @Test

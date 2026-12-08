@@ -106,6 +106,7 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
     inDoc?: any;
     ignoreDoc?: any;
     settingsDoc?: any;
+    targetTombstoneDoc?: any;
     rateLimitAllowed?: boolean;
   }) {
     const actorExists = opts.actorExists ?? true;
@@ -164,6 +165,11 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
       { activeSessionId: sessionId, activeDeviceKeyId: deviceKeyId },
       `users/${actorUid}/private/settings`
     );
+    const targetTombstoneDocRef = mockDoc(
+      targetUid,
+      opts.targetTombstoneDoc !== undefined ? opts.targetTombstoneDoc : null,
+      `deleted_users/${targetUid}`
+    );
 
     mockFirestore.collection.mockImplementation((colName: string) => {
       if (colName === "persona_mapping") return { doc: jest.fn(() => mappingDocRef) };
@@ -186,6 +192,17 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
       return mockCollection(colName);
     });
 
+    const actorTombstoneDocRef = mockDoc(actorUid, null, `deleted_users/${actorUid}`);
+
+    mockFirestore.doc.mockImplementation((path: string) => {
+      if (path === `deleted_users/${actorUid}`) return actorTombstoneDocRef;
+      if (path === `deleted_users/${targetUid}`) return targetTombstoneDocRef;
+      if (path === `users/${actorUid}/private/settings`) return actorSettingsDocRef;
+      if (path.startsWith(`users/${actorUid}/private/nonces/`)) return mockDoc("nonce", null, path);
+      return mockDoc(path, null, path);
+    });
+
+    (checkRateLimitTx as any).mockClear();
     (checkRateLimitTx as any).mockResolvedValue({
       allowed: rateLimitAllowed,
       remainingTokens: rateLimitAllowed ? 19 : 0,
@@ -195,6 +212,7 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
 
     const txSetMock = jest.fn();
     const txUpdateMock = jest.fn();
+    const txDeleteMock = jest.fn();
 
     mockFirestore.runTransaction.mockImplementation(async (cb: any) => {
       const mockTx = {
@@ -205,6 +223,8 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
           if (path === `users/${actorUid}/private/settings`) return actorSettingsDocRef;
           if (path === `users/${actorUid}`) return actorUserDocRef;
           if (path === `users/${targetUid}`) return targetUserDocRef;
+          if (path === `deleted_users/${actorUid}`) return actorTombstoneDocRef;
+          if (path === `deleted_users/${targetUid}`) return targetTombstoneDocRef;
           if (path.includes("resonance_out")) return outDocRef;
           if (path.includes("resonance_in")) return inDocRef;
           if (path.includes("ignored_users")) return ignoreDocRef;
@@ -213,12 +233,12 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
         }),
         set: txSetMock,
         update: txUpdateMock,
-        delete: jest.fn(),
+        delete: txDeleteMock,
       };
       return cb(mockTx);
     });
 
-    return { txSetMock, txUpdateMock };
+    return { txSetMock, txUpdateMock, txDeleteMock };
   }
 
   it("1. First Follow from an absent relationship document succeeds and increments generation to 1", async () => {
@@ -487,22 +507,378 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
     expect(txUpdateMock).toHaveBeenCalled();
   });
 
-  it("23. Callable Function processFollow enforces Tier 3 signature and delegates to processFollowTx", async () => {
-    setupSmgaEnv({});
+  it("23. Callable Function processFollow enforces App Check and active session without Tier 3 signature and delegates to processFollowTx / processUnfollowTx", async () => {
+    setupSmgaEnv({ relDoc: null });
 
     const wrapped = testEnv.wrap(myFunctions.processFollow);
     const currentTs = Date.now();
 
-    // Unauthenticated call throws
-    await expect(wrapped({ targetAnonId, operationId: "op_call", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 0 }, { app: { appId: "test" } } as any))
-      .rejects.toThrow("Authentication required.");
-
-    // Unsigned authenticated call throws invalid-argument
+    // Missing App Check throws failed-precondition
     await expect(
       wrapped(
-        { targetAnonId, operationId: "op_call", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 0 },
+        { targetAnonId, operationId: "op_call_no_appcheck", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 0, action: "FOLLOW" },
+        { auth: { uid: actorUid, token: { activeSessionId: sessionId } } } as any
+      )
+    ).rejects.toThrow("App Check verification failed.");
+
+    // Unauthenticated call throws unauthenticated
+    await expect(
+      wrapped(
+        { targetAnonId, operationId: "op_call_unauth", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 0, action: "FOLLOW" },
+        { app: { appId: "test" } } as any
+      )
+    ).rejects.toThrow("Authentication required.");
+
+    // Authenticated call missing activeSessionId claim throws permission-denied
+    await expect(
+      wrapped(
+        { targetAnonId, operationId: "op_call_no_session", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 0, action: "FOLLOW" },
         { app: { appId: "test" }, auth: { uid: actorUid } } as any
       )
-    ).rejects.toThrow("Signature and signatureMetadata (deviceKeyId, timestamp, nonce) are required for physical device enforcement.");
+    ).rejects.toThrow("Active session claim missing or unverified.");
+
+    // Authenticated active-session call without Tier 3 device signature succeeds for FOLLOW
+    const followRes = await wrapped(
+      { targetAnonId, operationId: "op_call_follow", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 0, action: "FOLLOW" },
+      { app: { appId: "test" }, auth: { uid: actorUid, token: { activeSessionId: sessionId } } } as any
+    );
+    expect(followRes).toEqual({ status: "SUCCESS", generation: 1 });
+
+    // Authenticated active-session call without Tier 3 device signature succeeds for UNFOLLOW
+    setupSmgaEnv({ relDoc: { state: "ACTIVE", generation: 1 }, outDoc: { status: "ACTIVE" }, inDoc: { status: "ACTIVE" } });
+    const unfollowRes = await wrapped(
+      { targetAnonId, operationId: "op_call_unfollow", intentCreatedAtMs: currentTs - 1000, expectedBaseGeneration: 1, action: "UNFOLLOW" },
+      { app: { appId: "test" }, auth: { uid: actorUid, token: { activeSessionId: sessionId } } } as any
+    );
+    expect(unfollowRes).toEqual({ status: "SUCCESS", generation: 2 });
+  });
+
+  it("24. Target with PENDING deletion tombstone is rejected with REJECTED_USER_MISSING and zero writes", async () => {
+    const { txSetMock, txUpdateMock } = setupSmgaEnv({
+      relDoc: null,
+      targetTombstoneDoc: { state: "PENDING" },
+    });
+
+    const result = await myFunctions.processFollowTx(
+      actorUid,
+      targetAnonId,
+      "op_target_pending",
+      nowMs - 1000,
+      0,
+      nowMs,
+      nonce,
+      deviceKeyId,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "REJECTED_USER_MISSING", generation: 0 });
+    expect(txSetMock).not.toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
+    expect(checkRateLimitTx).not.toHaveBeenCalled();
+  });
+
+  it("25. Target with DELETED deletion tombstone is rejected with REJECTED_USER_MISSING and zero writes", async () => {
+    const { txSetMock, txUpdateMock } = setupSmgaEnv({
+      relDoc: { state: "INACTIVE", generation: 2 },
+      targetTombstoneDoc: { state: "DELETED" },
+    });
+
+    const result = await myFunctions.processFollowTx(
+      actorUid,
+      targetAnonId,
+      "op_target_deleted",
+      nowMs - 1000,
+      2,
+      nowMs,
+      nonce,
+      deviceKeyId,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "REJECTED_USER_MISSING", generation: 2 });
+    expect(txSetMock).not.toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
+    expect(checkRateLimitTx).not.toHaveBeenCalled();
+  });
+
+  it("26. Active repair branch also rejects when target has deletion tombstone with zero writes", async () => {
+    const { txSetMock, txUpdateMock } = setupSmgaEnv({
+      relDoc: { state: "ACTIVE", generation: 3 },
+      outDoc: null,
+      inDoc: null,
+      targetTombstoneDoc: { state: "PENDING" },
+    });
+
+    const result = await myFunctions.processFollowTx(
+      actorUid,
+      targetAnonId,
+      "op_target_pending_repair",
+      nowMs - 1000,
+      3,
+      nowMs,
+      nonce,
+      deviceKeyId,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "REJECTED_USER_MISSING", generation: 3 });
+    expect(txSetMock).not.toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it("27. Concurrent deletion transition during transaction retry rejects follow with zero writes committed", async () => {
+    setupSmgaEnv({ relDoc: null, targetTombstoneDoc: null });
+
+    let tombstoneCreated = false;
+    let committedWrites: Array<{ path: string; data: any }> = [];
+
+    mockFirestore.runTransaction.mockImplementation(async (cb: any) => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const stagedWrites: Array<{ path: string; data: any }> = [];
+        const mockTx = {
+          get: jest.fn(async (ref: any) => {
+            const path = ref.path || "";
+            if (path === `users/${actorUid}/relationships/${targetAnonId}`) return mockDoc(targetAnonId, null, path);
+            if (path.includes("/operations/")) return mockDoc("op_concurrent", null, path);
+            if (path === `users/${actorUid}/private/settings`) return mockDoc("settings", { activeSessionId: sessionId }, path);
+            if (path === `users/${actorUid}`) return mockDoc(actorUid, { anonymousId: actorAnonId }, path);
+            if (path === `users/${targetUid}`) return mockDoc(targetUid, { anonymousId: targetAnonId }, path);
+            if (path === `deleted_users/${targetUid}`) {
+              return tombstoneCreated ? mockDoc(targetUid, { state: "PENDING" }, path) : mockDoc(targetUid, null, path);
+            }
+            if (path.includes("settings")) return mockDoc("settings", { notificationsEnabled: true }, path);
+            return mockDoc("any", null, path);
+          }),
+          set: jest.fn((ref: any, data: any) => {
+            stagedWrites.push({ path: ref.path, data });
+          }),
+          update: jest.fn((ref: any, data: any) => {
+            stagedWrites.push({ path: ref.path, data });
+          }),
+          delete: jest.fn(),
+        };
+
+        const res = await cb(mockTx);
+        // On attempt 0, simulate concurrent onUserDeleted committing deleted_users/{targetUid} = PENDING
+        // before this transaction commits, triggering Firestore OCC abort + retry.
+        if (attempt === 0 && !tombstoneCreated) {
+          tombstoneCreated = true;
+          continue;
+        }
+        committedWrites = stagedWrites;
+        return res;
+      }
+      throw new Error("Exceeded retries");
+    });
+
+    const result = await myFunctions.processFollowTx(
+      actorUid,
+      targetAnonId,
+      "op_concurrent",
+      nowMs - 1000,
+      0,
+      nowMs,
+      nonce,
+      deviceKeyId,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "REJECTED_USER_MISSING", generation: 0 });
+    expect(committedWrites).toHaveLength(0);
+  });
+
+  it("28. Outgoing and incoming markers include symmetric actorAnonymousId and targetAnonymousId while preserving fields and generation", async () => {
+    const { txSetMock } = setupSmgaEnv({
+      relDoc: { state: "INACTIVE", generation: 4 },
+      targetTombstoneDoc: null,
+    });
+
+    const result = await myFunctions.processFollowTx(
+      actorUid,
+      targetAnonId,
+      "op_sym_001",
+      nowMs - 1000,
+      4,
+      nowMs,
+      nonce,
+      deviceKeyId,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "SUCCESS", generation: 5 });
+
+    const outCall = txSetMock.mock.calls.find((c: any) => c[0].path === `users/${actorUid}/resonance_out/${targetAnonId}`);
+    const inCall = txSetMock.mock.calls.find((c: any) => c[0].path === `users/${targetUid}/resonance_in/${actorAnonId}`);
+
+    expect(outCall).toBeDefined();
+    expect(outCall![1]).toEqual(expect.objectContaining({
+      targetAnonymousId: targetAnonId,
+      actorAnonymousId: actorAnonId,
+      status: "ACTIVE",
+      generation: 5,
+      operationId: "op_sym_001",
+      updatedAt: expect.anything(),
+    }));
+
+    expect(inCall).toBeDefined();
+    expect(inCall![1]).toEqual(expect.objectContaining({
+      followerAnonymousId: actorAnonId,
+      targetAnonymousId: targetAnonId,
+      status: "ACTIVE",
+      generation: 5,
+      operationId: "op_sym_001",
+      updatedAt: expect.anything(),
+    }));
+  });
+
+  it("29. Active repair branch also populates symmetric actorAnonymousId and targetAnonymousId with currentGen", async () => {
+    const { txSetMock } = setupSmgaEnv({
+      relDoc: { state: "ACTIVE", generation: 7 },
+      outDoc: null,
+      inDoc: null,
+      targetTombstoneDoc: null,
+    });
+
+    const result = await myFunctions.processFollowTx(
+      actorUid,
+      targetAnonId,
+      "op_sym_repair",
+      nowMs - 1000,
+      7,
+      nowMs,
+      nonce,
+      deviceKeyId,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "ACCEPTED_ALREADY_ACTIVE", generation: 7 });
+
+    const outCall = txSetMock.mock.calls.find((c: any) => c[0].path === `users/${actorUid}/resonance_out/${targetAnonId}`);
+    const inCall = txSetMock.mock.calls.find((c: any) => c[0].path === `users/${targetUid}/resonance_in/${actorAnonId}`);
+
+    expect(outCall![1]).toEqual(expect.objectContaining({
+      targetAnonymousId: targetAnonId,
+      actorAnonymousId: actorAnonId,
+      status: "ACTIVE",
+      generation: 7,
+      operationId: "op_sym_repair",
+    }));
+
+    expect(inCall![1]).toEqual(expect.objectContaining({
+      followerAnonymousId: actorAnonId,
+      targetAnonymousId: targetAnonId,
+      status: "ACTIVE",
+      generation: 7,
+      operationId: "op_sym_repair",
+    }));
+  });
+
+  it("30. Unfollow rejects target with PENDING deletion tombstone with REJECTED_USER_MISSING and zero writes", async () => {
+    const { txSetMock, txUpdateMock, txDeleteMock } = setupSmgaEnv({
+      relDoc: { state: "ACTIVE", generation: 1 },
+      outDoc: null,
+      inDoc: null,
+      targetTombstoneDoc: { state: "PENDING" },
+    });
+
+    const result = await myFunctions.processUnfollowTx(
+      actorUid,
+      targetAnonId,
+      "op_unfollow_target_pending",
+      nowMs - 1000,
+      1,
+      nowMs,
+      nonce,
+      null,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "REJECTED_USER_MISSING", generation: 1 });
+    expect(txSetMock).not.toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
+    expect(txDeleteMock).not.toHaveBeenCalled();
+  });
+
+  it("31. Unfollow rejects target with DELETED deletion tombstone with REJECTED_USER_MISSING and zero writes", async () => {
+    const { txSetMock, txUpdateMock, txDeleteMock } = setupSmgaEnv({
+      relDoc: { state: "ACTIVE", generation: 2 },
+      targetExists: false,
+      targetTombstoneDoc: { state: "DELETED" },
+    });
+
+    const result = await myFunctions.processUnfollowTx(
+      actorUid,
+      targetAnonId,
+      "op_unfollow_target_deleted",
+      nowMs - 1000,
+      2,
+      nowMs,
+      nonce,
+      null,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "REJECTED_USER_MISSING", generation: 2 });
+    expect(txSetMock).not.toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
+    expect(txDeleteMock).not.toHaveBeenCalled();
+  });
+
+  it("32. Unfollow idempotent retry after target deletion still returns DUPLICATE_SUCCESS from durable ledger", async () => {
+    const { txSetMock, txUpdateMock, txDeleteMock } = setupSmgaEnv({
+      relDoc: { state: "INACTIVE", generation: 2 },
+      opDoc: {
+        operationId: "op_unfollow_retry_deleted",
+        action: "UNFOLLOW",
+        expectedBaseGeneration: 1,
+        actorUid,
+        targetAnonId,
+        generation: 2,
+      },
+      targetExists: false,
+      targetTombstoneDoc: { state: "DELETED" },
+    });
+
+    const result = await myFunctions.processUnfollowTx(
+      actorUid,
+      targetAnonId,
+      "op_unfollow_retry_deleted",
+      nowMs - 1000,
+      1,
+      nowMs,
+      nonce,
+      null,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "DUPLICATE_SUCCESS", generation: 2 });
+    expect(txSetMock).not.toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
+    expect(txDeleteMock).not.toHaveBeenCalled();
+  });
+
+  it("33. Unfollow when relationship is already INACTIVE and target is alive returns ACCEPTED_ALREADY_INACTIVE", async () => {
+    const { txSetMock, txUpdateMock } = setupSmgaEnv({
+      relDoc: { state: "INACTIVE", generation: 2 },
+      outDoc: null,
+      inDoc: null,
+      targetTombstoneDoc: null,
+    });
+
+    const result = await myFunctions.processUnfollowTx(
+      actorUid,
+      targetAnonId,
+      "op_unfollow_already_inactive",
+      nowMs - 1000,
+      2,
+      nowMs,
+      nonce,
+      null,
+      sessionId
+    );
+
+    expect(result).toEqual({ status: "ACCEPTED_ALREADY_INACTIVE", generation: 2 });
+    expect(txSetMock).toHaveBeenCalled();
+    expect(txUpdateMock).not.toHaveBeenCalled();
   });
 });
