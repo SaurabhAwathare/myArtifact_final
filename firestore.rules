@@ -240,11 +240,11 @@ service cloud.firestore {
 
     // --- USERS & PROFILES ---
     match /users/{uid} {
-      allow read: if isOwner(uid) && isActiveSession(uid);
+      allow get: if isOwner(uid) && ((resource == null && isNotPendingDeletion(uid)) || isActiveSession(uid));
+      allow list: if false;
 
       allow create: if isOwner(uid) &&
                     isNotPendingDeletion(uid) &&
-                    isActiveSession(uid) &&
                     isValidUserCreate(uid, request.resource.data);
 
       allow update: if resource != null &&

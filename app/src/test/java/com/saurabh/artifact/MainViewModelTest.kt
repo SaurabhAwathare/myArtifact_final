@@ -103,6 +103,7 @@ class MainViewModelTest {
         every { sessionManager.localSessionId } returns MutableStateFlow("test_session_id")
         coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
         coEvery { logoutCoordinator.performFullCleanup(any()) } returns CleanupResult(status = CleanupStatus.COMPLETED)
+        coEvery { logoutCoordinator.performAccountDeletionCleanup(any()) } returns CleanupResult(status = CleanupStatus.COMPLETED)
         coEvery { authRepository.awaitAuthoritativeSessionState() } returns SessionState.Active
         coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Approved
         sessionStateFlow.value = SessionState.Active
@@ -147,8 +148,8 @@ class MainViewModelTest {
         viewModel.start()
         advanceUntilIdle()
 
-        // Verify cleanup was triggered immediately
-        coVerify(exactly = 1) { logoutCoordinator.performFullCleanup(any()) }
+        // Verify cleanup was triggered immediately using dedicated account-deletion cleanup
+        coVerify(exactly = 1) { logoutCoordinator.performAccountDeletionCleanup(any()) }
         // Verify maintenance lock was cleared
         coVerify { maintenanceRepository.setPendingDeletion(null) }
     }

@@ -167,6 +167,9 @@ class MainViewModel @Inject constructor(
     private var executeStartupJob: Job? = null
 
     private val started = AtomicBoolean(false)
+    private val lastActiveSessionIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile
+    private var lastActiveUid: String? = null
 
     init {
         // Restore pending events from SavedState
@@ -215,48 +218,158 @@ class MainViewModel @Inject constructor(
                 .collect { (previous, current) ->
                     val previousUid = previous?.uid
                     val currentUid = current?.uid
-                    
+
+                    if (current != null) {
+                        lastActiveUid = current.uid
+                        val activeSessionId = try {
+                            sessionManager.localSessionId.first()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (!activeSessionId.isNullOrBlank()) {
+                            lastActiveSessionIds[current.uid] = activeSessionId
+                        }
+                    }
+
                     val isUidChange = (previousUid != currentUid)
                     val isTransitionToUnauthenticated = (previousUid != null && currentUid == null)
-                    
+
                     if (isUidChange && started.get() && _startupState.value !is AppStartupState.Initializing) {
                         _isCleaning.value = true
+                        var shouldTransitionToLogin = true
+                        var isCancelled = false
                         try {
-                            val owningUid = sessionManager.owningUid.first()
-                            
-                            // DECISION: Trigger cleanup if:
-                            // 1. We just logged out (A -> null)
-                            // 2. We swapped users (A -> B)
-                            // 3. We logged into B but DataStore still belongs to A (null -> B and dirty)
-                            val isCleanupRequired = isTransitionToUnauthenticated || 
-                                                   (currentUid != null && owningUid != null && owningUid != currentUid)
-                            
-                            if (isCleanupRequired) {
-                                diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_BOUNDARY_DETECTED", mapOf("from" to (previousUid ?: "null"), "to" to (currentUid ?: "null")))
-                                
-                                val localSessionId = sessionManager.localSessionId.first()
-                                val key = CleanupEventKey(
-                                    targetUid = owningUid ?: previousUid ?: "",
-                                    sessionInstanceId = localSessionId ?: "UNKNOWN"
-                                )
-                                // BLOCKING: Ensure cleanup completes before continuing to prevent stale data visibility
-                                val result = logoutCoordinator.performFullCleanup(key)
-                                if (result.isFullySuccessful) {
-                                    diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_COMPLETED")
-                                } else {
-                                    diagnosticLogger.error(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_INCOMPLETE", mapOf("result" to result.toString()))
+                            val initialOwningUid = try {
+                                sessionManager.owningUid.first()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val initialLocalSessionId = try {
+                                sessionManager.localSessionId.first()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+
+                            var deletionOwned = false
+                            var ownedTargetUid = ""
+                            val deletionCandidates = listOfNotNull(previousUid, initialOwningUid)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                            for (candidate in deletionCandidates) {
+                                if (logoutCoordinator.awaitAccountDeletionIfInProgress(candidate)) {
+                                    deletionOwned = true
+                                    ownedTargetUid = candidate
+                                    break
                                 }
                             }
+
+                            if (deletionOwned) {
+                                val postWaitUid = authRepository.currentUser.value?.uid
+                                val isPostAuthIncomplete = logoutCoordinator.hasIncompletePostAuthDeletion(ownedTargetUid)
+
+                                if (postWaitUid == null) {
+                                    if (isPostAuthIncomplete) {
+                                        // Auth deletion succeeded, local cleanup failed -> keep durable marker and UI error state
+                                        shouldTransitionToLogin = false
+                                        diagnosticLogger.warn(
+                                            DiagnosticCategory.AUTH,
+                                            "ACCOUNT_DELETION_POST_AUTH_CLEANUP_INCOMPLETE",
+                                            mapOf("targetUid" to ownedTargetUid)
+                                        )
+                                    }
+                                } else {
+                                    shouldTransitionToLogin = false
+                                    val postWaitOwningUid = try {
+                                        sessionManager.owningUid.first()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                    if (postWaitOwningUid != null &&
+                                        postWaitOwningUid != postWaitUid &&
+                                        !logoutCoordinator.hasIncompletePostAuthDeletion(postWaitOwningUid)
+                                    ) {
+                                        val targetUid = postWaitOwningUid
+                                        val resolvedSessionId = initialLocalSessionId
+                                            ?: (try { sessionManager.localSessionId.first() } catch (_: Exception) { null })
+                                            ?: lastActiveSessionIds[targetUid]
+                                            ?: "UNKNOWN"
+                                        val key = CleanupEventKey(
+                                            targetUid = targetUid,
+                                            sessionInstanceId = resolvedSessionId
+                                        )
+                                        val result = logoutCoordinator.performFullCleanup(key)
+                                        if (result.isFullySuccessful) {
+                                            diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_COMPLETED")
+                                        } else {
+                                            diagnosticLogger.error(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_INCOMPLETE", mapOf("result" to result.toString()))
+                                        }
+                                    }
+                                }
+                            } else {
+                                val isPostAuthIncompleteDeletion = isTransitionToUnauthenticated &&
+                                    deletionCandidates.any { logoutCoordinator.hasIncompletePostAuthDeletion(it) }
+
+                                if (isPostAuthIncompleteDeletion) {
+                                    shouldTransitionToLogin = false
+                                    diagnosticLogger.warn(
+                                        DiagnosticCategory.AUTH,
+                                        "ACCOUNT_DELETION_POST_AUTH_CLEANUP_INCOMPLETE",
+                                        mapOf("targetUid" to (deletionCandidates.firstOrNull() ?: ""))
+                                    )
+                                } else {
+                                    // DECISION: Trigger cleanup if:
+                                    // 1. We just logged out (A -> null)
+                                    // 2. We swapped users (A -> B)
+                                    // 3. We logged into B but DataStore still belongs to A (null -> B and dirty)
+                                    val isCleanupRequired = isTransitionToUnauthenticated ||
+                                        (currentUid != null && initialOwningUid != null && initialOwningUid != currentUid)
+
+                                    if (isCleanupRequired) {
+                                        diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_BOUNDARY_DETECTED", mapOf("from" to (previousUid ?: "null"), "to" to (currentUid ?: "null")))
+
+                                        val targetUid = initialOwningUid ?: previousUid ?: ""
+                                        val resolvedSessionId = initialLocalSessionId
+                                            ?: (try { sessionManager.localSessionId.first() } catch (_: Exception) { null })
+                                            ?: (if (targetUid.isNotBlank()) lastActiveSessionIds[targetUid] else null)
+                                            ?: "UNKNOWN"
+                                        val key = CleanupEventKey(
+                                            targetUid = targetUid,
+                                            sessionInstanceId = resolvedSessionId
+                                        )
+                                        // BLOCKING: Ensure cleanup completes before continuing to prevent stale data visibility
+                                        val result = logoutCoordinator.performFullCleanup(key)
+                                        if (result.isFullySuccessful) {
+                                            diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_COMPLETED")
+                                        } else {
+                                            diagnosticLogger.error(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_INCOMPLETE", mapOf("result" to result.toString()))
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            isCancelled = true
+                            throw e
                         } catch (_: Exception) {
                             diagnosticLogger.error(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_FAILED")
                         } finally {
                             _isCleaning.value = false
-                            if (currentUid == null) {
-                                // Hard Reset to Login screen only if we are now logged out
-                                _startupState.value = AppStartupState.Ready(
-                                    startDestination = Login,
-                                    securityStatus = startupCoordinator.securityStatus.value
-                                )
+                            if (!isCancelled) {
+                                val latestUid = authRepository.currentUser.value?.uid
+                                if (latestUid == null && shouldTransitionToLogin) {
+                                    // Hard Reset to Login screen only if we are now logged out
+                                    _startupState.value = AppStartupState.Ready(
+                                        startDestination = Login,
+                                        securityStatus = startupCoordinator.securityStatus.value
+                                    )
+                                }
                             }
                         }
                     }
@@ -270,20 +383,84 @@ class MainViewModel @Inject constructor(
                     is SessionState.Revoked -> {
                         diagnosticLogger.warn(DiagnosticCategory.AUTH, "SESSION_REVOKED_EMITTED")
                         _isCleaning.value = true
+                        var shouldTransitionToLogin = true
+                        var isCancelled = false
                         try {
-                            val key = CleanupEventKey(
-                                targetUid = authRepository.currentUserId,
-                                sessionInstanceId = sessionManager.localSessionId.first() ?: "UNKNOWN"
-                            )
-                            logoutCoordinator.performFullCleanup(key)
+                            val currentUserUid = authRepository.currentUser.value?.uid
+                                ?: authRepository.currentUserId.ifBlank { null }
+                            val owningUid = try {
+                                sessionManager.owningUid.first()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val localSessionId = try {
+                                sessionManager.localSessionId.first()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+
+                            val targetUid = currentUserUid ?: owningUid ?: lastActiveUid ?: ""
+                            val resolvedSessionId = localSessionId
+                                ?: (if (targetUid.isNotBlank()) lastActiveSessionIds[targetUid] else null)
+                                ?: "UNKNOWN"
+
+                            val deletionOwned = if (targetUid.isNotBlank()) {
+                                logoutCoordinator.awaitAccountDeletionIfInProgress(targetUid)
+                            } else {
+                                false
+                            }
+
+                            if (deletionOwned) {
+                                val postWaitUid = authRepository.currentUser.value?.uid
+                                val isPostAuthIncomplete = logoutCoordinator.hasIncompletePostAuthDeletion(targetUid)
+
+                                if (postWaitUid != null && postWaitUid != targetUid) {
+                                    // Account switched while deletion was active
+                                    shouldTransitionToLogin = false
+                                } else if (postWaitUid == null && isPostAuthIncomplete) {
+                                    // Auth deletion succeeded, local cleanup failed -> keep marker and UI state
+                                    shouldTransitionToLogin = false
+                                } else if (postWaitUid != null) {
+                                    // Deletion failed before user.delete() and session is revoked -> proceed with normal revocation cleanup
+                                    val key = CleanupEventKey(
+                                        targetUid = targetUid,
+                                        sessionInstanceId = resolvedSessionId
+                                    )
+                                    logoutCoordinator.performFullCleanup(key)
+                                }
+                            } else {
+                                val latestUid = authRepository.currentUser.value?.uid
+                                val isPostAuthIncompleteDeletion = latestUid == null &&
+                                    targetUid.isNotBlank() &&
+                                    logoutCoordinator.hasIncompletePostAuthDeletion(targetUid)
+
+                                if (isPostAuthIncompleteDeletion) {
+                                    shouldTransitionToLogin = false
+                                } else {
+                                    val key = CleanupEventKey(
+                                        targetUid = targetUid,
+                                        sessionInstanceId = resolvedSessionId
+                                    )
+                                    logoutCoordinator.performFullCleanup(key)
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            isCancelled = true
+                            throw e
                         } catch (e: Exception) {
                             diagnosticLogger.error(DiagnosticCategory.AUTH, "REVOCATION_CLEANUP_FAILED", throwable = e)
                         } finally {
                             _isCleaning.value = false
-                            _startupState.value = AppStartupState.Ready(
-                                startDestination = Login,
-                                securityStatus = startupCoordinator.securityStatus.value
-                            )
+                            if (!isCancelled && shouldTransitionToLogin) {
+                                _startupState.value = AppStartupState.Ready(
+                                    startDestination = Login,
+                                    securityStatus = startupCoordinator.securityStatus.value
+                                )
+                            }
                         }
                     }
                     is SessionState.SessionExistsOnOtherDevice -> {
@@ -416,22 +593,28 @@ class MainViewModel @Inject constructor(
                             targetUid = pendingDeletionUid,
                             sessionInstanceId = localSessionId ?: "UNKNOWN"
                         )
-                        val cleanupResult = logoutCoordinator.performFullCleanup(key)
+                        // Purge pending qualified plays BEFORE performAccountDeletionCleanup closes Room
                         var playsPurged = true
                         try {
                             qualifiedPlayRepository?.get()?.deletePlaysForUser(pendingDeletionUid)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             diagnosticLogger.error(DiagnosticCategory.AUTH, "QUALIFIED_PLAY_CLEANUP_FAILED_MISMATCH", throwable = e)
                             playsPurged = false
                         }
 
-                        if (cleanupResult.isFullySuccessful && playsPurged) {
+                        val cleanupResult = logoutCoordinator.performAccountDeletionCleanup(key)
+
+                        if (playsPurged && cleanupResult.isFullySuccessful) {
                             maintenanceRepository.setPendingDeletion(null)
                             diagnosticLogger.info(DiagnosticCategory.AUTH, "STALE_PENDING_DELETION_MARKER_CLEARED", mapOf("staleUid" to pendingDeletionUid))
                         } else {
                             diagnosticLogger.error(DiagnosticCategory.AUTH, "STALE_PENDING_DELETION_CLEANUP_INCOMPLETE", mapOf("staleUid" to pendingDeletionUid))
                         }
                         true // Active user's session and startup flow are preserved!
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         diagnosticLogger.error(DiagnosticCategory.AUTH, "STALE_PENDING_DELETION_CLEANUP_FAILED", throwable = e)
                         true // Active user's session preserved
@@ -468,27 +651,38 @@ class MainViewModel @Inject constructor(
                     targetUid = targetUid,
                     sessionInstanceId = localSessionId ?: "UNKNOWN"
                 )
-                val result = logoutCoordinator.performFullCleanup(key)
-                
-                var playsPurged = true
-                if (pendingDeletionUid != null) {
+                if (isDeletionInterrupted) {
+                    // Purge pending qualified plays BEFORE performAccountDeletionCleanup closes Room
+                    var playsPurged = true
                     try {
                         qualifiedPlayRepository?.get()?.deletePlaysForUser(targetUid)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         diagnosticLogger.error(DiagnosticCategory.AUTH, "QUALIFIED_PLAY_CLEANUP_FAILED_AUTH_ABSENT", throwable = e)
                         playsPurged = false
                     }
-                }
 
-                if (result.isFullySuccessful && playsPurged) {
-                    if (pendingDeletionUid != null) {
+                    val result = logoutCoordinator.performAccountDeletionCleanup(key)
+
+                    if (playsPurged && result.isFullySuccessful) {
                         maintenanceRepository.setPendingDeletion(null)
+                        true
+                    } else {
+                        diagnosticLogger.error(DiagnosticCategory.AUTH, "STARTUP_CLEANUP_INCOMPLETE", mapOf("result" to result.toString()))
+                        _startupState.value = AppStartupState.Error("Data maintenance required. Please restart the app.")
+                        false
                     }
-                    true
                 } else {
-                    diagnosticLogger.error(DiagnosticCategory.AUTH, "STARTUP_CLEANUP_INCOMPLETE", mapOf("result" to result.toString()))
-                    _startupState.value = AppStartupState.Error("Data maintenance required. Please restart the app.")
-                    false
+                    // Ordinary logout / dirty logged-out / UID mismatch without pending deletion: preserve drafts
+                    val result = logoutCoordinator.performFullCleanup(key)
+                    if (result.isFullySuccessful) {
+                        true
+                    } else {
+                        diagnosticLogger.error(DiagnosticCategory.AUTH, "STARTUP_CLEANUP_INCOMPLETE", mapOf("result" to result.toString()))
+                        _startupState.value = AppStartupState.Error("Data maintenance required. Please restart the app.")
+                        false
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

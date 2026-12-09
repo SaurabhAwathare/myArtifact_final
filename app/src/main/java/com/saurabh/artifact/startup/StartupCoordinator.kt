@@ -257,26 +257,40 @@ class StartupCoordinator @Inject constructor(
                     val recoveryUid = pendingUid ?: "UNKNOWN"
                     val sessionId = userSessionManager.localSessionId.first() ?: ("RECOVERY_" + UUID.randomUUID().toString().take(8))
                     val key = CleanupEventKey(targetUid = recoveryUid, sessionInstanceId = sessionId)
-                    
-                    // Execute authoritative local wipe
-                    val result = logoutCoordinator.get().performFullCleanup(key)
-                    if (result.status == com.saurabh.artifact.domain.auth.CleanupStatus.COMPLETED) {
-                        if (pendingUid != null) {
-                            try {
-                                qualifiedPlayRepository.get().deletePlaysForUser(pendingUid)
-                            } catch (e: Exception) {
-                                ArtifactLogger.e(DiagnosticCategory.STARTUP, "QUALIFIED_PLAY_DELETION_CLEANUP_FAILED", mapOf("uid" to pendingUid), e)
-                                throw e
-                            }
+
+                    if (pendingUid != null) {
+                        // Purge pending qualified plays BEFORE performAccountDeletionCleanup closes Room
+                        try {
+                            qualifiedPlayRepository.get().deletePlaysForUser(pendingUid)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ArtifactLogger.e(DiagnosticCategory.STARTUP, "QUALIFIED_PLAY_DELETION_CLEANUP_FAILED", mapOf("uid" to pendingUid), e)
+                            _terminalError.value = Exception("Account deletion recovery failed. Please contact support.", e)
+                            return@launch
                         }
-                        ArtifactLogger.i(DiagnosticCategory.STARTUP, "RECOVERY_CLEANUP_SUCCESS")
-                        maintenanceRepository.setPendingDeletion(null)
-                        // Transition back to Arrival to allow normal startup to resume
-                        _stage.value = StartupStage.ARRIVAL
+
+                        val result = logoutCoordinator.get().performAccountDeletionCleanup(key)
+                        if (result.isFullySuccessful) {
+                            ArtifactLogger.i(DiagnosticCategory.STARTUP, "RECOVERY_CLEANUP_SUCCESS")
+                            maintenanceRepository.setPendingDeletion(null)
+                            _stage.value = StartupStage.ARRIVAL
+                        } else {
+                            ArtifactLogger.e(DiagnosticCategory.STARTUP, "RECOVERY_CLEANUP_FAILED", mapOf("result" to result.toString()))
+                            _terminalError.value = Exception("Account deletion recovery failed. Please contact support.")
+                            return@launch
+                        }
                     } else {
-                        ArtifactLogger.e(DiagnosticCategory.STARTUP, "RECOVERY_CLEANUP_FAILED")
-                        _terminalError.value = Exception("Account deletion recovery failed. Please contact support.")
-                        return@launch
+                        // Interrupted ordinary logout: preserve drafts and account-scoped offline data
+                        val result = logoutCoordinator.get().performFullCleanup(key)
+                        if (result.isFullySuccessful) {
+                            ArtifactLogger.i(DiagnosticCategory.STARTUP, "RECOVERY_CLEANUP_SUCCESS")
+                            _stage.value = StartupStage.ARRIVAL
+                        } else {
+                            ArtifactLogger.e(DiagnosticCategory.STARTUP, "RECOVERY_CLEANUP_FAILED", mapOf("result" to result.toString()))
+                            _terminalError.value = Exception("Session cleanup recovery failed. Please restart the app.")
+                            return@launch
+                        }
                     }
                 }
             } catch (e: CancellationException) {

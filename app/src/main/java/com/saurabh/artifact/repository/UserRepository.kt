@@ -86,21 +86,56 @@ open class UserRepository @Inject constructor(
     private val pendingInteractionDao: Lazy<com.saurabh.artifact.data.local.PendingInteractionDao>,
     private val ignoredUserDao: Lazy<com.saurabh.artifact.data.local.IgnoredUserDao>,
     private val diagnosticLogger: DiagnosticLogger,
-    private val functions: Lazy<FirebaseFunctions> = Lazy { FirebaseFunctions.getInstance() },
+    private val functions: Lazy<FirebaseFunctions>,
     private val authRepository: Lazy<AuthRepository>,
-    private val deadLetterInteractionDao: Lazy<DeadLetterInteractionDao> = Lazy { error("DeadLetterInteractionDao not provided") },
-    private val appDatabase: Lazy<com.saurabh.artifact.data.local.AppDatabase> = Lazy { error("AppDatabase not provided") },
+    private val deadLetterInteractionDao: Lazy<DeadLetterInteractionDao>,
+    private val databaseHolder: Lazy<com.saurabh.artifact.data.local.AppDatabaseHolder>,
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
     private val userSessionManager: Lazy<UserSessionManager>? = null
 ) {
+    constructor(
+        context: Context,
+        auth: FirebaseAuth,
+        firestore: FirebaseFirestore,
+        userDao: Lazy<UserDao>,
+        identityProtectionPolicy: com.saurabh.artifact.domain.IdentityProtectionPolicy,
+        registrationCoordinator: Lazy<com.saurabh.artifact.domain.auth.RegistrationCoordinator>,
+        pendingInteractionDao: Lazy<com.saurabh.artifact.data.local.PendingInteractionDao>,
+        ignoredUserDao: Lazy<com.saurabh.artifact.data.local.IgnoredUserDao>,
+        diagnosticLogger: DiagnosticLogger,
+        functions: Lazy<FirebaseFunctions> = Lazy { FirebaseFunctions.getInstance() },
+        authRepository: Lazy<AuthRepository>,
+        deadLetterInteractionDao: Lazy<DeadLetterInteractionDao> = Lazy { error("DeadLetterInteractionDao not provided") },
+        appDatabase: Lazy<com.saurabh.artifact.data.local.AppDatabase> = Lazy { error("AppDatabase not provided") },
+        databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        userSessionManager: Lazy<UserSessionManager>? = null,
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        context = context,
+        auth = auth,
+        firestore = firestore,
+        userDao = userDao,
+        identityProtectionPolicy = identityProtectionPolicy,
+        registrationCoordinator = registrationCoordinator,
+        pendingInteractionDao = pendingInteractionDao,
+        ignoredUserDao = ignoredUserDao,
+        diagnosticLogger = diagnosticLogger,
+        functions = functions,
+        authRepository = authRepository,
+        deadLetterInteractionDao = deadLetterInteractionDao,
+        databaseHolder = Lazy { com.saurabh.artifact.data.local.AppDatabaseHolder.forTesting(appDatabase.get()) },
+        databaseAccessCoordinator = databaseAccessCoordinator,
+        userSessionManager = userSessionManager
+    )
+
     private suspend fun <T> runInTransaction(block: suspend () -> T): T {
         val coordinator = databaseAccessCoordinator?.get()
         return if (coordinator != null) {
             coordinator.withAccess {
-                appDatabase.get().withTransaction { block() }
+                databaseHolder.get().getDatabase().withTransaction { block() }
             }
         } else {
-            appDatabase.get().withTransaction { block() }
+            databaseHolder.get().getDatabase().withTransaction { block() }
         }
     }
 

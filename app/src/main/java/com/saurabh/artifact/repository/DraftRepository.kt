@@ -23,19 +23,36 @@ import javax.inject.Singleton
 class DraftRepository @Inject constructor(
     private val draftDao: Lazy<DraftDao>,
     private val uploadTaskDao: Lazy<UploadTaskDao>,
-    private val draftsDatabase: Lazy<AppDatabase>,
+    private val databaseHolder: Lazy<AppDatabaseHolder>,
     private val draftToArtifactMapper: DraftToArtifactMapper,
     private val userRepository: UserRepository,
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
+    constructor(
+        draftDao: Lazy<DraftDao>,
+        uploadTaskDao: Lazy<UploadTaskDao>,
+        draftsDatabase: Lazy<AppDatabase>,
+        draftToArtifactMapper: DraftToArtifactMapper,
+        userRepository: UserRepository,
+        databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        draftDao = draftDao,
+        uploadTaskDao = uploadTaskDao,
+        databaseHolder = Lazy { AppDatabaseHolder.forTesting(draftsDatabase.get()) },
+        draftToArtifactMapper = draftToArtifactMapper,
+        userRepository = userRepository,
+        databaseAccessCoordinator = databaseAccessCoordinator
+    )
+
     private suspend fun <T> runInTransaction(block: suspend () -> T): T {
         val coordinator = databaseAccessCoordinator?.get()
         return if (coordinator != null) {
             coordinator.withAccess {
-                draftsDatabase.get().withTransaction { block() }
+                databaseHolder.get().getDatabase().withTransaction { block() }
             }
         } else {
-            draftsDatabase.get().withTransaction { block() }
+            databaseHolder.get().getDatabase().withTransaction { block() }
         }
     }
     suspend fun getDraft(id: String): Result<ArtifactDraftEntity> = withContext(Dispatchers.IO) {

@@ -23,10 +23,11 @@ data class CleanupResult(
     val sessionDataStore: Boolean = true,
     val settingsDataStore: Boolean = true,
     val mediaCache: Boolean = true,
+    val storage: Boolean = true,
 ) {
     val isFullySuccessful: Boolean get() = listOf(
         recording, playback, uploads, workers, notifications,
-        room, sessionDataStore, settingsDataStore, mediaCache
+        room, sessionDataStore, settingsDataStore, mediaCache, storage
     ).all { it }
 
     override fun toString(): String {
@@ -42,6 +43,7 @@ data class CleanupResult(
             - Session DS: $sessionDataStore
             - Settings DS: $settingsDataStore
             - Media Cache: $mediaCache
+            - Storage: $storage
             Summary: ${if (isFullySuccessful) "SUCCESS" else "PARTIAL FAILURE"}
         """.trimIndent()
     }

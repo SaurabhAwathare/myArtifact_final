@@ -8,6 +8,7 @@ import com.saurabh.artifact.audio.DraftDeletionManager
 import com.saurabh.artifact.audio.MediaCache
 import com.saurabh.artifact.audio.RetentionPolicy
 import com.saurabh.artifact.data.local.AppDatabase
+import com.saurabh.artifact.data.local.AppDatabaseHolder
 import com.saurabh.artifact.data.local.DraftDao
 import com.saurabh.artifact.data.local.ArtifactDao
 import com.saurabh.artifact.data.local.UploadTaskDao
@@ -42,7 +43,7 @@ class CleanupWorker @AssistedInject constructor(
     private val draftDao: Lazy<DraftDao>,
     private val artifactDao: Lazy<ArtifactDao>,
     private val uploadTaskDao: Lazy<UploadTaskDao>,
-    private val database: Lazy<AppDatabase>,
+    private val databaseHolder: Lazy<AppDatabaseHolder>,
     private val deletionManager: DraftDeletionManager,
     private val storageManager: StorageManager,
     private val artifactRepository: ArtifactRepository,
@@ -52,6 +53,39 @@ class CleanupWorker @AssistedInject constructor(
     private val diagnosticLogger: DiagnosticLogger,
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) : CoroutineWorker(context, params) {
+
+    constructor(
+        context: Context,
+        params: WorkerParameters,
+        draftDao: Lazy<DraftDao>,
+        artifactDao: Lazy<ArtifactDao>,
+        uploadTaskDao: Lazy<UploadTaskDao>,
+        database: Lazy<AppDatabase>,
+        deletionManager: DraftDeletionManager,
+        storageManager: StorageManager,
+        artifactRepository: ArtifactRepository,
+        authRepository: Lazy<com.saurabh.artifact.repository.AuthRepository>,
+        maintenanceRepository: Lazy<com.saurabh.artifact.repository.MaintenanceRepository>,
+        startupCoordinator: com.saurabh.artifact.startup.StartupCoordinator,
+        diagnosticLogger: DiagnosticLogger,
+        databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        context = context,
+        params = params,
+        draftDao = draftDao,
+        artifactDao = artifactDao,
+        uploadTaskDao = uploadTaskDao,
+        databaseHolder = Lazy { AppDatabaseHolder.forTesting(database.get()) },
+        deletionManager = deletionManager,
+        storageManager = storageManager,
+        artifactRepository = artifactRepository,
+        authRepository = authRepository,
+        maintenanceRepository = maintenanceRepository,
+        startupCoordinator = startupCoordinator,
+        diagnosticLogger = diagnosticLogger,
+        databaseAccessCoordinator = databaseAccessCoordinator
+    )
 
     override suspend fun doWork(): Result {
         // WORKER LOCK: Ensure database encryption and auth restoration are ready before proceeding
@@ -240,7 +274,7 @@ class CleanupWorker @AssistedInject constructor(
         if (!isOwnershipValid(draft.userId)) {
             return handleSessionChangedAbort("before_db_hard_delete", artifactId, draft.userId)
         }
-        database.get().withTransaction {
+        databaseHolder.get().getDatabase().withTransaction {
             draftDao.get().updateLocalCleanupStatus(draft.id, draft.userId, LocalCleanupStatus.COMPLETED)
             uploadTaskDao.get().deleteByDraftId(draft.id)
             artifactDao.get().deleteById(artifactId) // Clear feed record

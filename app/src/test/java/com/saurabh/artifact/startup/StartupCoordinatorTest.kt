@@ -429,7 +429,7 @@ class StartupCoordinatorTest {
         coEvery { maintenanceRepository.getPendingDeletionUid() } returns pendingUid
         every { userSessionManager.isLoggingOut } returns MutableStateFlow(false)
         every { userSessionManager.localSessionId } returns MutableStateFlow("test_session_id")
-        coEvery { logoutCoordinator.performFullCleanup(any()) } returns com.saurabh.artifact.domain.auth.CleanupResult(status = com.saurabh.artifact.domain.auth.CleanupStatus.COMPLETED)
+        coEvery { logoutCoordinator.performAccountDeletionCleanup(any()) } returns com.saurabh.artifact.domain.auth.CleanupResult(status = com.saurabh.artifact.domain.auth.CleanupStatus.COMPLETED)
         coEvery { qualifiedPlayRepository.deletePlaysForUser(pendingUid) } returns 2
         coEvery { maintenanceRepository.setPendingDeletion(null) } returns Unit
         coEvery { encryptionManager.preload() } returns PreloadResult.Success
@@ -439,8 +439,8 @@ class StartupCoordinatorTest {
         advanceUntilIdle()
 
         coVerifyOrder {
-            logoutCoordinator.performFullCleanup(any())
             qualifiedPlayRepository.deletePlaysForUser(pendingUid)
+            logoutCoordinator.performAccountDeletionCleanup(any())
             maintenanceRepository.setPendingDeletion(null)
         }
     }

@@ -42,6 +42,7 @@ class AuthRepositoryTest {
     private val startupCoordinator = mockk<StartupCoordinator>(relaxed = true)
     private val fakeLogger = FakeDiagnosticLogger()
     private val deleteTokenTask = mockk<Task<Void>>(relaxed = true)
+    private val mockMessaging = mockk<FirebaseMessaging>(relaxed = true)
 
     private lateinit var repository: AuthRepository
 
@@ -51,7 +52,6 @@ class AuthRepositoryTest {
         ArtifactLogger.init(fakeLogger)
 
         mockkStatic(FirebaseMessaging::class)
-        val mockMessaging = mockk<FirebaseMessaging>(relaxed = true)
         every { FirebaseMessaging.getInstance() } returns mockMessaging
         every { mockMessaging.deleteToken() } returns deleteTokenTask
         mockkStatic("kotlinx.coroutines.tasks.TasksKt")
@@ -183,7 +183,7 @@ class AuthRepositoryTest {
     }
 
     @Test
-    fun `deleteCurrentUser clears FCM token then deletes user`() = runBlocking {
+    fun `deleteCurrentUser deletes user without writing FCM token to Firestore`() = runBlocking {
         val uid = "delete-uid"
         val mockUser = mockk<FirebaseUser>()
         every { mockUser.uid } returns uid
@@ -197,23 +197,25 @@ class AuthRepositoryTest {
         every { userDoc.collection("private") } returns privateColl
         every { privateColl.document("settings") } returns settingsDoc
 
-        val updateTask = mockk<Task<Void>>(relaxed = true)
-        every { settingsDoc.update("fcmToken", any()) } returns updateTask
-        
         mockkStatic("kotlinx.coroutines.tasks.TasksKt")
-        coEvery { deleteTokenTask.await() } returns mockk()
-        coEvery { updateTask.await() } returns mockk()
         coEvery { mockUser.delete().await() } returns mockk()
 
         val result = repository.deleteCurrentUser()
 
         assertTrue(result.isSuccess)
-        
-        // Verify order: FCM clear happens BEFORE auth deletion
-        coVerifyOrder {
-            settingsDoc.update("fcmToken", any())
-            mockUser.delete()
-        }
+        verify(exactly = 0) { settingsDoc.update("fcmToken", any()) }
+        coVerify(exactly = 1) { mockUser.delete() }
+    }
+
+    @Test
+    fun `clearLocalFcmToken deletes local messaging token without Firestore write`() = runBlocking {
+        mockkStatic("kotlinx.coroutines.tasks.TasksKt")
+        coEvery { deleteTokenTask.await() } returns mockk()
+
+        repository.clearLocalFcmToken()
+
+        verify(exactly = 1) { mockMessaging.deleteToken() }
+        verify(exactly = 0) { firestore.collection(any()) }
     }
 
     @Test

@@ -1247,10 +1247,9 @@ class AuthRepository @Inject constructor(
         val user = firebaseAuth.currentUser ?: return@withLock Result.failure(AppError.Unauthenticated())
         val deletingUid = user.uid
         try {
-            // Hardening: Clear FCM token and Firestore reference before deletion while session is valid.
-            // This ensures the device is de-registered even if deletion is interrupted.
-            clearFcmToken()
-
+            // Do not call clearFcmToken() here: SettingsRepository.deleteUserAccount() already clears
+            // the remote FCM token before creating deleted_users/{uid} and deleting activeSessionId.
+            // Once deletion state is active, Firestore rules deny updating fcmToken on private/settings.
             user.delete().await()
             clearPendingFirstDeviceClaim(deletingUid)
             Result.success(Unit)
@@ -1611,6 +1610,30 @@ class AuthRepository @Inject constructor(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             ArtifactLogger.e(DiagnosticCategory.AUTH, "FCM_TOKEN_CLEAR_FAILED", throwable = e)
+        }
+    }
+
+    /**
+     * Deletes only the local Firebase Messaging registration token without writing to Firestore.
+     * Used during account-deletion recovery when the remote deletion tombstone already exists
+     * and Firestore settings updates are blocked by security rules.
+     */
+    suspend fun clearLocalFcmToken() {
+        try {
+            withTimeoutOrNull(2000L) {
+                runCatching {
+                    FirebaseMessaging.getInstance().deleteToken().await()
+                }.onFailure { e ->
+                    if (e !is CancellationException) {
+                        ArtifactLogger.e(DiagnosticCategory.AUTH, "FCM_TOKEN_DELETE_FAILED", throwable = e)
+                    }
+                }
+            } ?: run {
+                ArtifactLogger.w(DiagnosticCategory.AUTH, "FCM_LOCAL_TOKEN_CLEAR_TIMEOUT")
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            ArtifactLogger.e(DiagnosticCategory.AUTH, "FCM_LOCAL_TOKEN_CLEAR_FAILED", throwable = e)
         }
     }
 

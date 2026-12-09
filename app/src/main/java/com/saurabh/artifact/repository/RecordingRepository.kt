@@ -36,11 +36,35 @@ class RecordingRepository @Inject constructor(
     private val wavRecoveryManager: WavRecoveryManager,
     private val cleanupManager: ArtifactCleanupManager,
     private val userSessionManager: UserSessionManager,
-    private val draftsDatabase: dagger.Lazy<com.saurabh.artifact.data.local.AppDatabase>,
+    private val databaseHolder: dagger.Lazy<com.saurabh.artifact.data.local.AppDatabaseHolder>,
     private val diagnosticLogger: DiagnosticLogger,
     private val publishingOrchestrator: Lazy<PublishingOrchestrator>,
     private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
+    constructor(
+        draftDao: dagger.Lazy<DraftDao>,
+        userRepository: UserRepository,
+        localDraftManager: LocalDraftManager,
+        wavRecoveryManager: WavRecoveryManager,
+        cleanupManager: ArtifactCleanupManager,
+        userSessionManager: UserSessionManager,
+        draftsDatabase: dagger.Lazy<com.saurabh.artifact.data.local.AppDatabase>,
+        diagnosticLogger: DiagnosticLogger,
+        publishingOrchestrator: Lazy<PublishingOrchestrator>,
+        databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        draftDao = draftDao,
+        userRepository = userRepository,
+        localDraftManager = localDraftManager,
+        wavRecoveryManager = wavRecoveryManager,
+        cleanupManager = cleanupManager,
+        userSessionManager = userSessionManager,
+        databaseHolder = dagger.Lazy { com.saurabh.artifact.data.local.AppDatabaseHolder.forTesting(draftsDatabase.get()) },
+        diagnosticLogger = diagnosticLogger,
+        publishingOrchestrator = publishingOrchestrator,
+        databaseAccessCoordinator = databaseAccessCoordinator
+    )
     
     suspend fun createDraft(
         id: String,
@@ -301,7 +325,7 @@ class RecordingRepository @Inject constructor(
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
             val coordinator = databaseAccessCoordinator?.get()
             val transactionBlock = suspend {
-                draftsDatabase.get().withTransaction {
+                databaseHolder.get().getDatabase().withTransaction {
                     val existing = draftDao.get().getDraftById(id, userId) ?: throw Exception("Draft not found")
 
                     // Idempotency check: Don't regress or duplicate work if data already matches

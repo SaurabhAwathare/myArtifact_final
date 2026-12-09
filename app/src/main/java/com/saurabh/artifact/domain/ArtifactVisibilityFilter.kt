@@ -5,6 +5,7 @@ import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.saurabh.artifact.data.local.AppDatabase
+import com.saurabh.artifact.data.local.AppDatabaseHolder
 import com.saurabh.artifact.data.local.IgnoredUserDao
 import com.saurabh.artifact.data.local.IgnoredUserEntity
 import com.saurabh.artifact.data.local.InteractionAction
@@ -41,13 +42,35 @@ class ArtifactVisibilityFilter @Inject constructor(
     private val reportedArtifactDao: Lazy<ReportedArtifactDao>,
     private val ignoredUserDao: Lazy<IgnoredUserDao>,
     private val firestore: FirebaseFirestore,
-    private val pendingInteractionDao: Lazy<PendingInteractionDao> = Lazy { error("PendingInteractionDao not provided") },
-    private val appDatabase: Lazy<AppDatabase> = Lazy { error("AppDatabase not provided") },
-    private val suppressedArtifactDao: Lazy<SuppressedArtifactDao> = Lazy { error("SuppressedArtifactDao not provided") },
-    private val userProfileManager: Lazy<com.saurabh.artifact.repository.UserProfileManager> = Lazy { error("UserProfileManager not provided") },
-    private val userSessionManager: Lazy<com.saurabh.artifact.data.local.UserSessionManager> = Lazy { error("UserSessionManager not provided") },
+    private val pendingInteractionDao: Lazy<PendingInteractionDao>,
+    private val databaseHolder: Lazy<AppDatabaseHolder>,
+    private val suppressedArtifactDao: Lazy<SuppressedArtifactDao>,
+    private val userProfileManager: Lazy<com.saurabh.artifact.repository.UserProfileManager>,
+    private val userSessionManager: Lazy<com.saurabh.artifact.data.local.UserSessionManager>,
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
 ) {
+    constructor(
+        reportedArtifactDao: Lazy<ReportedArtifactDao>,
+        ignoredUserDao: Lazy<IgnoredUserDao>,
+        firestore: FirebaseFirestore,
+        pendingInteractionDao: Lazy<PendingInteractionDao> = Lazy { error("PendingInteractionDao not provided") },
+        appDatabase: Lazy<AppDatabase> = Lazy { error("AppDatabase not provided") },
+        suppressedArtifactDao: Lazy<SuppressedArtifactDao> = Lazy { error("SuppressedArtifactDao not provided") },
+        userProfileManager: Lazy<com.saurabh.artifact.repository.UserProfileManager> = Lazy { error("UserProfileManager not provided") },
+        userSessionManager: Lazy<com.saurabh.artifact.data.local.UserSessionManager> = Lazy { error("UserSessionManager not provided") },
+        databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        reportedArtifactDao = reportedArtifactDao,
+        ignoredUserDao = ignoredUserDao,
+        firestore = firestore,
+        pendingInteractionDao = pendingInteractionDao,
+        databaseHolder = Lazy { AppDatabaseHolder.forTesting(appDatabase.get()) },
+        suppressedArtifactDao = suppressedArtifactDao,
+        userProfileManager = userProfileManager,
+        userSessionManager = userSessionManager,
+        databaseAccessCoordinator = databaseAccessCoordinator
+    )
     /**
      * Fetches a one-shot snapshot of suppressed artifact IDs from Room.
      * Combines both reported_artifacts and suppressed_artifacts (NOT_FOR_ME).
@@ -283,7 +306,7 @@ class ArtifactVisibilityFilter @Inject constructor(
         try {
             val coordinator = databaseAccessCoordinator?.get()
             val transactionBlock = suspend {
-                appDatabase.get().withTransaction {
+                databaseHolder.get().getDatabase().withTransaction {
                     changes.forEach { change ->
                         val targetUid = change.document.id
                         if (targetUid.isBlank()) return@forEach

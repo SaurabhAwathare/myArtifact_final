@@ -90,6 +90,24 @@ class OnboardingManager @Inject constructor(
         }
     }
 
+    /**
+     * Clears user-scoped onboarding and mnemonic flags during permanent account deletion,
+     * while preserving application-wide [onboardingCompletedKey].
+     */
+    suspend fun clearAccountDeletionData(uid: String?) {
+        val scopedUid = uid?.takeIf { it.isNotBlank() && it != "UNKNOWN" }
+        context.dataStore.edit { preferences ->
+            preferences.remove(userGoalsKey)
+            preferences.remove(legacyMnemonicSavedKey)
+            if (scopedUid != null) {
+                preferences.remove(userMnemonicSavedKey(scopedUid))
+            } else {
+                val keysToRemove = preferences.asMap().keys.filter { it.name.startsWith("is_mnemonic_saved_") }
+                keysToRemove.forEach { preferences.remove(it) }
+            }
+        }
+    }
+
     suspend fun clear() {
         context.dataStore.edit { it.clear() }
     }

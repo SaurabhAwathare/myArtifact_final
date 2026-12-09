@@ -71,4 +71,42 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("DELETE FROM suppressed_artifacts")
         }
     }
+
+    /**
+     * Clears transient session tables AND account-scoped persistent tables during permanent
+     * account deletion, leaving no preserved drafts or pending account data.
+     *
+     * When [targetUid] is valid (non-blank and not "UNKNOWN"), deletes on user-keyed tables are
+     * scoped to that UID so cross-account cleanup never strips another active account's rows.
+     */
+    open fun clearAccountDeletionTables(targetUid: String? = null) {
+        val scopedUid = targetUid?.takeIf { it.isNotBlank() && it != "UNKNOWN" }
+        runInTransaction {
+            val db = openHelper.writableDatabase
+            db.execSQL("DELETE FROM prompts")
+            db.execSQL("DELETE FROM artifacts")
+            db.execSQL("DELETE FROM upload_tasks")
+            db.execSQL("DELETE FROM current_user_profile")
+            db.execSQL("DELETE FROM reported_artifacts")
+            db.execSQL("DELETE FROM ignored_users")
+            db.execSQL("DELETE FROM suppressed_artifacts")
+            db.execSQL("DELETE FROM displayed_notifications")
+
+            if (scopedUid != null) {
+                db.execSQL("DELETE FROM artifact_drafts WHERE userId = ?", arrayOf(scopedUid))
+                db.execSQL("DELETE FROM pending_interactions WHERE userId = ?", arrayOf(scopedUid))
+                db.execSQL("DELETE FROM dead_letter_interactions WHERE userId = ?", arrayOf(scopedUid))
+                db.execSQL("DELETE FROM artifact_engagement WHERE userId = ?", arrayOf(scopedUid))
+                db.execSQL("DELETE FROM user_consumed_prompts WHERE userId = ?", arrayOf(scopedUid))
+                db.execSQL("DELETE FROM pending_qualified_plays WHERE userId = ?", arrayOf(scopedUid))
+            } else {
+                db.execSQL("DELETE FROM artifact_drafts")
+                db.execSQL("DELETE FROM pending_interactions")
+                db.execSQL("DELETE FROM dead_letter_interactions")
+                db.execSQL("DELETE FROM artifact_engagement")
+                db.execSQL("DELETE FROM user_consumed_prompts")
+                db.execSQL("DELETE FROM pending_qualified_plays")
+            }
+        }
+    }
 }

@@ -10,14 +10,33 @@ import javax.inject.Singleton
 
 @Singleton
 class DatabaseMaintenanceManager @Inject constructor(
-    private val database: dagger.Lazy<AppDatabase>,
-    private val engagementDao: dagger.Lazy<EngagementDao>,
+    private val databaseHolder: Lazy<AppDatabaseHolder>,
+    private val engagementDao: Lazy<EngagementDao>,
     private val deadLetterDao: Lazy<DeadLetterInteractionDao>,
-    private val draftDao: dagger.Lazy<DraftDao>,
+    private val draftDao: Lazy<DraftDao>,
     private val authRepository: com.saurabh.artifact.repository.AuthRepository,
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
-    private val displayedNotificationDao: Lazy<DisplayedNotificationDao> = Lazy { database.get().displayedNotificationDao() }
+    private val displayedNotificationDao: Lazy<DisplayedNotificationDao>
 ) {
+    constructor(
+        database: Lazy<AppDatabase>,
+        engagementDao: Lazy<EngagementDao>,
+        deadLetterDao: Lazy<DeadLetterInteractionDao>,
+        draftDao: Lazy<DraftDao>,
+        authRepository: com.saurabh.artifact.repository.AuthRepository,
+        databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        displayedNotificationDao: Lazy<DisplayedNotificationDao> = Lazy { database.get().displayedNotificationDao() },
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        databaseHolder = Lazy { AppDatabaseHolder.forTesting(database.get()) },
+        engagementDao = engagementDao,
+        deadLetterDao = deadLetterDao,
+        draftDao = draftDao,
+        authRepository = authRepository,
+        databaseAccessCoordinator = databaseAccessCoordinator,
+        displayedNotificationDao = displayedNotificationDao
+    )
+
     companion object {
         private const val TAG = "DatabaseMaintenance"
     }
@@ -50,11 +69,6 @@ class DatabaseMaintenanceManager @Inject constructor(
     private suspend fun pruneOldData() {
         val now = System.currentTimeMillis()
 
-        // Prune Displayed Notification deduplication records (7 days retention, device-scoped)
-        // Room deduplication retention (7 days) intentionally exceeds maximum FCM Android TTL (6 days)
-        // so that any FCM message stored offline by FCM servers expires (max 6 days) before its deduplication
-        // entry is purged from the local Room database (7 days). This guarantees that redelivered or delayed
-        // offline FCM messages are safely suppressed upon device reconnection.
         val notificationDeduplicationThreshold = now - (7 * 24 * 60 * 60 * 1000L)
         val deletedCount = displayedNotificationDao.get().deleteExpired(notificationDeduplicationThreshold)
         Log.d(TAG, "Pruned $deletedCount displayed notification deduplication records older than 7 days")
@@ -71,8 +85,6 @@ class DatabaseMaintenanceManager @Inject constructor(
         Log.d(TAG, "Pruned engagement data older than ${RetentionPolicy.ENGAGEMENT_RETENTION_DAYS} days for user")
 
         // 2. Prune Terminal Permanent DLQ Failures (30 days, UID-scoped)
-        // Recoverable RETRY_LIMIT_EXCEEDED records are retained until recovery.
-        // Unsynchronized pending interactions are NEVER age-deleted.
         val dlqThreshold = now - (RetentionPolicy.DEFAULT_RETENTION_DAYS * 24 * 60 * 60 * 1000L)
         deadLetterDao.get().deleteOldPermanentDeadLetters(dlqThreshold, userId)
         Log.d(TAG, "Pruned terminal permanent DLQ failures older than ${RetentionPolicy.DEFAULT_RETENTION_DAYS} days for user")
@@ -88,6 +100,6 @@ class DatabaseMaintenanceManager @Inject constructor(
      */
     private fun compact() {
         Log.i(TAG, "Compacting database (VACUUM)...")
-        database.get().openHelper.writableDatabase.execSQL("VACUUM")
+        databaseHolder.get().getDatabase().openHelper.writableDatabase.execSQL("VACUUM")
     }
 }

@@ -15,6 +15,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import com.saurabh.artifact.data.local.AppDatabase
+import com.saurabh.artifact.data.local.AppDatabaseHolder
 import com.saurabh.artifact.data.local.ArtifactDao
 import com.saurabh.artifact.data.local.ArtifactDraftEntity
 import com.saurabh.artifact.data.local.ArtifactEntity
@@ -93,7 +94,7 @@ class ArtifactRepository @Inject constructor(
     private val draftDao: dagger.Lazy<DraftDao>,
     private val userRepository: dagger.Lazy<UserRepository>,
     private val artifactDao: dagger.Lazy<ArtifactDao>,
-    private val database: dagger.Lazy<AppDatabase>,
+    private val databaseHolder: dagger.Lazy<AppDatabaseHolder>,
     private val artifactLibraryRepository: dagger.Lazy<ArtifactLibraryRepository>,
     private val localDraftManager: LocalDraftManager,
     val moderationRepository: dagger.Lazy<ArtifactModerationRepository>,
@@ -104,6 +105,44 @@ class ArtifactRepository @Inject constructor(
     private val safetyPolicy: com.saurabh.artifact.domain.SafetyPolicy,
     private val diagnosticLogger: DiagnosticLogger,
 ) {
+    constructor(
+        auth: FirebaseAuth,
+        firestore: FirebaseFirestore,
+        storage: FirebaseStorage,
+        functions: FirebaseFunctions,
+        draftDao: dagger.Lazy<DraftDao>,
+        userRepository: dagger.Lazy<UserRepository>,
+        artifactDao: dagger.Lazy<ArtifactDao>,
+        database: dagger.Lazy<AppDatabase>,
+        artifactLibraryRepository: dagger.Lazy<ArtifactLibraryRepository>,
+        localDraftManager: LocalDraftManager,
+        moderationRepository: dagger.Lazy<ArtifactModerationRepository>,
+        publishingRepository: dagger.Lazy<ArtifactPublishingRepository>,
+        artifactEngagementRepository: dagger.Lazy<ArtifactEngagementRepository>,
+        reflectionPromptManager: dagger.Lazy<ReflectionPromptManager>,
+        visibilityFilter: dagger.Lazy<com.saurabh.artifact.domain.ArtifactVisibilityFilter>,
+        safetyPolicy: com.saurabh.artifact.domain.SafetyPolicy,
+        diagnosticLogger: DiagnosticLogger,
+        _deprecatedMarker: Unit = Unit
+    ) : this(
+        auth = auth,
+        firestore = firestore,
+        storage = storage,
+        functions = functions,
+        draftDao = draftDao,
+        userRepository = userRepository,
+        artifactDao = artifactDao,
+        databaseHolder = dagger.Lazy { AppDatabaseHolder.forTesting(database.get()) },
+        artifactLibraryRepository = artifactLibraryRepository,
+        localDraftManager = localDraftManager,
+        moderationRepository = moderationRepository,
+        publishingRepository = publishingRepository,
+        artifactEngagementRepository = artifactEngagementRepository,
+        reflectionPromptManager = reflectionPromptManager,
+        visibilityFilter = visibilityFilter,
+        safetyPolicy = safetyPolicy,
+        diagnosticLogger = diagnosticLogger,
+    )
     private val repositoryScope = CoroutineScope(
         SupervisorJob() + 
         Dispatchers.Main + 
@@ -710,8 +749,8 @@ class ArtifactRepository @Inject constructor(
                 maxSize = 30
             ),
             remoteMediator = ArtifactRemoteMediator(
-                firestore = firestore, 
-                database = database.get(), 
+                firestore = firestore,
+                databaseHolder = databaseHolder.get(),
                 artifactDao = artifactDao.get(),
                 emotion = emotion
             )

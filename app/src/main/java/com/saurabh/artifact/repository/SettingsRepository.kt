@@ -16,6 +16,7 @@ import com.saurabh.artifact.startup.StartupTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -232,14 +234,24 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    suspend fun deleteUserAccount(): Result<Unit> {
+    suspend fun deleteUserAccount(): Result<Unit> = deleteUserAccountInternal(skipRemoteFcmClear = false)
+
+    private suspend fun deleteUserAccountInternal(skipRemoteFcmClear: Boolean): Result<Unit> {
         val userId = authRepository.currentUser.value?.uid ?: return Result.failure(Exception("Not logged in"))
-        val sessionId = userSessionManager.localSessionId.first() ?: "UNKNOWN"
-        val key = CleanupEventKey(targetUid = userId, sessionInstanceId = sessionId)
+        val coordinator = logoutCoordinator.get()
+        coordinator.beginAccountDeletion(userId)
 
         return try {
-            // 1. Clear FCM token while the account is still authenticated
-            authRepository.clearFcmToken()
+            val sessionId = userSessionManager.localSessionId.first() ?: "UNKNOWN"
+            val key = CleanupEventKey(targetUid = userId, sessionInstanceId = sessionId)
+
+            // 1. Clear FCM token while the account is still authenticated and not yet marked pending deletion;
+            //    if tombstone already exists during recovery, only delete the local token to avoid unauthorized Firestore writes.
+            if (skipRemoteFcmClear) {
+                authRepository.clearLocalFcmToken()
+            } else {
+                authRepository.clearFcmToken()
+            }
 
             // 2. Persist the local deletion-pending UID
             maintenanceRepository.setPendingDeletion(userId)
@@ -249,6 +261,8 @@ class SettingsRepository @Inject constructor(
                 firestore.collection("users").document(userId)
                     .collection("private").document("suppressions")
                     .collection("artifacts").get().await()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("SettingsRepository", "Suppression fetch during deletion failed: ${e.message}")
                 null
@@ -265,12 +279,15 @@ class SettingsRepository @Inject constructor(
                 }
             }
 
-            // 4. Atomically create/verify remote PENDING_DELETION tombstone and invalidate activeSessionId in settings
+            // 4. Atomically read both documents before any writes, then create/verify PENDING_DELETION tombstone
+            //    and invalidate activeSessionId in settings
             val tombstoneRef = firestore.collection("deleted_users").document(userId)
             val settingsRef = firestore.collection("users").document(userId).collection("private").document("settings")
 
             firestore.runTransaction { transaction ->
                 val tombstoneDoc = transaction.get(tombstoneRef)
+                val settingsDoc = transaction.get(settingsRef)
+
                 if (!tombstoneDoc.exists()) {
                     val tombstoneData = mapOf(
                         "state" to "PENDING_DELETION",
@@ -278,7 +295,6 @@ class SettingsRepository @Inject constructor(
                     )
                     transaction.set(tombstoneRef, tombstoneData)
                 }
-                val settingsDoc = transaction.get(settingsRef)
                 if (settingsDoc.exists()) {
                     transaction.update(settingsRef, "activeSessionId", com.google.firebase.firestore.FieldValue.delete())
                 }
@@ -286,14 +302,9 @@ class SettingsRepository @Inject constructor(
 
             // 5. Delete the Firebase Authentication account (authoritative point of no return)
             authRepository.deleteCurrentUser().getOrThrow()
+            coordinator.markAccountDeletionAuthDeleted(userId)
 
-            // 6. Complete local cleanup (Hardening)
-            val cleanupResult = logoutCoordinator.get().performFullCleanup(key)
-            if (!cleanupResult.isFullySuccessful) {
-                throw IllegalStateException("Local cleanup incomplete: ${cleanupResult.status}")
-            }
-
-            // 7. Purge only the deleting account's pending Qualified Play records
+            // 6. Purge only the deleting account's pending Qualified Play records BEFORE Room is closed
             try {
                 qualifiedPlayRepository.get().deletePlaysForUser(userId)
             } catch (e: Exception) {
@@ -301,13 +312,27 @@ class SettingsRepository @Inject constructor(
                 throw e
             }
 
+            // 7. Complete dedicated local account-deletion cleanup (purges account-scoped Room tables,
+            //    drafts, media/cache files, DataStores, BlockStore, then closes Room and clears encryption key)
+            val cleanupResult = coordinator.performAccountDeletionCleanup(key)
+            if (!cleanupResult.isFullySuccessful) {
+                throw IllegalStateException("Local cleanup incomplete: ${cleanupResult.status}")
+            }
+
             // 8. Clear local deletion marker only after successful cleanup
             maintenanceRepository.setPendingDeletion(null)
+            coordinator.markAccountDeletionCleanupCompleted(userId)
 
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("SettingsRepository", "Account deletion sequence failed", e)
             Result.failure(e)
+        } finally {
+            withContext(NonCancellable) {
+                coordinator.endAccountDeletion(userId)
+            }
         }
     }
 
@@ -326,6 +351,8 @@ class SettingsRepository @Inject constructor(
                 return Result.failure(IllegalStateException("Account deletion tombstone has unexpected state: $state"))
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -348,24 +375,32 @@ class SettingsRepository @Inject constructor(
             return Result.failure(IllegalStateException("Authenticated UID ($currentUid) does not match pending deletion UID ($pendingUid)."))
         }
 
-        // 2. Confirm existing PENDING_DELETION tombstone is present and belongs to that UID
-        val tombstoneVerification = verifyDeletionTombstone(currentUid)
-        if (tombstoneVerification.isFailure) {
-            val err = tombstoneVerification.exceptionOrNull()
-            if (err is TombstoneMissingException) {
-                Log.w("SettingsRepository", "Tombstone missing during deletion recovery for $currentUid; proceeding with reauthentication and deletion sequence", err)
-            } else {
-                return tombstoneVerification
+        val coordinator = logoutCoordinator.get()
+        coordinator.beginAccountDeletion(currentUid)
+        return try {
+            // 2. Confirm existing PENDING_DELETION tombstone is present and belongs to that UID
+            val tombstoneVerification = verifyDeletionTombstone(currentUid)
+            if (tombstoneVerification.isFailure) {
+                val err = tombstoneVerification.exceptionOrNull()
+                if (err is TombstoneMissingException) {
+                    Log.w("SettingsRepository", "Tombstone missing during deletion recovery for $currentUid; proceeding with reauthentication and deletion sequence", err)
+                } else {
+                    return tombstoneVerification
+                }
+            }
+
+            // 3. Reauthenticate existing Firebase Authentication user
+            val reauthResult = authRepository.reauthenticateWithGoogle(idToken)
+            if (reauthResult.isFailure) {
+                return Result.failure(reauthResult.exceptionOrNull() ?: Exception("Reauthentication failed."))
+            }
+
+            // 4. Retry existing account-deletion operation (skipping remote FCM clear if tombstone already exists)
+            deleteUserAccountInternal(skipRemoteFcmClear = tombstoneVerification.isSuccess)
+        } finally {
+            withContext(NonCancellable) {
+                coordinator.endAccountDeletion(currentUid)
             }
         }
-
-        // 3. Reauthenticate existing Firebase Authentication user
-        val reauthResult = authRepository.reauthenticateWithGoogle(idToken)
-        if (reauthResult.isFailure) {
-            return Result.failure(reauthResult.exceptionOrNull() ?: Exception("Reauthentication failed."))
-        }
-
-        // 4. Retry existing account-deletion operation
-        return deleteUserAccount()
     }
 }

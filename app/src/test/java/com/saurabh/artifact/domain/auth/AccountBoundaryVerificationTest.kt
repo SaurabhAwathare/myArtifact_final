@@ -119,7 +119,7 @@ class AccountBoundaryVerificationTest {
             playbackSettingsDataStore,
             recordingSessionManager,
             workManager,
-            { database },
+            { com.saurabh.artifact.data.local.AppDatabaseHolder.forTesting(database) },
             storageManager,
             backupEncryptionManager,
             onboardingManager,

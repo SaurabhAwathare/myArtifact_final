@@ -226,13 +226,28 @@ class StorageManager @Inject constructor(
         val skipped = mutableListOf<String>()
         val failures = mutableListOf<CleanupFailure>()
 
-        val draftTargets = listOf(
-            "Drafts Root" to draftsRootDirectory,
-            "Waveforms" to waveformsDirectory,
-            "Transcripts" to transcriptsDirectory,
-            "Frozen Audio" to frozenAudioDirectory,
-            "Legacy Drafts" to legacyDraftsDirectory
-        )
+        val draftTargets = buildList {
+            add("Drafts Root" to draftsRootDirectory)
+            if (!preserveDrafts) {
+                val internalDraftsDir = File(context.filesDir, "Artifact/Drafts")
+                if (internalDraftsDir.absolutePath != draftsRootDirectory.absolutePath && internalDraftsDir.exists()) {
+                    add("Internal Drafts" to internalDraftsDir)
+                }
+                val externalDraftsDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let {
+                    File(it, "Artifact/Drafts")
+                }
+                if (externalDraftsDir != null &&
+                    externalDraftsDir.absolutePath != draftsRootDirectory.absolutePath &&
+                    externalDraftsDir.exists()
+                ) {
+                    add("External Drafts" to externalDraftsDir)
+                }
+            }
+            add("Waveforms" to waveformsDirectory)
+            add("Transcripts" to transcriptsDirectory)
+            add("Frozen Audio" to frozenAudioDirectory)
+            add("Legacy Drafts" to legacyDraftsDirectory)
+        }
 
         val nonDraftTargets = listOf(
             "Temp Recordings" to tempRecordingsDirectory,

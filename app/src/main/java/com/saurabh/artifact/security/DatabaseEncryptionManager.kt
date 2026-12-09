@@ -95,6 +95,11 @@ class DatabaseEncryptionManager @Inject constructor(
         }
 
     /**
+     * Returns true if the encryption manager is currently locked (e.g., after logout/cleanup).
+     */
+    fun isLocked(): Boolean = synchronized(passphraseLock) { isLocked }
+
+    /**
      * Unlocks the encryption manager for a new authorized session.
      */
     fun unlockForSession() {
@@ -108,11 +113,9 @@ class DatabaseEncryptionManager @Inject constructor(
      * Must be called during the startup sequence before the database is accessed.
      */
     suspend fun preload(): PreloadResult = withContext(Dispatchers.IO) {
-        synchronized(passphraseLock) {
-            if (isLocked) {
-                return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Cannot preload: DatabaseEncryptionManager is locked"))
-            }
-            if (cachedPassphrase != null) return@withContext PreloadResult.Success
+        val wasLockedOnEntry = synchronized(passphraseLock) {
+            if (cachedPassphrase != null && !isLocked) return@withContext PreloadResult.Success
+            isLocked
         }
 
         try {
@@ -138,12 +141,11 @@ class DatabaseEncryptionManager @Inject constructor(
                 // Pure new installation with no database file on disk
                 val newPassphrase = generateAndStoreNewPassphrase()
                 synchronized(passphraseLock) {
-                    if (isLocked) {
+                    if (!wasLockedOnEntry && isLocked) {
                         newPassphrase.fill(0)
                         return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
                     }
                     cachedPassphrase = newPassphrase
-                    isLocked = false
                 }
                 return@withContext PreloadResult.InitialSetup
             }
@@ -164,21 +166,19 @@ class DatabaseEncryptionManager @Inject constructor(
                     }
                     val newPassphrase = generateAndStoreNewPassphrase()
                     synchronized(passphraseLock) {
-                        if (isLocked) {
+                        if (!wasLockedOnEntry && isLocked) {
                             newPassphrase.fill(0)
                             return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
                         }
                         cachedPassphrase = newPassphrase
-                        isLocked = false
                     }
                 } else {
                     synchronized(passphraseLock) {
-                        if (isLocked) {
+                        if (!wasLockedOnEntry && isLocked) {
                             decrypted.fill(0)
                             return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
                         }
                         cachedPassphrase = decrypted
-                        isLocked = false
                     }
                 }
             } catch (e: Exception) {
@@ -196,8 +196,11 @@ class DatabaseEncryptionManager @Inject constructor(
                 // Pure new installation or missing file: Fallback to generating new passphrase.
                 val newPassphrase = generateAndStoreNewPassphrase()
                 synchronized(passphraseLock) {
+                    if (!wasLockedOnEntry && isLocked) {
+                        newPassphrase.fill(0)
+                        return@withContext PreloadResult.FatalFailure(DatabaseLockedException("Database was locked during preload"))
+                    }
                     cachedPassphrase = newPassphrase
-                    isLocked = false
                 }
             }
 

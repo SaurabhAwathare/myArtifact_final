@@ -9,6 +9,7 @@ import com.google.firebase.firestore.Filter
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.saurabh.artifact.data.local.AppDatabase
+import com.saurabh.artifact.data.local.AppDatabaseHolder
 import com.saurabh.artifact.data.local.ArtifactEntity
 import com.saurabh.artifact.model.Artifact
 import com.saurabh.artifact.model.Emotion
@@ -20,10 +21,22 @@ import com.saurabh.artifact.data.local.ArtifactDao
 @OptIn(ExperimentalPagingApi::class)
 class ArtifactRemoteMediator(
     private val firestore: FirebaseFirestore,
-    private val database: AppDatabase,
-    private val artifactDao: ArtifactDao = database.artifactDao(),
+    private val databaseHolder: AppDatabaseHolder,
+    private val artifactDao: ArtifactDao,
     private val emotion: String? = null
 ) : RemoteMediator<Int, ArtifactEntity>() {
+
+    constructor(
+        firestore: FirebaseFirestore,
+        database: AppDatabase,
+        artifactDao: ArtifactDao = database.artifactDao(),
+        emotion: String? = null
+    ) : this(
+        firestore = firestore,
+        databaseHolder = AppDatabaseHolder.forTesting(database),
+        artifactDao = artifactDao,
+        emotion = emotion
+    )
 
     override suspend fun initialize(): InitializeAction {
         // Targeted Fix: If an emotion category is selected, ALWAYS force a refresh
@@ -110,7 +123,7 @@ class ArtifactRemoteMediator(
 
             val endOfPaginationReached = snapshot.isEmpty
 
-            database.withTransaction {
+            databaseHolder.getDatabase().withTransaction {
                 // Targeted Fix: Only clear data relevant to the current emotion category during refresh.
                 if (loadType == LoadType.REFRESH) {
                     if (relatedEmotions != null) {
