@@ -83,8 +83,17 @@ const mockFirestore: any = {
   })),
   runTransaction: jest.fn(async (cb: any) => {
     return cb({
-      get: jest.fn(() => Promise.resolve(mockTombstoneDoc)),
-      set: jest.fn(),
+      get: jest.fn((ref: any) => {
+        if (ref?.path?.includes("deleted_users")) {
+          return Promise.resolve(mockTombstoneDoc);
+        }
+        return Promise.resolve(mockDoc);
+      }),
+      set: jest.fn((ref: any, data: any, options?: any) => {
+        if (ref?.path?.includes("deleted_users")) {
+          mockTombstoneSet(data, options);
+        }
+      }),
       update: jest.fn(),
       delete: jest.fn(),
     });
@@ -92,12 +101,6 @@ const mockFirestore: any = {
   recursiveDelete: jest.fn(() => Promise.resolve()),
   bulkWriter: jest.fn(() => mockBulkWriter),
 };
-
-let mockTombstoneDoc = {
-  exists: false,
-  data: () => ({ state: "PENDING_DELETION" }),
-};
-const mockTombstoneSet = jest.fn();
 
 jest.mock("firebase-admin", () => {
   return {
@@ -107,6 +110,7 @@ jest.mock("firebase-admin", () => {
       FieldValue: {
         increment: (n: number) => ({ increment: n }),
         serverTimestamp: () => ({ timestamp: "now" }),
+        delete: () => ({ delete: true }),
       },
       Timestamp: Object.assign(
         function (seconds: number, nanoseconds: number) {
@@ -118,29 +122,34 @@ jest.mock("firebase-admin", () => {
         }
       ),
     }),
+    auth: () => ({
+      deleteUser: jest.fn(),
+    }),
     storage: () => ({
       bucket: () => mockBucket,
     }),
   };
 });
 
-describe("Milestone 1: Cloud Functions Deletion Integrity", () => {
+let mockTombstoneDoc = {
+  exists: false,
+  data: () => ({ state: "PENDING_DELETION" }),
+};
+const mockTombstoneSet = jest.fn();
+
+describe("Milestone 1: Cloud Functions Deletion Safeguards (Milestone 4.1.1 update)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockTombstoneDoc = {
       exists: false,
       data: () => ({ state: "PENDING_DELETION" }),
     };
-    mockDoc.data.mockReturnValue({});
-    mockDoc.exists = false;
-    mockCollection.get.mockResolvedValue({ docs: [], size: 0, empty: true });
   });
 
   afterAll(() => {
     testEnv.cleanup();
   });
 
-  // Scenario 12: Duplicate deletion trigger delivery does not decrement reciprocal counters twice (fast-path exit when already DELETED)
   it("Scenario 12: Duplicate deletion trigger fast-path exits if already DELETED", async () => {
     const uid = "already_deleted_user";
     mockTombstoneDoc = {
@@ -151,118 +160,63 @@ describe("Milestone 1: Cloud Functions Deletion Integrity", () => {
     const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
     await wrapped({ uid } as any);
 
-    // Fast path: bulkWriter, recursiveDelete, and getFiles should NOT be called
     expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
     expect(mockBucket.getFiles).not.toHaveBeenCalled();
-    expect(mockTombstoneSet).not.toHaveBeenCalled();
   });
 
-  // Scenario 10: Legal-hold Artifact remains preserved while its registry entry is removed
-  it("Scenario 10: Legal-hold artifact remains preserved while registry entry is deleted", async () => {
+  it("Scenario 10: Unexpected Auth deletion does not execute destructive purge", async () => {
     const uid = "legal_hold_user";
     const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
 
-    const mockRegistryDoc = {
-      id: "art_held_1",
-      ref: { id: "art_held_1", path: `users/${uid}/private/published_artifacts/artifacts/art_held_1` },
-      data: () => ({ createdAt: 1000 }),
-    };
-
-    let registryFetched = false;
-    mockCollection.get.mockImplementation(async () => {
-      if (!registryFetched) {
-        registryFetched = true;
-        return { empty: false, size: 1, docs: [mockRegistryDoc] };
-      }
-      return { empty: true, size: 0, docs: [] };
-    });
-
-    // Mock artifact to return legalHold: true
-    mockDoc.exists = true;
-    mockDoc.data.mockReturnValue({
-      moderation: { legalHold: true },
-      status: "ACTIVE",
-      playCount: 42,
-      qualifiedPlayCount: 20,
-    });
-
     await wrapped({ uid } as any);
 
-    // Verify registry doc was deleted via bulkWriter
-    expect(mockBulkWriter.delete).toHaveBeenCalledWith(mockRegistryDoc.ref);
-    // Verify the artifact itself was NOT deleted or marked DELETED
-    expect(mockBulkWriter.update).not.toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ status: "DELETED" })
-    );
-  });
-
-  // Scenario 13: User idempotency keys are removed
-  it("Scenario 13: User idempotency keys collection is queried by userId", async () => {
-    const uid = "idempotent_user";
-    const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
-
-    let idempotencyQueried = false;
-    mockCollection.where.mockImplementation((field: string, op: string, val: string) => {
-      if (field === "userId" && val === uid) {
-        idempotencyQueried = true;
-      }
-      return mockCollection;
-    });
-
-    await wrapped({ uid } as any);
-
-    expect(mockFirestore.collection).toHaveBeenCalledWith("idempotency_keys");
-    expect(idempotencyQueried).toBe(true);
-  });
-
-  // Scenario 14: Aggregate Artifact play counts survive account deletion
-  it("Scenario 14: Aggregate playCount and qualifiedPlayCount are never cleared on surviving artifacts", async () => {
-    const uid = "counter_user";
-    const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
-
-    await wrapped({ uid } as any);
-
-    // Verify terminal tombstone set to DELETED with 30-day TTL expiresAt
     expect(mockTombstoneSet).toHaveBeenCalledWith(
       expect.objectContaining({
-        state: "DELETED",
-        expiresAt: expect.anything(),
+        state: "UNEXPECTED_AUTH_DELETION",
       }),
       { merge: true }
     );
-
-    // Verify no updates modified playCount or qualifiedPlayCount
-    const updateCalls = (mockBulkWriter.update as jest.Mock).mock.calls;
-    for (const call of updateCalls) {
-      const payload = call[1] as any;
-      expect(payload).not.toHaveProperty("playCount");
-      expect(payload).not.toHaveProperty("qualifiedPlayCount");
-    }
+    expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
+    expect(mockBucket.getFiles).not.toHaveBeenCalled();
   });
 
-  // Scenario 11: Partial backend cleanup can be safely retried
-  it("Scenario 11: Partial backend cleanup is idempotent and safe on retry", async () => {
-    const uid = "retry_user";
-    const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
-
-    // Run first time
-    await wrapped({ uid } as any);
-
-    // Simulate retry where tombstone was not yet marked DELETED (e.g. timeout on last step)
+  it("Scenario 13: Authorized completed deletion is acknowledged idempotently", async () => {
+    const uid = "idempotent_user";
     mockTombstoneDoc = {
       exists: true,
-      data: () => ({ state: "PENDING_DELETION" }),
+      data: () => ({ state: "DELETED" }),
     };
 
+    const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
     await wrapped({ uid } as any);
 
-    // Should complete cleanly and write DELETED
-    expect(mockTombstoneSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        state: "DELETED",
-      }),
-      { merge: true }
-    );
+    expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
+  });
+
+  it("Scenario 14: Duplicate recovery attempts do not execute destructive purge", async () => {
+    const uid = "counter_user";
+    mockTombstoneDoc = {
+      exists: true,
+      data: () => ({ state: "UNEXPECTED_AUTH_DELETION" }),
+    };
+
+    const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
+    await wrapped({ uid } as any);
+
+    expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
+    expect(mockBucket.getFiles).not.toHaveBeenCalled();
+  });
+
+  it("Scenario 11: Retried unexpected Auth deletion event exits cleanly", async () => {
+    const uid = "retry_user";
+    mockTombstoneDoc = {
+      exists: true,
+      data: () => ({ state: "UNEXPECTED_AUTH_DELETION" }),
+    };
+
+    const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
+    await wrapped({ uid } as any);
+
+    expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
   });
 });

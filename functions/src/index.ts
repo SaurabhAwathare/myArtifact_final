@@ -20,7 +20,28 @@ import {
   requestAccountDeletionHandler,
   isAccountDrainingOrDeleted,
   reconcileDrainingAccountOperations,
+  attemptDrainingOrphanCleanup,
   sweepDrainingAccountReconciliation,
+  executePhaseBAccountDeletion,
+  sweepPhaseBAccountDeletion,
+  claimPhaseBExecution,
+  renewPhaseBLease,
+  recordStageCompletion,
+  finalizeFirestoreCleanup,
+  executePhaseBFirestoreCleanupEngine,
+  executeStage1ResonanceCleanup,
+  executeStage2UserArtifactsCleanup,
+  executeStage3UserEngagementCleanup,
+  executeStage4IdentityProfilesCleanup,
+  executeStage5UserTreeCleanup,
+  STAGE_1_RESONANCE_CLEANUP,
+  STAGE_2_USER_ARTIFACTS_CLEANUP,
+  STAGE_3_USER_ENGAGEMENT_CLEANUP,
+  STAGE_4_IDENTITY_PROFILES_CLEANUP,
+  STAGE_5_USER_TREE_CLEANUP,
+  PHASE_B_STAGES,
+  SafeBulkWriterExecutor,
+  LeaseHeartbeatManager,
 } from "./session";
 import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
@@ -31,7 +52,37 @@ import { aggregatePlayEventTx } from "./play_aggregation";
 import { aggregateSavedArtifactTx } from "./saved_aggregation";
 import { runPlayReconciliationScanner } from "./play_reconciliation_scanner";
 import { retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth } from "./recovery_scanner";
-export { resolveStorageBucket, runPlayReconciliationScanner, retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth, reconcileDrainingAccountOperations, sweepDrainingAccountReconciliation };
+export {
+  resolveStorageBucket,
+  runPlayReconciliationScanner,
+  retryFailedUploadCancellations,
+  cleanupExpiredUploadRegistryRecords,
+  sweepQueryDStaleUploadIntents,
+  checkClockHealth,
+  reconcileDrainingAccountOperations,
+  attemptDrainingOrphanCleanup,
+  sweepDrainingAccountReconciliation,
+  executePhaseBAccountDeletion,
+  sweepPhaseBAccountDeletion,
+  claimPhaseBExecution,
+  renewPhaseBLease,
+  recordStageCompletion,
+  finalizeFirestoreCleanup,
+  executePhaseBFirestoreCleanupEngine,
+  executeStage1ResonanceCleanup,
+  executeStage2UserArtifactsCleanup,
+  executeStage3UserEngagementCleanup,
+  executeStage4IdentityProfilesCleanup,
+  executeStage5UserTreeCleanup,
+  STAGE_1_RESONANCE_CLEANUP,
+  STAGE_2_USER_ARTIFACTS_CLEANUP,
+  STAGE_3_USER_ENGAGEMENT_CLEANUP,
+  STAGE_4_IDENTITY_PROFILES_CLEANUP,
+  STAGE_5_USER_TREE_CLEANUP,
+  PHASE_B_STAGES,
+  SafeBulkWriterExecutor,
+  LeaseHeartbeatManager,
+};
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -96,7 +147,7 @@ async function deleteQueryBatch(
  * Authoritatively updates all documents returned by a query in batches.
  * Uses BulkWriter for high-throughput updates.
  */
-async function updateQueryBatch(
+export async function updateQueryBatch(
   db: admin.firestore.Firestore,
   query: admin.firestore.Query,
   updates: any,
@@ -391,6 +442,8 @@ export const onReactionCreated = functions.firestore
 
 /**
  * Updates global reaction aggregates when a reaction is deleted.
+ * Idempotent with reaction_deletion_tombstones check.
+ * Protects against missing aggregate documents by not recreating them.
  */
 export const onReactionDeleted = functions.firestore
   .document("artifact_reactions/{reactionId}")
@@ -399,36 +452,66 @@ export const onReactionDeleted = functions.firestore
     if (!data) return null;
 
     const artifactId = data.artifactId;
-    const typeId = data.type;
+    const typeId = data.type || "like";
+    const reactionId = context.params.reactionId;
     const db = admin.firestore();
     const eventId = context.eventId;
 
     return withIdempotency(`react_dec_${eventId}`, async (transaction) => {
       logger.info(`[REACTION] Decrementing counts | ArtifactID=${artifactId} | Type=${typeId}`);
 
-      const artifactRef = db.collection("artifacts").doc(artifactId);
-      const artifactDoc = await transaction.get(artifactRef);
+      const tombstoneRef = db.doc(`reaction_deletion_tombstones/${reactionId}`);
+      const aggregateRef = db.doc(`artifact_reaction_counts/${artifactId}`);
+      const artifactRef = db.doc(`artifacts/${artifactId}`);
 
-      // 1. Update Aggregate Document
-      const aggregateRef = db.collection("artifact_reaction_counts").doc(artifactId);
-      transaction.set(
-        aggregateRef,
-        {
-          totalCount: FieldValue.increment(-1),
-          [`breakdown.${typeId}`]: FieldValue.increment(-1),
-          lastUpdated: FieldValue.serverTimestamp(),
-        },
-        {merge: true}
-      );
+      const [tombstoneSnap, aggregateSnap, artifactDoc] = await Promise.all([
+        transaction.get(tombstoneRef),
+        transaction.get(aggregateRef),
+        transaction.get(artifactRef),
+      ]);
 
-      // 2. Update Main Artifact Metadata
+      const tombData = tombstoneSnap.exists ? tombstoneSnap.data() : null;
+      const isTombstone = tombData && (tombData.deletedAt || tombData.stage === "STAGE_3" || tombData.reactionId);
+
+      if (isTombstone) {
+        logger.info(`[REACTION] Tombstone exists for reactionId=${reactionId}, ALREADY_PROCESSED`);
+        return "ALREADY_PROCESSED";
+      }
+
+      // Create deletion marker
+      transaction.set(tombstoneRef, {
+        deletedAt: FieldValue.serverTimestamp(),
+        reactionId,
+        artifactId,
+        eventId,
+      });
+
+      // If aggregate missing (e.g., deleted during Stage 2), commit tombstone without recreating aggregate
+      if (!aggregateSnap.exists) {
+        logger.info(`[REACTION] Aggregate missing for artifactId=${artifactId}, committed tombstone without recreating aggregate`);
+        return null;
+      }
+
+      const aggData = aggregateSnap.data() || {};
+      const currentTotal = typeof aggData.totalCount === "number" ? aggData.totalCount : 1;
+      const currentType = aggData.breakdown && typeof aggData.breakdown[typeId] === "number" ? aggData.breakdown[typeId] : 1;
+
+      transaction.update(aggregateRef, {
+        totalCount: Math.max(0, currentTotal - 1),
+        [`breakdown.${typeId}`]: Math.max(0, currentType - 1),
+        lastUpdated: FieldValue.serverTimestamp(),
+      });
+
       if (artifactDoc.exists) {
+        const artData = artifactDoc.data() || {};
+        const currentCount = typeof artData.reactionCount === "number" ? artData.reactionCount : 1;
         transaction.update(artifactRef, {
-          reactionCount: FieldValue.increment(-1),
+          reactionCount: Math.max(0, currentCount - 1),
         });
       }
 
       logger.info(`[REACTION] Successfully queued transactional count decrements | ArtifactID=${artifactId}`);
+      return null;
     });
   });
 
@@ -1973,207 +2056,89 @@ export const onUserDeleted = functions
   .onDelete(async (user) => {
     const uid = user.uid;
     const db = admin.firestore();
-    const { bucket } = resolveStorageBucket();
-    const startTime = Date.now();
 
     logger.info(`[DELETE USER] START | UID=${uid}`);
 
     const tombstoneRef = db.collection("deleted_users").doc(uid);
-    const settingsRef = db.doc(`users/${uid}/private/settings`);
+    const deletionReqRef = db.collection("deletion_requests").doc(uid);
 
-    // Transactional initialization guard: Read deleted_users/{uid} inside Firestore transaction
-    const isAlreadyDeleted = await db.runTransaction(async (transaction) => {
+    // Transactional authorization and initialization guard
+    const checkResult = await db.runTransaction(async (transaction) => {
       const tombstoneDoc = await transaction.get(tombstoneRef);
-      if (tombstoneDoc.exists && tombstoneDoc.data()?.state === "DELETED") {
-        return true;
+      const deletionReqDoc = await transaction.get(deletionReqRef);
+
+      const tombstoneData = tombstoneDoc.exists ? tombstoneDoc.data() : null;
+      const deletionReqData = deletionReqDoc.exists ? deletionReqDoc.data() : null;
+
+      // 1. Expected Auth deletion after trusted Phase B cleanup workflow has successfully completed, OR duplicate completed event
+      if (tombstoneData?.state === "DELETED" || deletionReqData?.phaseBState === "COMPLETED") {
+        return { action: "ACK_COMPLETED" };
       }
+
+      // 2. Duplicate Auth deletion event for unexpected Auth deletion already recorded
+      if (tombstoneData?.state === "UNEXPECTED_AUTH_DELETION" || deletionReqData?.phaseBState === "UNEXPECTED_AUTH_DELETION") {
+        return { action: "ACK_UNEXPECTED" };
+      }
+
+      // 3. Unexpected Auth deletion before Phase A completion
+      const isDraining = deletionReqDoc.exists && deletionReqData?.status === "DRAINING";
+      const isPhaseAIncomplete = !deletionReqDoc.exists || deletionReqData?.status !== "COMPLETED" || deletionReqData?.drainingCompleted !== true;
+
+      if (isDraining || isPhaseAIncomplete) {
+        transaction.set(tombstoneRef, {
+          state: "UNEXPECTED_AUTH_DELETION",
+          phaseBState: "UNEXPECTED_AUTH_DELETION",
+          unexpectedAuthDeletion: true,
+          unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        transaction.set(deletionReqRef, {
+          phaseBState: "UNEXPECTED_AUTH_DELETION",
+          unexpectedAuthDeletion: true,
+          unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        return { action: "UNEXPECTED_AUTH_DELETION" };
+      }
+
+      // 4. Auth deletion while Phase B orchestration is active but permanent cleanup has NOT been authorized and completed.
+      // Record unexpected/unauthorized Auth deletion durably and halt destructive data cleanup.
       transaction.set(tombstoneRef, {
-        state: "PENDING",
-        startedAt: FieldValue.serverTimestamp(),
+        state: "UNEXPECTED_AUTH_DELETION",
+        phaseBState: "UNEXPECTED_AUTH_DELETION",
+        unexpectedAuthDeletion: true,
+        unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
-      transaction.set(settingsRef, {
-        activeSessionId: FieldValue.delete(),
+
+      transaction.set(deletionReqRef, {
+        phaseBState: "UNEXPECTED_AUTH_DELETION",
+        unexpectedAuthDeletion: true,
+        unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
-      return false;
+
+      return { action: "UNAUTHORIZED_PHASE_B_AUTH_DELETION" };
     });
 
-    if (isAlreadyDeleted) {
-      logger.info(`[DELETE USER] ALREADY_COMPLETED | UID=${uid} | Skipping redundant cleanup.`);
+    if (checkResult.action === "ACK_COMPLETED" || checkResult.action === "ACK_UNEXPECTED") {
+      logger.info(`[DELETE USER] IDEMPOTENT_ACK | UID=${uid} | Expected or duplicate Auth deletion event acknowledged idempotently.`);
       return null;
     }
 
-    logger.info(`[DELETE USER] Tombstone set to PENDING & activeSessionId cleared | UID=${uid}`);
-
-    try {
-      // 0. Storage Cleanup: Backups (Authoritative prefix purge)
-      try {
-        const [files] = await bucket.getFiles({ prefix: `backups/${uid}/` });
-        if (files.length > 0) {
-          for (const file of files) {
-            await file.delete();
-          }
-          logger.info(`[DELETE USER] Storage | Backups Purged | Count=${files.length} | UID=${uid}`);
-        }
-      } catch (e) {
-        logger.error(`[DELETE USER] Storage | Backups Error | UID=${uid}:`, e);
-      }
-
-      // 1. Cleanup Artifacts (Registry-Driven for Sanitized Documents)
-      let artifactsProcessed = 0;
-      // eslint-disable-next-line no-constant-condition
-      while (true) {
-        // Query from private registry to ensure we find all artifacts including sanitized ones
-        const registryQuery = db.collection("users").doc(uid)
-          .collection("private").doc("published_artifacts")
-          .collection("artifacts")
-          .limit(500);
-
-        const registrySnapshot = await registryQuery.get();
-        if (registrySnapshot.empty) break;
-
-        const bulkWriter = db.bulkWriter();
-        for (const regDoc of registrySnapshot.docs) {
-          const artifactId = regDoc.id;
-          const artifactRef = db.collection("artifacts").doc(artifactId);
-          const artifactDoc = await artifactRef.get();
-
-          if (artifactDoc.exists) {
-            const data = artifactDoc.data()!;
-            if (data.status !== "DELETED") {
-              if (data.moderation?.legalHold === true) {
-                logger.info(`[DELETE USER] Artifact Preserved (Legal Hold) | ArtifactID=${artifactId}`);
-                // Delete from registry to advance pagination without altering the preserved artifact
-                bulkWriter.delete(regDoc.ref);
-                continue;
-              }
-              bulkWriter.update(artifactRef, {
-                status: "DELETED",
-                isPublic: false,
-                deletedAt: FieldValue.serverTimestamp(),
-              });
-            }
-          }
-          // Delete from registry to avoid infinite loop
-          bulkWriter.delete(regDoc.ref);
-        }
-        await bulkWriter.close();
-        artifactsProcessed += registrySnapshot.size;
-        logger.info(`[DELETE USER] Artifacts | Marked Batch=${registrySnapshot.size} | Total=${artifactsProcessed}`);
-        if (registrySnapshot.size < 500) break;
-      }
-
-      // 2. Cleanup Notifications (Received)
-      await deleteQueryBatch(
-        db,
-        db.collection("notifications").where("userId", "==", uid),
-        "User Notifications (Received)"
-      );
-
-      // 2.5 Cleanup Authored Notifications (Silent Ignore cleanup)
-      await deleteQueryBatch(
-        db,
-        db.collection("notifications").where("actorId", "==", uid),
-        "Authored Notifications (Actor)"
-      );
-      await deleteQueryBatch(
-        db,
-        db.collection("notifications").where("followerId", "==", uid),
-        "Authored Notifications (Legacy Follower)"
-      );
-
-      // 3. Cleanup Resonances (SCALABLE: Paged parallel transactions)
-      await scaleResonanceCleanup(db, uid, "out");
-      await scaleResonanceCleanup(db, uid, "in");
-
-      // 4. Cleanup Username (Convert active username to RETIRED)
-      try {
-        const userDoc = await db.collection("users").doc(uid).get();
-        const username = userDoc.data()?.anonymousName;
-        if (username) {
-          const usernameRef = db.collection("usernames").doc(username.toLowerCase().trim());
-          const usernameDoc = await usernameRef.get();
-          const existingData = usernameDoc.exists ? usernameDoc.data() : null;
-          const retiredData: Record<string, any> = {
-            reserved: true,
-            status: "RETIRED",
-            retiredAt: FieldValue.serverTimestamp(),
-          };
-          if (existingData?.createdAt) {
-            retiredData.createdAt = existingData.createdAt;
-          }
-          await usernameRef.set(retiredData);
-        }
-      } catch (e) {
-        logger.error("[DELETE USER] Stage=Username | ERROR:", e);
-      }
-
-      // 5. Cleanup Listening Sessions
-      await deleteQueryBatch(
-        db,
-        db.collection("listening_sessions").where("userId", "==", uid),
-        "User Listening Sessions"
-      );
-
-      // 5.5 Anonymize Remaining Legacy Comments (Optional/Legacy Support)
-      // Note: New and Sanitized comments lack the creatorId field and are naturally anonymous.
-      await updateQueryBatch(
-        db,
-        db.collectionGroup("comments").where("creatorId", "==", uid),
-        { creatorId: "" },
-        "Comments Anonymization"
-      );
-
-      // 5.6 Cleanup Authored Reports (SCALABLE: Paged delete)
-      await deleteQueryBatch(
-        db,
-        db.collection("reports").where("reporterId", "==", uid),
-        "Authored Reports"
-      );
-
-      // 6. Root Collection Cleanup (User-agnostic but UID-scoped data)
-      const globalCollections = [
-        { coll: "reactions_global", field: "userId", label: "Global Reactions" },
-        { coll: "artifact_reactions", field: "userId", label: "Artifact Reactions" },
-        { coll: "artifact_plays", field: "userId", label: "Artifact Plays" },
-        { coll: "feedback_private", field: "userId", label: "Private Feedback" },
-        { coll: "idempotency_keys", field: "userId", label: "User Idempotency Keys" }
-      ];
-
-      for (const entry of globalCollections) {
-        await deleteQueryBatch(
-          db,
-          db.collection(entry.coll).where(entry.field, "==", uid),
-          entry.label
-        );
-      }
-
-      // 7. FINAL: Recursive User Tree Destruction
-      const userRef = db.collection("users").doc(uid);
-      await db.recursiveDelete(userRef);
-
-      // 8. FINAL TERMINAL TRANSITION: Update tombstone to DELETED with 60-day retention
-      const expiresAt = (admin.firestore?.Timestamp?.fromMillis
-        ? admin.firestore.Timestamp.fromMillis(Date.now() + 60 * 24 * 60 * 60 * 1000)
-        : (Timestamp?.fromMillis
-            ? Timestamp.fromMillis(Date.now() + 60 * 24 * 60 * 60 * 1000)
-            : ({ seconds: Math.floor((Date.now() + 60 * 24 * 60 * 60 * 1000) / 1000), nanoseconds: 0 } as any)));
-      if (typeof tombstoneRef?.set === "function") {
-        await tombstoneRef.set({
-          state: "DELETED",
-          completedAt: FieldValue.serverTimestamp(),
-          expiresAt: expiresAt,
-        }, { merge: true });
-        logger.info(`[DELETE USER] Tombstone transitioned to DELETED | UID=${uid}`);
-      }
-
-      const totalDuration = Date.now() - startTime;
-      logger.info(`[DELETE USER] FINISH | UID=${uid} | Duration=${totalDuration}ms`);
-
+    if (checkResult.action === "UNEXPECTED_AUTH_DELETION") {
+      logger.error(`[DELETE USER] UNEXPECTED_AUTH_DELETION | UID=${uid} | Auth user was deleted before Phase A completion. Halting destructive cleanup.`);
       return null;
-    } catch (error) {
-      logger.error(`[DELETE USER] FATAL ERROR | UID=${uid}:`, error);
-      throw error;
     }
+
+    if (checkResult.action === "UNAUTHORIZED_PHASE_B_AUTH_DELETION") {
+      logger.error(`[DELETE USER] UNAUTHORIZED_PHASE_B_AUTH_DELETION | UID=${uid} | Auth user was deleted while Phase B orchestration was active but permanent cleanup was not authorized and completed. Halting destructive cleanup.`);
+      return null;
+    }
+
+    return null;
   });
 
 function isResonanceMarkerActive(data: FirebaseFirestore.DocumentData | undefined): boolean {
@@ -5202,6 +5167,17 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
         }
       }
 
+      if (
+        reservationDocData.status !== undefined &&
+        reservationDocData.status !== "PROMOTING" &&
+        reservationDocData.status !== "RESERVED"
+      ) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `Reservation status '${reservationDocData.status}' is not eligible for publication commit.`
+        );
+      }
+
       // Metadata Approval Snapshot Verification
       const approvedTitle = reservationDocData.approvedTitle;
       const approvedEmotions = reservationDocData.approvedEmotions;
@@ -5321,9 +5297,21 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
       return { status: "SUCCESS", artifactId: cleanDraftId };
     });
   } catch (tx2Err) {
-    if (tx2Err instanceof functions.https.HttpsError) throw tx2Err;
-    await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", (tx2Err as any)?.message);
+    let destGen: string | undefined;
+    try {
+      const destAudioFile = bucket.file(destPath);
+      const [destAudioMetadata] = await destAudioFile.getMetadata().catch(() => [null]);
+      if (destAudioMetadata?.generation) {
+        destGen = String(destAudioMetadata.generation);
+      }
+    } catch (_) {}
+
+    await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", (tx2Err as any)?.message, {
+      destinationPath: destPath,
+      destinationGeneration: destGen,
+    });
     logger.error(`[FINALIZE_PUBLISH_TX2_ERROR] Draft ${cleanDraftId}:`, tx2Err);
+    if (tx2Err instanceof functions.https.HttpsError) throw tx2Err;
     throw new functions.https.HttpsError("internal", "An error occurred during publication commit.");
   }
 });
@@ -5336,18 +5324,26 @@ export async function compensatePublicationFailure(
   uid: string,
   draftId: string,
   targetStatus: "PROMOTION_FAILED" | "PROMOTION_ABORTED",
-  reason?: string
+  reason?: string,
+  destinationDetails?: { destinationPath?: string; destinationGeneration?: string }
 ): Promise<void> {
   try {
     await db.runTransaction(async (transaction) => {
       const primaryRef = db.doc(`users/${uid}/private/draft_reservations/${draftId}`);
       const legacyRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${draftId}`);
 
-      const updateData = {
+      const updateData: any = {
         status: targetStatus,
         lastError: reason || "Saga step failed",
         updatedAt: FieldValue.serverTimestamp(),
       };
+
+      if (destinationDetails?.destinationPath) {
+        updateData.destinationPath = destinationDetails.destinationPath;
+      }
+      if (destinationDetails?.destinationGeneration) {
+        updateData.destinationGeneration = destinationDetails.destinationGeneration;
+      }
 
       transaction.set(primaryRef, updateData, { merge: true });
       transaction.set(legacyRef, updateData, { merge: true });

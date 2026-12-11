@@ -670,6 +670,27 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         globalThis.fetch = originalFetch;
       }
     });
+
+    it("4.6 Rejects cancelUploadSession for COMPLETED upload session", async () => {
+      mockDocs.set("users/user_p2_123/private/upload_sessions/up_completed_123", {
+        uploadId: "up_completed_123",
+        uid: "user_p2_123",
+        activeSessionId: "session_init_111",
+        draftId: "draft_abc",
+        resumableSessionUri: encryptResumableUri("https://storage.googleapis.com/upload/mock"),
+        status: "COMPLETED",
+        cancellationState: "NONE",
+      });
+
+      const context = {
+        app: { appId: "test" },
+        auth: { uid: "user_p2_123", token: { activeSessionId: "session_init_111" } },
+      } as any;
+
+      await expect(
+        cancelUploadSessionHandler({ uploadId: "up_completed_123" }, context)
+      ).rejects.toThrow("Cannot cancel a COMPLETED upload session.");
+    });
   });
 
   describe("5. Upload Cancellation Scanner & Registry Maintenance (Remediation C)", () => {

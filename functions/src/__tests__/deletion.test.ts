@@ -110,68 +110,24 @@ describe("Account Deletion Pipeline", () => {
   });
 
   describe("onUserDeleted", () => {
-    it("should perform comprehensive remote cleanup when a user is deleted", async () => {
+    it("should halt unexpected Auth deletion without executing destructive purge", async () => {
       const uid = "user_to_delete";
       const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
 
-      const mockArtifacts = [
-        { ref: { id: "art1" }, data: () => ({ status: "ACTIVE" }) },
-        { ref: { id: "art2" }, data: () => ({ status: "ACTIVE" }) }
-      ];
-
-      let artifactsFetched = false;
-      mockCollection.get.mockImplementation(async () => {
-        const mockCalls = (mockCollection.where as jest.Mock).mock.calls;
-        const lastWhereCall = mockCalls[mockCalls.length - 1];
-
-        if (lastWhereCall && lastWhereCall[0] === "userId" && lastWhereCall[2] === uid) {
-          if (!artifactsFetched) {
-            artifactsFetched = true;
-            return { empty: false, size: 2, docs: mockArtifacts };
-          }
-        }
-        return { empty: true, size: 0, docs: [] };
-      });
-
-      mockDoc.data.mockReturnValue({ anonymousName: "Alice" });
-
       await wrapped({ uid } as any);
 
-      expect(mockBucket.getFiles).toHaveBeenCalledWith({ prefix: `backups/${uid}/` });
-      expect(mockBulkWriter.delete).toHaveBeenCalledTimes(2);
-      expect(mockBulkWriter.close).toHaveBeenCalled();
-      expect(mockFirestore.recursiveDelete).toHaveBeenCalled();
+      expect(mockBucket.getFiles).not.toHaveBeenCalled();
+      expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
     });
 
-    it("should anonymize comments during user deletion", async () => {
+    it("should acknowledge expected deletion idempotently without executing destructive purge", async () => {
       const uid = "commenter_uid";
       const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
 
-      // Use a more flexible mock for paged queries
-      let commentsFetched = false;
-      mockCollection.get.mockImplementation(async () => {
-        // Find which collection is being queried by checking the last "collection" call if possible,
-        // but here we can just use a sequence that matches the code flow.
-        // Or better, check if where("creatorId", "==", uid) was used.
-        const mockCalls = (mockCollection.where as jest.Mock).mock.calls;
-        const lastWhereCall = mockCalls[mockCalls.length - 1];
-
-        if (lastWhereCall && lastWhereCall[0] === "creatorId") {
-          if (!commentsFetched) {
-            commentsFetched = true;
-            return {
-              empty: false,
-              size: 3,
-              docs: [{ ref: {}, data: () => ({}) }, { ref: {}, data: () => ({}) }, { ref: {}, data: () => ({}) }]
-            };
-          }
-        }
-        return { empty: true, size: 0, docs: [] };
-      });
-
       await wrapped({ uid } as any);
 
-      expect(mockBulkWriter.update).toHaveBeenCalledWith(expect.anything(), { creatorId: "" });
+      expect(mockBucket.getFiles).not.toHaveBeenCalled();
+      expect(mockFirestore.recursiveDelete).not.toHaveBeenCalled();
     });
   });
 

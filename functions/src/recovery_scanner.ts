@@ -1,6 +1,6 @@
 import * as admin from "firebase-admin";
 import * as crypto from "crypto";
-import { decryptResumableUri } from "./util/resumableUriCrypto";
+import { cancelResumableUploadSession, classifyResumableCancelResponse } from "./util/resumableCancellation";
 import { txClaimItemForRecovery, txFinalizeQueryDCancellation } from "./session";
 
 /**
@@ -701,27 +701,7 @@ export function classifyHttpDeleteResponse(status: number): {
   category: string;
   message: string;
 } {
-  if (status === 200 || status === 204 || status === 404 || status === 410) {
-    return {
-      type: "SUCCESS",
-      category: "CANCELLED",
-      message: `HTTP ${status} GCS session cancelled or already deleted.`,
-    };
-  }
-
-  if (status >= 400 && status < 500) {
-    return {
-      type: "PERMANENT",
-      category: "HTTP_DELETE_FAILED_PERMANENT",
-      message: `Permanent HTTP ${status} error response from GCS.`,
-    };
-  }
-
-  return {
-    type: "TRANSIENT",
-    category: "HTTP_DELETE_FAILED_TRANSIENT",
-    message: `Transient HTTP ${status} error response from GCS.`,
-  };
+  return classifyResumableCancelResponse(status);
 }
 
 function getTimestampMillis(field: any): number {
@@ -881,39 +861,12 @@ export async function retryFailedUploadCancellations(
           message: "Missing or invalid resumableSessionUri field.",
         };
       } else {
-        let uriToCancel: string | null = null;
-        try {
-          uriToCancel = decryptResumableUri(rawResumableUri);
-        } catch (decErr: any) {
-          console.error(`[UPLOAD_CANCELLATION_SCANNER] Decryption failed for upload session ${docSnap.id}:`, decErr);
-          classification = {
-            type: "PERMANENT",
-            category: "DECRYPTION_FAILED",
-            message: decErr?.message || "Failed to decrypt resumableSessionUri ciphertext.",
-          };
-        }
-
-        if (classification === undefined && uriToCancel) {
-          if (uriToCancel.startsWith("http://") || uriToCancel.startsWith("https://")) {
-            try {
-              const resp = await globalThis.fetch(uriToCancel, { method: "DELETE" });
-              classification = classifyHttpDeleteResponse(resp.status);
-            } catch (netErr: any) {
-              console.error(`[UPLOAD_CANCELLATION_SCANNER] Network error cancelling GCS URI for ${docSnap.id}:`, netErr);
-              classification = {
-                type: "TRANSIENT",
-                category: "NETWORK_ERROR",
-                message: netErr?.message || "Network error issuing GCS DELETE request.",
-              };
-            }
-          } else {
-            classification = {
-              type: "PERMANENT",
-              category: "MALFORMED_URI",
-              message: "Decrypted URI does not start with http:// or https://.",
-            };
-          }
-        }
+        const cancelRes = await cancelResumableUploadSession(rawResumableUri);
+        classification = {
+          type: cancelRes.type,
+          category: cancelRes.category,
+          message: cancelRes.message,
+        };
       }
 
       try {
@@ -1281,28 +1234,16 @@ export async function sweepQueryDStaleUploadIntents(
 
       itemsClaimed++;
 
-      // GCS DELETE handling
-      let gcsResult: { success: boolean; httpStatus?: number; errorMessage?: string } = { success: true, httpStatus: 204 };
+      // GCS Cancellation handling
+      let gcsResult: { success: boolean; httpStatus?: number; errorMessage?: string } = { success: true, httpStatus: 200 };
 
       if (claimRes.resumableSessionUri) {
-        try {
-          const decryptedUri = decryptResumableUri(claimRes.resumableSessionUri);
-          if (decryptedUri && (decryptedUri.startsWith("http://") || decryptedUri.startsWith("https://"))) {
-            const resp = await globalThis.fetch(decryptedUri, { method: "DELETE" });
-            const deleteClass = classifyHttpDeleteResponse(resp.status);
-            gcsResult = {
-              success: deleteClass.type === "SUCCESS",
-              httpStatus: resp.status,
-              errorMessage: deleteClass.message,
-            };
-          }
-        } catch (netErr: any) {
-          gcsResult = {
-            success: false,
-            httpStatus: 503,
-            errorMessage: netErr?.message || "GCS DELETE network error.",
-          };
-        }
+        const cancelRes = await cancelResumableUploadSession(claimRes.resumableSessionUri);
+        gcsResult = {
+          success: cancelRes.success,
+          httpStatus: cancelRes.httpStatus,
+          errorMessage: cancelRes.message,
+        };
       }
 
       // Atomic Finalization

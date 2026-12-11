@@ -429,7 +429,7 @@ describe("P0 Migration Idempotency & Auth Deletion Safety Suite", () => {
       expect(tombstone.completedAt.seconds).toBe(100);
     });
 
-    it("2. Two concurrent invocations cannot produce a final PENDING state after successful deletion", async () => {
+    it("2. Two concurrent unexpected invocations produce a final UNEXPECTED_AUTH_DELETION state without destructive purge", async () => {
       const wrappedUserDeleted = testEnv.wrap(myFunctions.onUserDeleted);
 
       await Promise.all([
@@ -438,37 +438,34 @@ describe("P0 Migration Idempotency & Auth Deletion Safety Suite", () => {
       ]);
 
       const tombstone = store.get(`deleted_users/${uid}`);
-      expect(tombstone.state).toBe("DELETED");
+      expect(tombstone.state).toBe("UNEXPECTED_AUTH_DELETION");
     });
 
-    it("3. A delayed invocation that reaches initialization after deletion completes exits safely", async () => {
+    it("3. A delayed invocation after unexpected Auth deletion exits safely idempotently", async () => {
       const wrappedUserDeleted = testEnv.wrap(myFunctions.onUserDeleted);
 
-      // Invocation 1 completes deletion
+      // Invocation 1 records UNEXPECTED_AUTH_DELETION
       await wrappedUserDeleted({ uid } as any);
-      expect(store.get(`deleted_users/${uid}`).state).toBe("DELETED");
+      expect(store.get(`deleted_users/${uid}`).state).toBe("UNEXPECTED_AUTH_DELETION");
 
       // Delayed Invocation 2 reaches initialization
       const result = await wrappedUserDeleted({ uid } as any);
       expect(result).toBeNull();
-      expect(store.get(`deleted_users/${uid}`).state).toBe("DELETED");
+      expect(store.get(`deleted_users/${uid}`).state).toBe("UNEXPECTED_AUTH_DELETION");
     });
 
-    it("4. A failed cleanup can be retried without corrupting the tombstone", async () => {
+    it("4. Auth deletion during PENDING orchestration is recorded as unexpected without destructive purge", async () => {
       const wrappedUserDeleted = testEnv.wrap(myFunctions.onUserDeleted);
 
-      // Interrupted state: tombstone stuck in PENDING
       store.set(`deleted_users/${uid}`, {
         state: "PENDING",
         startedAt: { seconds: 50 },
       });
 
-      // Retried execution
       await wrappedUserDeleted({ uid } as any);
 
       const tombstone = store.get(`deleted_users/${uid}`);
-      expect(tombstone.state).toBe("DELETED");
-      expect(tombstone.completedAt).toBeDefined();
+      expect(tombstone.state).toBe("UNEXPECTED_AUTH_DELETION");
     });
 
     it("5. The exported Auth trigger remains in us-east1", () => {

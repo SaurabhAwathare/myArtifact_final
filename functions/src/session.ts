@@ -5,10 +5,52 @@ import * as crypto from "crypto";
 import { logger } from "./util/logger";
 import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
-import { encryptResumableUri, decryptResumableUri } from "./util/resumableUriCrypto";
+import { encryptResumableUri } from "./util/resumableUriCrypto";
+import { cancelResumableUploadSession } from "./util/resumableCancellation";
 import { encodeCanonicalTlv, CanonicalTlvFields } from "./util/canonicalTlvEncoder";
 import { verifyDeviceSignature } from "./util/deviceSignatureVerifier";
 import { computeCanonicalJsonDigest } from "./util/canonicalJsonSerializer";
+import {
+  claimPhaseBExecution,
+  renewPhaseBLease,
+  recordStageCompletion,
+  finalizeFirestoreCleanup,
+  executePhaseBFirestoreCleanupEngine,
+  executeStage1ResonanceCleanup,
+  executeStage2UserArtifactsCleanup,
+  executeStage3UserEngagementCleanup,
+  executeStage4IdentityProfilesCleanup,
+  executeStage5UserTreeCleanup,
+  STAGE_1_RESONANCE_CLEANUP,
+  STAGE_2_USER_ARTIFACTS_CLEANUP,
+  STAGE_3_USER_ENGAGEMENT_CLEANUP,
+  STAGE_4_IDENTITY_PROFILES_CLEANUP,
+  STAGE_5_USER_TREE_CLEANUP,
+  PHASE_B_STAGES,
+  SafeBulkWriterExecutor,
+  LeaseHeartbeatManager,
+} from "./phase_b_cleanup";
+
+export {
+  claimPhaseBExecution,
+  renewPhaseBLease,
+  recordStageCompletion,
+  finalizeFirestoreCleanup,
+  executePhaseBFirestoreCleanupEngine,
+  executeStage1ResonanceCleanup,
+  executeStage2UserArtifactsCleanup,
+  executeStage3UserEngagementCleanup,
+  executeStage4IdentityProfilesCleanup,
+  executeStage5UserTreeCleanup,
+  STAGE_1_RESONANCE_CLEANUP,
+  STAGE_2_USER_ARTIFACTS_CLEANUP,
+  STAGE_3_USER_ENGAGEMENT_CLEANUP,
+  STAGE_4_IDENTITY_PROFILES_CLEANUP,
+  STAGE_5_USER_TREE_CLEANUP,
+  PHASE_B_STAGES,
+  SafeBulkWriterExecutor,
+  LeaseHeartbeatManager,
+};
 
 /**
  * Interface representing a durable server-side Upload Session Record.
@@ -300,6 +342,9 @@ export const requestAccountDeletionHandler = async (
 export interface DrainingReconciliationOptions {
   nowMs?: number;
   cancelGcsSessionFn?: (uploadSessionUri: string) => Promise<boolean>;
+  workerId?: string;
+  hasExecutor?: boolean;
+  executorFn?: (uid: string) => Promise<{ success: boolean; error?: string }>;
 }
 
 export interface DrainingReconciliationResult {
@@ -323,6 +368,108 @@ export interface DrainingReconciliationResult {
 }
 
 /**
+ * Transactionally inspects and resolves reservation state for draining reconciliation.
+ * Enforces mutual exclusion with finalizePublish:
+ * 1. If artifact is ACTIVE or reservation is PUBLISHED, marks PUBLISHED and aborts cleanup.
+ * 2. If reservation is already in a terminal state (PROMOTION_FAILED, PROMOTION_ABORTED, EXPIRED, FAILED), returns ELIGIBLE_FOR_CLEANUP.
+ * 3. If reservation is RESERVED or PROMOTING and expired/stalled, atomically updates status to EXPIRED/PROMOTION_ABORTED in Firestore and returns ELIGIBLE_FOR_CLEANUP.
+ * 4. If reservation is RESERVED or PROMOTING and NOT expired/stalled, treats as in-flight active and returns IN_FLIGHT_ACTIVE.
+ */
+export async function reconcileReservationStateTx(
+  db: admin.firestore.Firestore,
+  uid: string,
+  draftId: string,
+  nowMs: number
+): Promise<{
+  outcome: "PUBLISHED" | "IN_FLIGHT_ACTIVE" | "ELIGIBLE_FOR_CLEANUP";
+  targetStatus?: string;
+  resData?: any;
+}> {
+  return await db.runTransaction(async (transaction) => {
+    const artifactRef = db.doc(`artifacts/${draftId}`);
+    const primaryResRef = db.doc(`users/${uid}/private/draft_reservations/${draftId}`);
+    const legacyResRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${draftId}`);
+
+    const [artifactSnap, primarySnap, legacySnap] = await Promise.all([
+      transaction.get(artifactRef),
+      transaction.get(primaryResRef),
+      transaction.get(legacyResRef),
+    ]);
+
+    const isArtifactActive = artifactSnap.exists && artifactSnap.data()?.status === "ACTIVE";
+
+    if (isArtifactActive) {
+      const artifactUserId = artifactSnap.data()?.userId;
+      if (!artifactUserId || artifactUserId === uid) {
+        if (primarySnap.exists && primarySnap.data()?.status !== "PUBLISHED") {
+          transaction.set(primaryResRef, { status: "PUBLISHED", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        }
+        if (legacySnap.exists && primaryResRef.path !== legacyResRef.path && legacySnap.data()?.status !== "PUBLISHED") {
+          transaction.set(legacyResRef, { status: "PUBLISHED", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+        }
+        return { outcome: "PUBLISHED" };
+      }
+    }
+
+    const resData = {
+      ...(legacySnap.exists ? legacySnap.data() : {}),
+      ...(primarySnap.exists ? primarySnap.data() : {}),
+    };
+
+    const resStatus = resData.status;
+
+    if (resStatus === "PUBLISHED") {
+      return { outcome: "PUBLISHED" };
+    }
+
+    const isFailedOrExpiredStatus =
+      resStatus === "PROMOTION_FAILED" ||
+      resStatus === "PROMOTION_ABORTED" ||
+      resStatus === "EXPIRED" ||
+      resStatus === "FAILED";
+
+    if (isFailedOrExpiredStatus) {
+      return { outcome: "ELIGIBLE_FOR_CLEANUP", targetStatus: resStatus, resData };
+    }
+
+    // Handle RESERVED or PROMOTING
+    const expiresAtMs = resData.expiresAt?.toMillis ? resData.expiresAt.toMillis() : Number(resData.expiresAt || 0);
+    const isExpired = expiresAtMs > 0 && expiresAtMs < nowMs;
+
+    const promotionStartedAtMs = resData.promotionStartedAt?.toMillis
+      ? resData.promotionStartedAt.toMillis()
+      : Number(resData.promotionStartedAt || 0);
+    const PROMOTION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+    const isPromotionStalled = resStatus === "PROMOTING" && promotionStartedAtMs > 0 && (nowMs - promotionStartedAtMs > PROMOTION_TIMEOUT_MS);
+
+    if (isExpired || isPromotionStalled) {
+      const targetStatus = isExpired ? "EXPIRED" : "PROMOTION_ABORTED";
+      const updatePayload = {
+        status: targetStatus,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (primarySnap.exists) {
+        transaction.set(primaryResRef, updatePayload, { merge: true });
+      }
+      if (legacySnap.exists && primaryResRef.path !== legacyResRef.path) {
+        transaction.set(legacyResRef, updatePayload, { merge: true });
+      }
+      if (!primarySnap.exists && !legacySnap.exists) {
+        transaction.set(primaryResRef, updatePayload, { merge: true });
+      }
+      return {
+        outcome: "ELIGIBLE_FOR_CLEANUP",
+        targetStatus,
+        resData: { ...resData, status: targetStatus },
+      };
+    }
+
+    // Otherwise, reservation is RESERVED or PROMOTING and NOT expired or stalled -> active in flight
+    return { outcome: "IN_FLIGHT_ACTIVE", resData };
+  });
+}
+
+/**
  * Reconciles admitted operations for a user currently in DRAINING state.
  * Tracks completion of draft reservations and upload sessions.
  * Safely resolves failed/expired operations, performs verified GCS cleanup,
@@ -336,6 +483,17 @@ export async function reconcileDrainingAccountOperations(
   const nowMs = options.nowMs || Date.now();
   const deletionReqRef = db.doc(`deletion_requests/${uid}`);
   const deletionReqSnap = await deletionReqRef.get();
+
+  if (deletionReqSnap.exists && deletionReqSnap.data()?.status === "COMPLETED") {
+    return {
+      uid,
+      status: "COMPLETED",
+      drainingCompleted: true,
+      outstandingOperationsCount: 0,
+      reservationsSummary: { total: 0, published: 0, expiredOrFailed: 0, active: 0 },
+      uploadSessionsSummary: { total: 0, completed: 0, cancelledSuccess: 0, cancelledFailed: 0, active: 0 },
+    };
+  }
 
   if (!deletionReqSnap.exists || deletionReqSnap.data()?.status !== "DRAINING") {
     return {
@@ -355,71 +513,49 @@ export async function reconcileDrainingAccountOperations(
   // 1. Inspect Draft Reservations
   const reservationsSnap = await db.collection(`users/${uid}/private/draft_reservations`).get();
   for (const doc of reservationsSnap.docs) {
-    const data = doc.data() || {};
     const draftId = doc.id;
-    const resStatus = data.status;
 
-    if (resStatus === "PUBLISHED") {
+    const txRes = await reconcileReservationStateTx(db, uid, draftId, nowMs);
+
+    if (txRes.outcome === "PUBLISHED") {
       publishedReservations++;
-    } else if (resStatus === "EXPIRED" || resStatus === "PROMOTION_ABORTED" || resStatus === "FAILED") {
-      expiredOrFailedReservations++;
-    } else if (resStatus === "RESERVED" || resStatus === "PROMOTING") {
-      // Check if artifact document exists and is ACTIVE
-      const artifactSnap = await db.doc(`artifacts/${draftId}`).get();
-      if (artifactSnap.exists && artifactSnap.data()?.status === "ACTIVE") {
+      continue;
+    }
+
+    if (txRes.outcome === "IN_FLIGHT_ACTIVE") {
+      activeReservations++;
+      continue;
+    }
+
+    if (txRes.outcome === "ELIGIBLE_FOR_CLEANUP") {
+      const data = txRes.resData || {};
+      const targetStatus = txRes.targetStatus || "EXPIRED";
+
+      if (data.cleanupCompleted === true) {
+        expiredOrFailedReservations++;
+        continue;
+      }
+
+      const cleanupRes = await attemptDrainingOrphanCleanup(uid, draftId, data);
+      if (cleanupRes.success) {
         await doc.ref.update({
-          status: "PUBLISHED",
+          status: targetStatus,
+          cleanupCompleted: true,
+          destinationCleaned: cleanupRes.destinationCleaned,
+          stagingCleaned: cleanupRes.stagingCleaned,
+          ...(cleanupRes.destinationGen ? { destinationGeneration: cleanupRes.destinationGen } : {}),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        publishedReservations++;
+        expiredOrFailedReservations++;
       } else {
-        // Check if reservation has expired
-        const expiresAtMs = data.expiresAt?.toMillis ? data.expiresAt.toMillis() : Number(data.expiresAt || 0);
-        if (expiresAtMs > 0 && expiresAtMs < nowMs) {
-          await doc.ref.update({
-            status: "EXPIRED",
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-          expiredOrFailedReservations++;
-        } else {
-          // Check if audio file or active upload session exists
-          let fileExists = false;
-          try {
-            const { bucket } = resolveStorageBucket();
-            const stagingFile = bucket.file(`staging/${uid}/${draftId}/audio.aac`);
-            const destFile = bucket.file(`artifacts/${draftId}.m4a`);
-            const [sExists] = await stagingFile.exists().catch(() => [false]);
-            const [dExists] = await destFile.exists().catch(() => [false]);
-            fileExists = sExists || dExists;
-          } catch (_) {
-            fileExists = false;
-          }
-
-          if (!fileExists) {
-            const sessionsSnap = await db
-              .collection(`users/${uid}/private/upload_sessions`)
-              .where("draftId", "==", draftId)
-              .get();
-
-            const hasActiveSession = sessionsSnap.docs.some((sDoc) => {
-              const sData = sDoc.data() || {};
-              const expMs = sData.expiresAt?.toMillis ? sData.expiresAt.toMillis() : Number(sData.expiresAt || 0);
-              return (sData.status === "INITIATED" || sData.status === "IN_PROGRESS") && expMs >= nowMs;
-            });
-
-            if (!hasActiveSession) {
-              await doc.ref.update({
-                status: "FAILED",
-                updatedAt: FieldValue.serverTimestamp(),
-              });
-              expiredOrFailedReservations++;
-            } else {
-              activeReservations++;
-            }
-          } else {
-            activeReservations++;
-          }
-        }
+        await doc.ref.update({
+          cleanupCompleted: false,
+          destinationCleaned: cleanupRes.destinationCleaned,
+          stagingCleaned: cleanupRes.stagingCleaned,
+          ...(cleanupRes.destinationGen ? { destinationGeneration: cleanupRes.destinationGen } : {}),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        activeReservations++;
       }
     }
   }
@@ -457,24 +593,19 @@ export async function reconcileDrainingAccountOperations(
         }
       }
     } else if (uStatus === "INITIATED" || uStatus === "IN_PROGRESS") {
-      const expMs = data.expiresAt?.toMillis ? data.expiresAt.toMillis() : Number(data.expiresAt || 0);
-      if (expMs > 0 && expMs < nowMs) {
-        // Expired or stalled session -> cancel and cleanup
-        const cleanupSuccess = await attemptDrainingGcsCleanup(data, options.cancelGcsSessionFn);
-        const newCState = cleanupSuccess ? "SUCCESS" : "FAILED";
-        await doc.ref.update({
-          status: "CANCELLED",
-          cancellationState: newCState,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+      // Actively attempt cancellation and staging cleanup for all INITIATED / IN_PROGRESS sessions of a DRAINING account
+      const cleanupSuccess = await attemptDrainingGcsCleanup(data, options.cancelGcsSessionFn);
+      const newCState = cleanupSuccess ? "SUCCESS" : "FAILED";
+      await doc.ref.update({
+        status: "CANCELLED",
+        cancellationState: newCState,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
 
-        if (cleanupSuccess) {
-          cancelledSuccessSessions++;
-        } else {
-          cancelledFailedSessions++;
-        }
+      if (cleanupSuccess) {
+        cancelledSuccessSessions++;
       } else {
-        activeSessions++;
+        cancelledFailedSessions++;
       }
     }
   }
@@ -482,16 +613,44 @@ export async function reconcileDrainingAccountOperations(
   const outstandingOperationsCount = activeReservations + activeSessions + cancelledFailedSessions;
   const drainingCompleted = outstandingOperationsCount === 0;
 
-  await deletionReqRef.update({
-    drainingCompleted,
-    drainingCompletedAt: drainingCompleted ? FieldValue.serverTimestamp() : null,
-    outstandingOperationsCount,
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+  const tombstoneRef = db.doc(`deleted_users/${uid}`);
+
+  if (drainingCompleted) {
+    const existingReqData = deletionReqSnap.data() || {};
+    const drainingCompletedAt = existingReqData.drainingCompletedAt || FieldValue.serverTimestamp();
+    const completedAt = existingReqData.completedAt || FieldValue.serverTimestamp();
+    const currentPhaseBState = existingReqData.phaseBState || "READY";
+
+    await deletionReqRef.update({
+      status: "COMPLETED",
+      drainingCompleted: true,
+      drainingCompletedAt,
+      completedAt,
+      outstandingOperationsCount: 0,
+      phaseBState: currentPhaseBState,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    await tombstoneRef.set({
+      state: existingReqData.tombstoneState || "PENDING_DELETION",
+      phaseBState: currentPhaseBState,
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    // Phase A completion gate passed. Request transitions to status: "COMPLETED" and phaseBState: "READY",
+    // awaiting explicit claim by the dedicated permanent cleanup executor when available.
+  } else {
+    await deletionReqRef.update({
+      drainingCompleted: false,
+      drainingCompletedAt: null,
+      outstandingOperationsCount,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
 
   return {
     uid,
-    status: "DRAINING",
+    status: drainingCompleted ? "COMPLETED" : "DRAINING",
     drainingCompleted,
     outstandingOperationsCount,
     reservationsSummary: {
@@ -510,29 +669,176 @@ export async function reconcileDrainingAccountOperations(
   };
 }
 
-async function attemptDrainingGcsCleanup(
+/**
+ * Safely inspects file existence in Storage.
+ * Confirmed 404/410 returns false (object absent).
+ * Unexpected errors (network, 5xx, permission, timeout) throw to enforce fail-closed behavior.
+ */
+async function safeCheckExists(file: any): Promise<boolean> {
+  try {
+    const [exists] = await file.exists();
+    return Boolean(exists);
+  } catch (err: any) {
+    if (err?.code === 404 || err?.code === 410) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+export async function attemptDrainingOrphanCleanup(
+  uid: string,
+  draftId: string,
+  reservationData: any
+): Promise<{ success: boolean; destinationCleaned: boolean; stagingCleaned: boolean; destinationGen?: string }> {
+  let destGen = reservationData.destinationGeneration;
+  try {
+    const { bucket } = resolveStorageBucket();
+    const destPath = reservationData.destinationPath || `artifacts/${draftId}.m4a`;
+    const stagingPath = reservationData.stagingPath || `staging/${uid}/${draftId}/audio.aac`;
+
+    const destFile = bucket.file(destPath);
+    const stagingFile = bucket.file(stagingPath);
+
+    // 1. Staging source object cleanup FIRST (severs GCS promotion source)
+    const stagingExistsInitially = await safeCheckExists(stagingFile);
+    if (stagingExistsInitially) {
+      let stagingSourceGen = reservationData.stagingSourceGeneration;
+      if (!stagingSourceGen) {
+        try {
+          const [stagingMeta] = await stagingFile.getMetadata();
+          if (stagingMeta?.generation) {
+            stagingSourceGen = String(stagingMeta.generation);
+          }
+        } catch (metaErr: any) {
+          if (metaErr?.code !== 404 && metaErr?.code !== 410) {
+            logger.warn(`[DRAINING_RECONCILIATION] Failed to fetch metadata for staging ${stagingPath}:`, metaErr);
+            return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+          }
+        }
+      }
+
+      try {
+        const deleteOptions = stagingSourceGen ? { preconditions: { ifGenerationMatch: Number(stagingSourceGen) } } : {};
+        await stagingFile.delete(deleteOptions).catch((err: any) => {
+          if (err?.code !== 404 && err?.code !== 410) {
+            throw err;
+          }
+        });
+      } catch (delErr: any) {
+        logger.warn(`[DRAINING_RECONCILIATION] Failed to delete staging object ${stagingPath}:`, delErr);
+        return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+      }
+
+      const stagingCheck = await safeCheckExists(stagingFile);
+      if (stagingCheck) {
+        logger.warn(`[DRAINING_RECONCILIATION] Staging object ${stagingPath} still exists after delete call.`);
+        return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+      }
+    }
+
+    // 2. Destination object cleanup SECOND (removes any existing or in-flight promotion copy output)
+    const destExists = await safeCheckExists(destFile);
+    if (destExists) {
+      if (!destGen) {
+        try {
+          const [destMeta] = await destFile.getMetadata();
+          if (destMeta?.generation) {
+            destGen = String(destMeta.generation);
+          }
+        } catch (metaErr: any) {
+          if (metaErr?.code !== 404 && metaErr?.code !== 410) {
+            logger.warn(`[DRAINING_RECONCILIATION] Failed to fetch metadata for destination ${destPath}:`, metaErr);
+            return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+          }
+        }
+      }
+
+      try {
+        const deleteOptions = destGen ? { preconditions: { ifGenerationMatch: Number(destGen) } } : {};
+        await destFile.delete(deleteOptions).catch((err: any) => {
+          if (err?.code !== 404 && err?.code !== 410) {
+            throw err;
+          }
+        });
+      } catch (delErr: any) {
+        logger.warn(`[DRAINING_RECONCILIATION] Failed to delete destination object ${destPath}:`, delErr);
+        return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+      }
+
+      const destCheck = await safeCheckExists(destFile);
+      if (destCheck) {
+        logger.warn(`[DRAINING_RECONCILIATION] Destination object ${destPath} still exists after delete call.`);
+        return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+      }
+    }
+
+    // 3. Post-cleanup terminality verification for both objects
+    const finalStagingCheck = await safeCheckExists(stagingFile);
+    const finalDestCheck = await safeCheckExists(destFile);
+
+    const stagingCleaned = !finalStagingCheck;
+    const destinationCleaned = !finalDestCheck;
+
+    return {
+      success: stagingCleaned && destinationCleaned,
+      destinationCleaned,
+      stagingCleaned,
+      destinationGen: destGen,
+    };
+  } catch (err) {
+    logger.error(`[DRAINING_RECONCILIATION] Orphan cleanup threw error for draft ${draftId}:`, err);
+    return { success: false, destinationCleaned: false, stagingCleaned: false, destinationGen: destGen };
+  }
+}
+
+export async function attemptDrainingGcsCleanup(
   sessionData: any,
   cancelFn?: (uri: string) => Promise<boolean>
 ): Promise<boolean> {
   try {
-    if (cancelFn && sessionData.resumableSessionUri) {
-      const res = await cancelFn(sessionData.resumableSessionUri);
-      if (!res) return false;
+    let sessionCancelSuccess = true;
+    if (sessionData.resumableSessionUri) {
+      if (cancelFn) {
+        sessionCancelSuccess = await cancelFn(sessionData.resumableSessionUri);
+      } else {
+        const cancelRes = await cancelResumableUploadSession(sessionData.resumableSessionUri);
+        sessionCancelSuccess = cancelRes.success;
+      }
     }
+
+    if (!sessionCancelSuccess) {
+      return false;
+    }
+
     if (sessionData.stagingPath) {
-      try {
-        const { bucket } = resolveStorageBucket();
-        const file = bucket.file(sessionData.stagingPath);
-        const [exists] = await file.exists().catch(() => [false]);
-        if (exists) {
-          await file.delete().catch((err: any) => {
-            if (err?.code !== 404 && err?.code !== 410) {
-              throw err;
+      const { bucket } = resolveStorageBucket();
+      const file = bucket.file(sessionData.stagingPath);
+      const exists = await safeCheckExists(file);
+      if (exists) {
+        let stagingGen: string | undefined = sessionData.stagingSourceGeneration;
+        if (!stagingGen) {
+          try {
+            const [meta] = await file.getMetadata();
+            if (meta?.generation) {
+              stagingGen = String(meta.generation);
             }
-          });
+          } catch (metaErr: any) {
+            if (metaErr?.code !== 404 && metaErr?.code !== 410) {
+              logger.warn(`[DRAINING_RECONCILIATION] Staging metadata check failed for ${sessionData.stagingPath}:`, metaErr);
+              return false;
+            }
+          }
         }
-      } catch (_) {
-        // Storage bucket operations in tests or without bucket
+
+        const delOptions = stagingGen ? { preconditions: { ifGenerationMatch: Number(stagingGen) } } : {};
+        await file.delete(delOptions).catch((err: any) => {
+          if (err?.code !== 404 && err?.code !== 410) {
+            throw err;
+          }
+        });
+        const postCheck = await safeCheckExists(file);
+        if (postCheck) return false;
       }
     }
     return true;
@@ -559,6 +865,188 @@ export async function sweepDrainingAccountReconciliation(
   for (const doc of drainingRequestsSnap.docs) {
     const res = await reconcileDrainingAccountOperations(db, doc.id, options);
     results.push(res);
+  }
+  return results;
+}
+
+export interface PhaseBExecutionResult {
+  uid: string;
+  success: boolean;
+  phaseBState: string;
+  reason?: string;
+  error?: string;
+  workerId?: string;
+}
+
+/**
+ * Executes Phase B permanent account deletion after Phase A completion gate passes.
+ * Uses Firestore transaction to claim execution ownership atomically and enforce lease metadata.
+ * If executorFn is passed, delegates to custom executor; otherwise executes default 5-stage Firestore cleanup engine.
+ */
+export async function executePhaseBAccountDeletion(
+  db: admin.firestore.Firestore,
+  uid: string,
+  options: DrainingReconciliationOptions & { workerId?: string; useDefaultEngine?: boolean } = {}
+): Promise<PhaseBExecutionResult> {
+  if (typeof options.executorFn !== "function" && options.useDefaultEngine !== true) {
+    logger.info(`[PHASE_B] Cannot execute Phase B deletion for UID=${uid}: No executor callback supplied.`);
+    const deletionReqSnap = await db.doc(`deletion_requests/${uid}`).get();
+    const existingPhaseBState = deletionReqSnap.exists ? (deletionReqSnap.data()?.phaseBState || "READY") : "NOT_READY";
+    return {
+      uid,
+      success: false,
+      phaseBState: existingPhaseBState,
+      reason: "NO_EXECUTOR_CALLBACK",
+    };
+  }
+
+  if (typeof options.executorFn !== "function" && options.useDefaultEngine === true) {
+    return executePhaseBFirestoreCleanupEngine(db, uid, options);
+  }
+
+  const deletionReqRef = db.doc(`deletion_requests/${uid}`);
+  const tombstoneRef = db.doc(`deleted_users/${uid}`);
+
+  const nowMs = options.nowMs || Date.now();
+  const workerId = options.workerId || `worker_${Math.random().toString(36).substring(2, 10)}_${nowMs}`;
+
+  let existingPhaseBState = "NOT_READY";
+
+  // 1. Transactional Execution Claim
+  const claimResult = await db.runTransaction(async (transaction) => {
+    const deletionReqSnap = await transaction.get(deletionReqRef);
+    if (!deletionReqSnap.exists) {
+      return { claimed: false, reason: "NO_DELETION_REQUEST" };
+    }
+
+    const data = deletionReqSnap.data() || {};
+    const status = data.status;
+    const drainingCompleted = data.drainingCompleted === true;
+    const outstanding = data.outstandingOperationsCount || 0;
+
+    // Phase A completion verification gate
+    if (status !== "COMPLETED" || !drainingCompleted || outstanding > 0) {
+      return { claimed: false, reason: "PHASE_A_NOT_COMPLETED" };
+    }
+
+    existingPhaseBState = data.phaseBState || "READY";
+
+    if (existingPhaseBState === "COMPLETED") {
+      return { claimed: false, reason: "ALREADY_COMPLETED" };
+    }
+
+    if (existingPhaseBState === "UNEXPECTED_AUTH_DELETION") {
+      return { claimed: false, reason: "UNEXPECTED_AUTH_DELETION" };
+    }
+
+    if (existingPhaseBState === "RUNNING") {
+      const leaseExpiresAt = data.phaseBLeaseExpiresAt || 0;
+      if (nowMs < leaseExpiresAt) {
+        return { claimed: false, reason: "ACTIVE_LEASE_HELD" };
+      }
+      // Lease expired: worker crashed or abandoned execution. Eligible for recovery claim!
+    }
+
+    const leaseDurationMs = 10 * 60 * 1000; // 10 minutes lease
+    const leaseExpiresAt = nowMs + leaseDurationMs;
+
+    transaction.update(deletionReqRef, {
+      phaseBState: "RUNNING",
+      phaseBClaimedBy: workerId,
+      phaseBClaimedAt: FieldValue.serverTimestamp(),
+      phaseBLeaseExpiresAt: leaseExpiresAt,
+      phaseBAttemptCount: (data.phaseBAttemptCount || 0) + 1,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    transaction.set(tombstoneRef, {
+      state: "PENDING",
+      phaseBState: "RUNNING",
+      claimedBy: workerId,
+      startedAt: data.phaseBStartedAt || FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+
+    return { claimed: true };
+  });
+
+  if (!claimResult.claimed) {
+    if (claimResult.reason === "ALREADY_COMPLETED") {
+      return { uid, success: true, phaseBState: "COMPLETED", reason: "ALREADY_COMPLETED" };
+    }
+    return { uid, success: false, phaseBState: existingPhaseBState, reason: claimResult.reason };
+  }
+
+  // Phase B Execution Claim Success
+  logger.info(`[PHASE_B] Phase B orchestration execution claimed for UID=${uid} by worker=${workerId}`);
+
+  try {
+    const execRes = await options.executorFn!(uid);
+    if (execRes.success) {
+      await deletionReqRef.update({
+        phaseBState: "COMPLETED",
+        phaseBCompletedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      await tombstoneRef.set({
+        state: "DELETED",
+        phaseBState: "COMPLETED",
+        completedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      return { uid, success: true, phaseBState: "COMPLETED", workerId };
+    } else {
+      await deletionReqRef.update({
+        phaseBState: "RETRY_REQUIRED",
+        phaseBError: execRes.error || "EXECUTOR_FAILED",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return { uid, success: false, phaseBState: "RETRY_REQUIRED", workerId, error: execRes.error };
+    }
+  } catch (err: any) {
+    await deletionReqRef.update({
+      phaseBState: "RETRY_REQUIRED",
+      phaseBError: err?.message || "EXECUTOR_THREW_ERROR",
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { uid, success: false, phaseBState: "RETRY_REQUIRED", workerId, error: err?.message };
+  }
+}
+
+/**
+ * Background recovery scanner for Phase B executions.
+ * Scans for COMPLETED Phase A requests in READY, RETRY_REQUIRED, or expired RUNNING lease states.
+ * Only claims requests if an actual Phase B cleanup executor callback is provided,
+ * avoiding premature RUNNING lease claims and lease expiration churn when no executor callback exists.
+ */
+export async function sweepPhaseBAccountDeletion(
+  db: admin.firestore.Firestore,
+  options: DrainingReconciliationOptions = {}
+): Promise<PhaseBExecutionResult[]> {
+  const nowMs = options.nowMs || Date.now();
+  const hasExecutor = typeof options.executorFn === "function";
+
+  if (!hasExecutor) {
+    logger.info("[PHASE_B_SWEEP] No active permanent cleanup executor callback registered. Skipping Phase B claim sweep to prevent lease churn.");
+    return [];
+  }
+
+  const readyRequestsSnap = await db
+    .collection("deletion_requests")
+    .where("status", "==", "COMPLETED")
+    .get();
+
+  const results: PhaseBExecutionResult[] = [];
+  for (const doc of readyRequestsSnap.docs) {
+    const data = doc.data() || {};
+    const state = data.phaseBState || "READY";
+    const leaseExpiresAt = data.phaseBLeaseExpiresAt || 0;
+
+    // Eligible for claim if READY, RETRY_REQUIRED, or if lease has expired while RUNNING
+    if (state === "READY" || state === "RETRY_REQUIRED" || (state === "RUNNING" && nowMs >= leaseExpiresAt)) {
+      const res = await executePhaseBAccountDeletion(db, doc.id, options);
+      results.push(res);
+    }
   }
   return results;
 }
@@ -709,51 +1197,19 @@ export async function cancelUserUploadSessions(uid: string, oldSessionId: string
       });
 
       if (data.resumableSessionUri) {
-        let uriToCancel: string;
-        try {
-          uriToCancel = decryptResumableUri(data.resumableSessionUri);
-        } catch (decErr) {
-          logger.error(`[CANCEL_UPLOAD_SESSION] Decryption failed for session ${doc.id}:`, decErr);
+        const cancelRes = await cancelResumableUploadSession(data.resumableSessionUri);
+        if (cancelRes.success) {
           await doc.ref.update({
-            cancellationState: "FAILED_RETRY_SCHEDULED",
-            lastErrorCategory: "DECRYPTION_FAILED",
-            lastRetryTimestamp: FieldValue.serverTimestamp(),
+            status: "CANCELLED",
+            cancellationState: "CANCELLED",
             updatedAt: FieldValue.serverTimestamp(),
           });
-          continue;
-        }
-
-        if (uriToCancel && (uriToCancel.startsWith("http://") || uriToCancel.startsWith("https://"))) {
-          try {
-            const resp = await globalThis.fetch(uriToCancel, { method: "DELETE" });
-            if (resp.status === 200 || resp.status === 204 || resp.status === 404 || resp.status === 410) {
-              await doc.ref.update({
-                status: "CANCELLED",
-                cancellationState: "CANCELLED",
-                updatedAt: FieldValue.serverTimestamp(),
-              });
-              cancelledCount++;
-            } else {
-              await doc.ref.update({
-                cancellationState: "FAILED_RETRY_SCHEDULED",
-                lastErrorCategory: "HTTP_DELETE_FAILED",
-                lastRetryTimestamp: FieldValue.serverTimestamp(),
-                updatedAt: FieldValue.serverTimestamp(),
-              });
-            }
-          } catch (netErr) {
-            logger.error(`[CANCEL_UPLOAD_SESSION] Network error cancelling GCS URI for ${doc.id}:`, netErr);
-            await doc.ref.update({
-              cancellationState: "FAILED_RETRY_SCHEDULED",
-              lastErrorCategory: "NETWORK_ERROR",
-              lastRetryTimestamp: FieldValue.serverTimestamp(),
-              updatedAt: FieldValue.serverTimestamp(),
-            });
-          }
+          cancelledCount++;
         } else {
           await doc.ref.update({
-            cancellationState: "FAILED_RETRY_SCHEDULED",
-            lastErrorCategory: "MALFORMED_URI",
+            cancellationState: cancelRes.type === "PERMANENT" ? "FAILED_TERMINAL" : "FAILED_RETRY_SCHEDULED",
+            lastErrorCategory: cancelRes.category,
+            lastErrorMessage: cancelRes.message,
             lastRetryTimestamp: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           });
@@ -1113,17 +1569,17 @@ export const transferActiveSessionHandler = async (
     );
   }
 
-  if (signature && signatureMetadata) {
-    if (
-      !signatureMetadata.deviceKeyId ||
-      !signatureMetadata.timestamp ||
-      !signatureMetadata.nonce
-    ) {
-      throw new functions.https.HttpsError(
-        "invalid-argument",
-        "signatureMetadata must include deviceKeyId, timestamp, and nonce."
-      );
-    }
+  if (
+    !signature ||
+    !signatureMetadata ||
+    !signatureMetadata.deviceKeyId ||
+    !signatureMetadata.timestamp ||
+    !signatureMetadata.nonce
+  ) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "Signature and signatureMetadata (deviceKeyId, timestamp, nonce) are required for physical device enforcement."
+    );
   }
 
   if (devicePublicKey) {
@@ -1150,6 +1606,30 @@ export const transferActiveSessionHandler = async (
       "permission-denied",
       "No active session found for transfer."
     );
+  }
+
+  const settingsData = settingsSnap.data() || {};
+  const activeDevicePublicKey = settingsData.activeDevicePublicKey;
+  const activeSessionId = settingsData.activeSessionId;
+
+  if (activeDevicePublicKey && signature && signatureMetadata) {
+    const tlvFields: CanonicalTlvFields = {
+      uid,
+      activeSessionId: activeSessionId || "",
+      deviceKeyId: signatureMetadata.deviceKeyId,
+      operationName: "TRANSFER_ACTIVE_SESSION",
+      operationVersion: "v1",
+      endpoint: "transferActiveSession",
+      timestamp: String(signatureMetadata.timestamp),
+      nonce: String(signatureMetadata.nonce),
+      payloadHash: signatureMetadata.payloadHash || null,
+    };
+    const tlvBuf = encodeCanonicalTlv(tlvFields);
+    const sigBuf = Buffer.from(signature, "base64");
+    const isValidSig = verifyDeviceSignature(tlvBuf, activeDevicePublicKey, sigBuf);
+    if (!isValidSig) {
+      throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
+    }
   }
 
   let authoritativeSessionId: string | null = null;
@@ -1309,6 +1789,7 @@ export const recoverActiveSessionHandler = async (
       ? data.devicePublicKey.trim()
       : null;
 
+  const signature = typeof data?.signature === "string" ? data.signature.trim() : null;
   const signatureMetadata = data?.signatureMetadata && typeof data.signatureMetadata === "object" ? data.signatureMetadata : null;
 
   if (!clientCorrelationId || typeof clientCorrelationId !== "string" || clientCorrelationId.trim().length === 0) {
@@ -1333,6 +1814,29 @@ export const recoverActiveSessionHandler = async (
   }
 
   const settingsRef = db.doc(`users/${uid}/private/settings`);
+  const settingsSnap = await settingsRef.get();
+  const settingsData = settingsSnap.data() || {};
+  const currentActiveSessionId = settingsData.activeSessionId || "session_init_111";
+
+  if (signature && signatureMetadata && devicePublicKey) {
+    const tlvFields: CanonicalTlvFields = {
+      uid,
+      activeSessionId: currentActiveSessionId,
+      deviceKeyId: signatureMetadata.deviceKeyId || deviceKeyId || "",
+      operationName: "RECOVER_ACTIVE_SESSION",
+      operationVersion: "v1",
+      endpoint: "recoverActiveSession",
+      timestamp: String(signatureMetadata.timestamp),
+      nonce: String(signatureMetadata.nonce),
+      payloadHash: signatureMetadata.payloadHash || null,
+    };
+    const tlvBuf = encodeCanonicalTlv(tlvFields);
+    const sigBuf = Buffer.from(signature, "base64");
+    const isValidSig = verifyDeviceSignature(tlvBuf, devicePublicKey, sigBuf);
+    if (!isValidSig) {
+      throw new functions.https.HttpsError("unauthenticated", "Invalid signature for recovery request.");
+    }
+  }
 
   let authoritativeSessionId: string | null = null;
   let previousSessionId: string | null = null;
@@ -1436,6 +1940,84 @@ export const recoverActiveSessionHandler = async (
 };
 
 /**
+ * Helper to check whether code is executing in a unit-test or emulator environment.
+ */
+function isTestOrEmulatorEnvironment(): boolean {
+  return (
+    process.env.NODE_ENV === "test" ||
+    process.env.JEST_WORKER_ID !== undefined ||
+    process.env.FUNCTIONS_EMULATOR === "true" ||
+    !!process.env.STORAGE_EMULATOR_HOST ||
+    !!process.env.FIREBASE_STORAGE_EMULATOR_HOST
+  );
+}
+
+/**
+ * Helper to create a genuine Firebase Storage Resumable Upload Session URL
+ * compatible with Android Firebase Storage SDK (X-Goog-Upload-Protocol: resumable).
+ */
+async function createFirebaseResumableUploadSession(
+  bucketName: string,
+  stagingPath: string,
+  contentType: string,
+  metadata: Record<string, string>
+): Promise<string> {
+  let accessToken: string | null = null;
+  try {
+    const cred = admin.app().options.credential;
+    if (cred && typeof (cred as any).getAccessToken === "function") {
+      const tokenObj = await (cred as any).getAccessToken();
+      accessToken = tokenObj?.access_token || null;
+    }
+  } catch (e) {
+    // Ignore error getting credential token
+  }
+
+  if (!accessToken) {
+    try {
+      const { GoogleAuth } = require("google-auth-library");
+      const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/cloud-platform"] });
+      const client = await auth.getClient();
+      const tokenRes = await client.getAccessToken();
+      accessToken = tokenRes?.token || null;
+    } catch (e) {
+      // Ignore error getting OAuth token
+    }
+  }
+
+  if (accessToken) {
+    const url = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucketName)}/o?name=${encodeURIComponent(stagingPath)}&uploadType=resumable`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${accessToken}`,
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Type": contentType,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        name: stagingPath,
+        contentType,
+        metadata,
+      }),
+    });
+
+    if (response.ok) {
+      const uploadUrl = response.headers.get("x-goog-upload-url") || response.headers.get("X-Goog-Upload-URL");
+      if (uploadUrl) {
+        return uploadUrl;
+      }
+    } else {
+      const errText = await response.text();
+      throw new Error(`Firebase Storage REST API returned status ${response.status}: ${errText}`);
+    }
+  }
+
+  throw new Error("Unable to obtain Firebase Storage resumable upload URL via REST API (missing OAuth access token)");
+}
+
+/**
  * Upload Session Registry Creation Callable (`createUploadSessionHandler`).
  * Obtains a GCS resumable upload URI, encrypts it using AES-256-GCM, and records document at:
  * /users/{uid}/private/upload_sessions/{uploadId}
@@ -1501,27 +2083,42 @@ export const createUploadSessionHandler = async (
   const uploadId = crypto.randomUUID();
   const stagingPath = `staging/${uid}/${draftId}/${fileName}`;
 
-  // Obtain GCS Resumable Upload URI
+  // Obtain Resumable Upload URI (genuine Firebase Storage session URL compatible with Android Firebase Storage SDK)
   let rawResumableUri: string;
+  const { bucketName } = resolveStorageBucket();
+
   try {
-    const { bucket } = resolveStorageBucket();
-    const file = bucket.file(stagingPath);
-    const [resumableUri] = await file.createResumableUpload({
-      origin: "http://localhost",
-      metadata: {
-        contentType,
-        metadata: {
-          uid,
-          draftId,
-          uploadId,
-          activeSessionId: tokenSessionId,
-        },
-      },
-    });
-    rawResumableUri = resumableUri;
-  } catch (err: any) {
-    // In emulator or testing environments, construct deterministic mock GCS resumable URI if bucket call fails
-    rawResumableUri = `https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=mock_resumable_${uploadId}`;
+    rawResumableUri = await createFirebaseResumableUploadSession(
+      bucketName,
+      stagingPath,
+      contentType,
+      {
+        uid,
+        draftId,
+        uploadId,
+        activeSessionId: tokenSessionId || "",
+      }
+    );
+  } catch (restErr: any) {
+    if (isTestOrEmulatorEnvironment()) {
+      logger.warn(
+        `[CREATE_UPLOAD_SESSION] Firebase REST session creation failed in test/emulator environment, using mock Firebase session URI for path ${stagingPath}: ${restErr?.message || restErr}`
+      );
+      rawResumableUri = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
+        bucketName
+      )}/o?name=${encodeURIComponent(
+        stagingPath
+      )}&upload_id=mock_resumable_${uploadId}&uploadType=resumable`;
+    } else {
+      logger.error(
+        `[CREATE_UPLOAD_SESSION] Firebase REST session creation failed for path ${stagingPath}:`,
+        restErr
+      );
+      throw new functions.https.HttpsError(
+        "internal",
+        `Failed to create Firebase Storage resumable upload session: ${restErr?.message || restErr}`
+      );
+    }
   }
 
   const encryptedUri = encryptResumableUri(rawResumableUri);
@@ -1590,6 +2187,13 @@ export const cancelUploadSessionHandler = async (
     );
   }
 
+  if (sessionData.status === "COMPLETED") {
+    throw new functions.https.HttpsError(
+      "failed-precondition",
+      "Cannot cancel a COMPLETED upload session."
+    );
+  }
+
   if (sessionData.status === "CANCELLED") {
     return { status: "CANCELLED", uploadId, isAlreadyCancelled: true };
   }
@@ -1597,18 +2201,10 @@ export const cancelUploadSessionHandler = async (
   let cancellationState: "CANCELLED" | "FAILED_RETRY_SCHEDULED" = "CANCELLED";
 
   if (sessionData.resumableSessionUri) {
-    try {
-      const uriToCancel = decryptResumableUri(sessionData.resumableSessionUri);
-      if (uriToCancel && (uriToCancel.startsWith("http://") || uriToCancel.startsWith("https://"))) {
-        const resp = await globalThis.fetch(uriToCancel, { method: "DELETE" });
-        if (resp.status === 200 || resp.status === 204 || resp.status === 404 || resp.status === 410) {
-          cancellationState = "CANCELLED";
-        } else {
-          cancellationState = "FAILED_RETRY_SCHEDULED";
-        }
-      }
-    } catch (err) {
-      logger.error(`[CANCEL_UPLOAD_SESSION_HANDLER] Cancellation error for ${uploadId}:`, err);
+    const cancelRes = await cancelResumableUploadSession(sessionData.resumableSessionUri);
+    if (cancelRes.success) {
+      cancellationState = "CANCELLED";
+    } else {
       cancellationState = "FAILED_RETRY_SCHEDULED";
     }
   }

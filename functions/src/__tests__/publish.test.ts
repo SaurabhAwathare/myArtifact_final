@@ -963,7 +963,9 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
         const wrapped = testEnv.wrap(myFunctions.finalizePublish);
 
         // Case 1: String type
+        mockFirestoreDocs.delete("users/user123/private/draft_reservations/art_ep_test");
         mockFirestoreDocs.set("users/user123/private/published_artifacts/artifacts/art_ep_test", {
+          status: "RESERVED",
           episodeNumber: "11",
         });
 
@@ -972,7 +974,9 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
         ).rejects.toThrow("Reservation document missing authoritative episodeNumber");
 
         // Case 2: Negative number
+        mockFirestoreDocs.delete("users/user123/private/draft_reservations/art_ep_test");
         mockFirestoreDocs.set("users/user123/private/published_artifacts/artifacts/art_ep_test", {
+          status: "RESERVED",
           episodeNumber: -1,
         });
 
@@ -981,7 +985,9 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
         ).rejects.toThrow("Reservation document missing authoritative episodeNumber");
 
         // Case 3: Null value
+        mockFirestoreDocs.delete("users/user123/private/draft_reservations/art_ep_test");
         mockFirestoreDocs.set("users/user123/private/published_artifacts/artifacts/art_ep_test", {
+          status: "RESERVED",
           episodeNumber: null,
         });
 
