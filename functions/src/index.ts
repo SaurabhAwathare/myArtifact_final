@@ -17,6 +17,10 @@ import {
   createUploadSessionHandler,
   cancelUploadSessionHandler,
   assertActiveSession,
+  requestAccountDeletionHandler,
+  isAccountDrainingOrDeleted,
+  reconcileDrainingAccountOperations,
+  sweepDrainingAccountReconciliation,
 } from "./session";
 import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
@@ -27,7 +31,7 @@ import { aggregatePlayEventTx } from "./play_aggregation";
 import { aggregateSavedArtifactTx } from "./saved_aggregation";
 import { runPlayReconciliationScanner } from "./play_reconciliation_scanner";
 import { retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth } from "./recovery_scanner";
-export { resolveStorageBucket, runPlayReconciliationScanner, retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth };
+export { resolveStorageBucket, runPlayReconciliationScanner, retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth, reconcileDrainingAccountOperations, sweepDrainingAccountReconciliation };
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -4270,6 +4274,12 @@ export const reserveEpisode = functions.runWith({ enforceAppCheck: true }).https
 
   const db = admin.firestore();
 
+  const isDraining = await isAccountDrainingOrDeleted(db, uid);
+  if (isDraining) {
+    logger.warn(`[RESERVE_EPISODE] Blocked reserveEpisode for draft ${cleanDraftId} under user ${uid} because account is in DRAINING state.`);
+    throw new functions.https.HttpsError("failed-precondition", "Account deletion in progress. Episode reservation is blocked.");
+  }
+
   const publishingEnabled = await checkPublishingEnabled(db);
   if (!publishingEnabled) {
     logger.warn(`[RESERVE_EPISODE] Blocked reserveEpisode for draft ${cleanDraftId} under user ${uid} because publishing is paused.`);
@@ -4466,6 +4476,20 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
   }
   const cleanDraftId = draftId.trim();
 
+  const db = admin.firestore();
+
+  const isDraining = await isAccountDrainingOrDeleted(db, uid);
+  const draftRef = db.doc(`users/${uid}/private/draft_reservations/${cleanDraftId}`);
+  const draftSnap = await draftRef.get();
+
+  if (isDraining) {
+    if (!draftSnap.exists || draftSnap.data()?.status !== "RESERVED" || draftSnap.data()?.uid !== uid) {
+      logger.warn(`[PREPARE_PUBLISH] Blocked preparePublish for unadmitted draft ${cleanDraftId} under user ${uid} because account is in DRAINING state.`);
+      throw new functions.https.HttpsError("failed-precondition", "Account deletion in progress. New publishing requests are blocked.");
+    }
+    logger.info(`[PREPARE_PUBLISH] Allowing preparePublish for previously admitted draft ${cleanDraftId} under draining user ${uid}.`);
+  }
+
   const verifiedNonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
   // Validate title and emotions if provided
@@ -4509,8 +4533,6 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
     }
     metadataDigest = computeMetadataDigest(cleanTitle, cleanEmotions);
   }
-
-  const db = admin.firestore();
 
   const publishingEnabled = await checkPublishingEnabled(db);
   if (!publishingEnabled) {
@@ -5643,6 +5665,11 @@ export const createUploadSession = functions.runWith({ enforceAppCheck: true }).
  * Upload Session Cancellation Callable Function.
  */
 export const cancelUploadSession = functions.runWith({ enforceAppCheck: true }).https.onCall(cancelUploadSessionHandler);
+
+/**
+ * Durable Account Deletion Request Callable Function (Phase A).
+ */
+export const requestAccountDeletion = functions.runWith({ enforceAppCheck: true }).https.onCall(requestAccountDeletionHandler);
 
 /**
  * Authoritatively dispatches critical moderation push notifications to authorized admins.

@@ -139,6 +139,34 @@ class ArtifactPublishingRepository @Inject constructor(
                 )
 
                 try {
+                    if (currentSessionUri == null) {
+                        try {
+                            val data = mapOf(
+                                "draftId" to workingDraft.id,
+                                "fileName" to "audio.aac",
+                                "contentType" to "audio/x-m4a"
+                            )
+                            val res = functions.getHttpsCallable("createUploadSession").call(data).await()
+                            val resultMap = res.data as? Map<*, *>
+                            val uploadUrl = resultMap?.get("uploadUrl") as? String
+                            if (!uploadUrl.isNullOrBlank()) {
+                                draftRepository.get().updateUploadProgress(workingDraft.id, 0, workingDraft.totalBytes, uploadUrl)
+                                currentSessionUri = uploadUrl
+                            }
+                        } catch (e: Exception) {
+                            diagnosticLogger.warn(
+                                DiagnosticCategory.STORAGE,
+                                "CREATE_UPLOAD_SESSION_CALLABLE_FAILED",
+                                mapOf(LogKeys.DRAFT_ID to workingDraft.id),
+                                e
+                            )
+                            if (e is com.google.firebase.functions.FirebaseFunctionsException &&
+                                e.code == com.google.firebase.functions.FirebaseFunctionsException.Code.FAILED_PRECONDITION) {
+                                throw e
+                            }
+                        }
+                    }
+
                     val uploadTask = if (currentSessionUri != null) {
                         fileRef.putFile(tempFile.toUri(), metadata, currentSessionUri.toUri())
                     } else {

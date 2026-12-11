@@ -42,9 +42,28 @@ class UserSessionManager @Inject constructor(
         val PENDING_FIRST_DEVICE_CLAIM_UID = stringPreferencesKey("pending_first_device_claim_uid")
         val PENDING_FIRST_DEVICE_CLAIM_CORRELATION_ID = stringPreferencesKey("pending_first_device_claim_correlation_id")
         val PENDING_FIRST_DEVICE_CLAIM_DEVICE_NAME = stringPreferencesKey("pending_first_device_claim_device_name")
+        val DELETION_REQUEST_STATUS = stringPreferencesKey("deletion_request_status")
+        val DELETION_REQUESTED_AT = longPreferencesKey("deletion_requested_at")
     }
 
     internal val rawPreferences: Flow<Preferences> = dataStore.data
+
+    val deletionRequestStatus: Flow<String?> = dataStore.data
+        .map { preferences -> preferences[PreferencesKeys.DELETION_REQUEST_STATUS] }
+
+    suspend fun setDeletionRequestStatus(status: String?, requestedAtMs: Long? = null) {
+        dataStore.edit { preferences ->
+            if (status == null) {
+                preferences.remove(PreferencesKeys.DELETION_REQUEST_STATUS)
+                preferences.remove(PreferencesKeys.DELETION_REQUESTED_AT)
+            } else {
+                preferences[PreferencesKeys.DELETION_REQUEST_STATUS] = status
+                if (requestedAtMs != null) {
+                    preferences[PreferencesKeys.DELETION_REQUESTED_AT] = requestedAtMs
+                }
+            }
+        }
+    }
 
     /**
      * Exposes the local active session ID assigned to this device.

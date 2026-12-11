@@ -12,6 +12,7 @@ import com.saurabh.artifact.security.UploadGuard
 import com.saurabh.artifact.repository.AuthRepository
 import com.saurabh.artifact.domain.auth.SessionConstants
 import com.saurabh.artifact.worker.PublishingWorker
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -30,7 +31,8 @@ class PublishingOrchestrator @Inject constructor(
     private val connectivityObserver: com.saurabh.artifact.util.ConnectivityObserver,
     private val uploadGuard: UploadGuard,
     private val authRepository: AuthRepository,
-    private val workManager: WorkManager
+    private val workManager: WorkManager,
+    private val userSessionManager: Lazy<com.saurabh.artifact.data.local.UserSessionManager>? = null
 ) {
 
     suspend fun startProcessing(draftId: String) = withContext(Dispatchers.IO) {
@@ -96,6 +98,12 @@ class PublishingOrchestrator @Inject constructor(
 
 
     suspend fun approvePublishing(draftId: String): Result<PublishingResult> = withContext(Dispatchers.IO) {
+        val deletionStatus = userSessionManager?.get()?.rawPreferences?.firstOrNull()?.get(com.saurabh.artifact.data.local.UserSessionManager.PreferencesKeys.DELETION_REQUEST_STATUS)
+        if (deletionStatus == "DRAINING" || deletionStatus == "COMPLETED" || deletionStatus == "DELETED") {
+            Log.w("PublishingOrchestrator", "Blocked approvePublishing for draft $draftId because account deletion is in progress ($deletionStatus).")
+            return@withContext Result.failure(Exception("Account deletion in progress. New publishing is blocked."))
+        }
+
         var draft = draftRepository.getDraft(draftId).getOrNull() ?: return@withContext Result.failure(Exception("Draft not found"))
 
         // 1. Check if already publishing to avoid double enqueuing

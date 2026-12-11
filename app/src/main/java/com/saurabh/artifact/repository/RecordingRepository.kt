@@ -79,6 +79,16 @@ class RecordingRepository @Inject constructor(
             val currentUserId = userRepository.getCurrentUserId() 
                 ?: return@withContext Result.failure(AppError.Unauthenticated())
 
+            val deletionStatus = userSessionManager.rawPreferences.firstOrNull()?.get(UserSessionManager.PreferencesKeys.DELETION_REQUEST_STATUS)
+            if (deletionStatus == "DRAINING" || deletionStatus == "COMPLETED" || deletionStatus == "DELETED") {
+                diagnosticLogger.warn(
+                    DiagnosticCategory.RECORDER,
+                    "CREATE_DRAFT_REJECTED_DRAINING",
+                    mapOf("id" to id, "status" to deletionStatus)
+                )
+                return@withContext Result.failure(Exception("Account deletion in progress. Recording and draft creation are disabled."))
+            }
+
             val draft = ArtifactDraftEntity(
                 id = id,
                 userId = currentUserId,
