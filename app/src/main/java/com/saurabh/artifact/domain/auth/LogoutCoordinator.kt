@@ -247,7 +247,7 @@ class LogoutCoordinator @Inject constructor(
      */
     suspend fun endAccountDeletion(targetUid: String) {
         if (targetUid.isBlank() || targetUid == "UNKNOWN") return
-        withContext(NonCancellable) {
+        withContext(NonCancellable + Dispatchers.Unconfined) {
             var completed = false
             stateMutex.withLock {
                 val existing = activeAccountDeletions[targetUid] ?: return@withLock

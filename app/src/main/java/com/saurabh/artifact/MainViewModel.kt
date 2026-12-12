@@ -415,17 +415,21 @@ class MainViewModel @Inject constructor(
                             }
 
                             if (deletionOwned) {
-                                val postWaitUid = authRepository.currentUser.value?.uid
+                                val pendingMarkerUid = maintenanceRepository.getPendingDeletionUid()
+                                val currentAuthUid = authRepository.currentUser.value?.uid
                                 val isPostAuthIncomplete = logoutCoordinator.hasIncompletePostAuthDeletion(targetUid)
 
-                                if (postWaitUid != null && postWaitUid != targetUid) {
+                                if (currentAuthUid != null && currentAuthUid != targetUid) {
                                     // Account switched while deletion was active
                                     shouldTransitionToLogin = false
-                                } else if (postWaitUid == null && isPostAuthIncomplete) {
-                                    // Auth deletion succeeded, local cleanup failed -> keep marker and UI state
+                                } else if (pendingMarkerUid == null) {
+                                    // Account deletion and local cleanup completed successfully
+                                    shouldTransitionToLogin = true
+                                } else if (isPostAuthIncomplete) {
+                                    // Deletion cleanup incomplete -> preserve state for recovery
                                     shouldTransitionToLogin = false
-                                } else if (postWaitUid != null) {
-                                    // Deletion failed before user.delete() and session is revoked -> proceed with normal revocation cleanup
+                                } else {
+                                    // Deletion failed before completion and session is revoked -> proceed with revocation cleanup
                                     val key = CleanupEventKey(
                                         targetUid = targetUid,
                                         sessionInstanceId = resolvedSessionId
