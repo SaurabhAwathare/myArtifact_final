@@ -196,25 +196,21 @@ describe("Storage Bucket Isolation & Resolution Tests", () => {
   });
 
   describe("resolveStorageBucket Unit Tests", () => {
-    it("1. Production bucket resolution: correctly resolves production bucket name when GCLOUD_PROJECT=myartifact-555e3", () => {
-      process.env.GCLOUD_PROJECT = "myartifact-555e3";
-
-      const { bucketName } = resolveStorageBucket();
-      expect(bucketName).toBe("myartifact-555e3.firebasestorage.app");
-    });
-
-    it("2. Staging bucket resolution: correctly resolves staging bucket name when GCLOUD_PROJECT=myartifact-staging", () => {
+    it("1. Correct staging bucket accepted: staging project 'myartifact-staging' resolves 'myartifact-staging.firebasestorage.app'", () => {
       process.env.GCLOUD_PROJECT = "myartifact-staging";
 
       const { bucketName } = resolveStorageBucket();
       expect(bucketName).toBe("myartifact-staging.firebasestorage.app");
     });
 
-    it("3. Missing or invalid bucket configuration: throws failed-precondition when no environment or project info exists", () => {
-      expect(() => resolveStorageBucket()).toThrow("Storage bucket configuration is missing or invalid.");
+    it("2. Correct production bucket accepted: production project 'myartifact-555e3' resolves 'myartifact-555e3.firebasestorage.app'", () => {
+      process.env.GCLOUD_PROJECT = "myartifact-555e3";
+
+      const { bucketName } = resolveStorageBucket();
+      expect(bucketName).toBe("myartifact-555e3.firebasestorage.app");
     });
 
-    it("4. Prevention of unintended production-bucket access from staging: throws cross-environment mismatch when staging project references production bucket", () => {
+    it("3. Staging project cannot resolve production bucket: staging project 'myartifact-staging' rejects 'myartifact-555e3.firebasestorage.app'", () => {
       process.env.GCLOUD_PROJECT = "myartifact-staging";
       process.env.STORAGE_BUCKET = "myartifact-555e3.firebasestorage.app";
 
@@ -223,12 +219,57 @@ describe("Storage Bucket Isolation & Resolution Tests", () => {
       );
     });
 
-    it("5. Explicit STORAGE_BUCKET environment variable: uses STORAGE_BUCKET if matching active project", () => {
+    it("4. Production project cannot resolve staging bucket: production project 'myartifact-555e3' rejects 'myartifact-staging.firebasestorage.app'", () => {
+      process.env.GCLOUD_PROJECT = "myartifact-555e3";
+      process.env.STORAGE_BUCKET = "myartifact-staging.firebasestorage.app";
+
+      expect(() => resolveStorageBucket()).toThrow(
+        "Storage bucket cross-environment mismatch: bucket 'myartifact-staging.firebasestorage.app' does not match active project 'myartifact-555e3'."
+      );
+    });
+
+    it("5. Arbitrary domains beginning with the project ID are rejected: 'myartifact-555e3.malicious-example.com' rejected for 'myartifact-555e3'", () => {
+      process.env.GCLOUD_PROJECT = "myartifact-555e3";
+      process.env.STORAGE_BUCKET = "myartifact-555e3.malicious-example.com";
+
+      expect(() => resolveStorageBucket()).toThrow(
+        "Storage bucket cross-environment mismatch: bucket 'myartifact-555e3.malicious-example.com' does not match active project 'myartifact-555e3'."
+      );
+    });
+
+    it("6. Malformed bucket names are rejected: project 'myartifact-staging' rejects 'myartifact-staging-malicious.appspot.com'", () => {
       process.env.GCLOUD_PROJECT = "myartifact-staging";
-      process.env.STORAGE_BUCKET = "myartifact-staging-custom.appspot.com";
+      process.env.STORAGE_BUCKET = "myartifact-staging-malicious.appspot.com";
+
+      expect(() => resolveStorageBucket()).toThrow(
+        "Storage bucket cross-environment mismatch: bucket 'myartifact-staging-malicious.appspot.com' does not match active project 'myartifact-staging'."
+      );
+    });
+
+    it("7. Unknown custom buckets fail closed: project 'myartifact-555e3' rejects 'unknown-custom-bucket.com'", () => {
+      process.env.GCLOUD_PROJECT = "myartifact-555e3";
+      process.env.STORAGE_BUCKET = "unknown-custom-bucket.com";
+
+      expect(() => resolveStorageBucket()).toThrow(
+        "Storage bucket cross-environment mismatch: bucket 'unknown-custom-bucket.com' does not match active project 'myartifact-555e3'."
+      );
+    });
+
+    it("8. Existing legitimate legacy bucket names remain supported only if explicitly approved: 'myartifact-555e3.appspot.com' accepted for 'myartifact-555e3', unapproved legacy names rejected", () => {
+      process.env.GCLOUD_PROJECT = "myartifact-555e3";
+      process.env.STORAGE_BUCKET = "myartifact-555e3.appspot.com";
 
       const { bucketName } = resolveStorageBucket();
-      expect(bucketName).toBe("myartifact-staging-custom.appspot.com");
+      expect(bucketName).toBe("myartifact-555e3.appspot.com");
+
+      process.env.STORAGE_BUCKET = "other-project.appspot.com";
+      expect(() => resolveStorageBucket()).toThrow(
+        "Storage bucket cross-environment mismatch: bucket 'other-project.appspot.com' does not match active project 'myartifact-555e3'."
+      );
+    });
+
+    it("9. Missing or invalid bucket configuration: throws failed-precondition when no environment or project info exists", () => {
+      expect(() => resolveStorageBucket()).toThrow("Storage bucket configuration is missing or invalid.");
     });
   });
 

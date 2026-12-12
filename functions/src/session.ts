@@ -16,6 +16,10 @@ import {
   recordStageCompletion,
   finalizeFirestoreCleanup,
   executePhaseBFirestoreCleanupEngine,
+  claimStorageCleanupExecution,
+  executePhaseBStorageCleanupEngine,
+  claimAuthDeletionExecution,
+  executePhaseBAuthDeletionEngine,
   executeStage1ResonanceCleanup,
   executeStage2UserArtifactsCleanup,
   executeStage3UserEngagementCleanup,
@@ -27,6 +31,14 @@ import {
   STAGE_4_IDENTITY_PROFILES_CLEANUP,
   STAGE_5_USER_TREE_CLEANUP,
   PHASE_B_STAGES,
+  PHASE_B_STATE_STORAGE_CLEANUP_RUNNING,
+  PHASE_B_STATE_STORAGE_CLEANUP_COMPLETED,
+  PHASE_B_STATE_STORAGE_RETRY_REQUIRED,
+  PHASE_B_STATE_MANUAL_REMEDIATION_REQUIRED,
+  PHASE_B_STATE_STORAGE_CLEANUP_UNRESOLVED_LEGACY,
+  PHASE_B_STATE_AUTH_DELETION_RUNNING,
+  PHASE_B_STATE_AUTH_DELETION_RETRY_REQUIRED,
+  PHASE_B_STATE_LEGACY_STORAGE_APPROVED,
   SafeBulkWriterExecutor,
   LeaseHeartbeatManager,
 } from "./phase_b_cleanup";
@@ -37,6 +49,10 @@ export {
   recordStageCompletion,
   finalizeFirestoreCleanup,
   executePhaseBFirestoreCleanupEngine,
+  claimStorageCleanupExecution,
+  executePhaseBStorageCleanupEngine,
+  claimAuthDeletionExecution,
+  executePhaseBAuthDeletionEngine,
   executeStage1ResonanceCleanup,
   executeStage2UserArtifactsCleanup,
   executeStage3UserEngagementCleanup,
@@ -48,6 +64,14 @@ export {
   STAGE_4_IDENTITY_PROFILES_CLEANUP,
   STAGE_5_USER_TREE_CLEANUP,
   PHASE_B_STAGES,
+  PHASE_B_STATE_STORAGE_CLEANUP_RUNNING,
+  PHASE_B_STATE_STORAGE_CLEANUP_COMPLETED,
+  PHASE_B_STATE_STORAGE_RETRY_REQUIRED,
+  PHASE_B_STATE_MANUAL_REMEDIATION_REQUIRED,
+  PHASE_B_STATE_STORAGE_CLEANUP_UNRESOLVED_LEGACY,
+  PHASE_B_STATE_AUTH_DELETION_RUNNING,
+  PHASE_B_STATE_AUTH_DELETION_RETRY_REQUIRED,
+  PHASE_B_STATE_LEGACY_STORAGE_APPROVED,
   SafeBulkWriterExecutor,
   LeaseHeartbeatManager,
 };
@@ -345,6 +369,7 @@ export interface DrainingReconciliationOptions {
   workerId?: string;
   hasExecutor?: boolean;
   executorFn?: (uid: string) => Promise<{ success: boolean; error?: string }>;
+  ignoreExecutionGate?: boolean;
 }
 
 export interface DrainingReconciliationResult {
@@ -387,7 +412,7 @@ export async function reconcileReservationStateTx(
 }> {
   return await db.runTransaction(async (transaction) => {
     const artifactRef = db.doc(`artifacts/${draftId}`);
-    const primaryResRef = db.doc(`users/${uid}/private/draft_reservations/${draftId}`);
+    const primaryResRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`);
     const legacyResRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${draftId}`);
 
     const [artifactSnap, primarySnap, legacySnap] = await Promise.all([
@@ -433,7 +458,7 @@ export async function reconcileReservationStateTx(
     }
 
     // Handle RESERVED or PROMOTING
-    const expiresAtMs = resData.expiresAt?.toMillis ? resData.expiresAt.toMillis() : Number(resData.expiresAt || 0);
+    const expiresAtMs = Number(resData.expiresAtMs || 0) || (resData.expiresAt?.toMillis ? resData.expiresAt.toMillis() : Number(resData.expiresAt || 0));
     const isExpired = expiresAtMs > 0 && expiresAtMs < nowMs;
 
     const promotionStartedAtMs = resData.promotionStartedAt?.toMillis
@@ -511,7 +536,7 @@ export async function reconcileDrainingAccountOperations(
   let expiredOrFailedReservations = 0;
 
   // 1. Inspect Draft Reservations
-  const reservationsSnap = await db.collection(`users/${uid}/private/draft_reservations`).get();
+  const reservationsSnap = await db.collection(`users/${uid}/private/published_artifacts/draft_reservations`).get();
   for (const doc of reservationsSnap.docs) {
     const draftId = doc.id;
 
@@ -566,7 +591,7 @@ export async function reconcileDrainingAccountOperations(
   let activeSessions = 0;
 
   // 2. Inspect Upload Sessions
-  const uploadSessionsSnap = await db.collection(`users/${uid}/private/upload_sessions`).get();
+  const uploadSessionsSnap = await db.collection(`users/${uid}/private/published_artifacts/upload_sessions`).get();
   for (const doc of uploadSessionsSnap.docs) {
     const data = doc.data() || {};
     const uStatus = data.status;
@@ -848,22 +873,99 @@ export async function attemptDrainingGcsCleanup(
   }
 }
 
+export interface AccountDeletionExecutionGateConfig {
+  phaseAEnabled: boolean;
+  phaseBEnabled: boolean;
+  canaryMode: boolean;
+  canaryAllowlist: string[];
+}
+
+/**
+ * Reads server-controlled execution gate configuration from Firestore system/account_deletion.
+ * Defaults to all-disabled (FAIL CLOSED) if document is missing, unreadable, or corrupted.
+ */
+export async function getAccountDeletionExecutionGateConfig(
+  db: admin.firestore.Firestore
+): Promise<AccountDeletionExecutionGateConfig> {
+  try {
+    const configSnap = await db.doc("system/account_deletion").get();
+    if (!configSnap.exists) {
+      return { phaseAEnabled: false, phaseBEnabled: false, canaryMode: false, canaryAllowlist: [] };
+    }
+    const data = configSnap.data() || {};
+    return {
+      phaseAEnabled: data.phaseAEnabled === true,
+      phaseBEnabled: data.phaseBEnabled === true,
+      canaryMode: data.canaryMode === true,
+      canaryAllowlist: Array.isArray(data.canaryAllowlist) ? data.canaryAllowlist : [],
+    };
+  } catch (err: any) {
+    logger.warn(`[EXECUTION_GATE] Failed to read system/account_deletion configuration from Firestore: ${err?.message}. Failing closed.`);
+    return { phaseAEnabled: false, phaseBEnabled: false, canaryMode: false, canaryAllowlist: [] };
+  }
+}
+
+/**
+ * Evaluates whether execution is authorized for the given phase and UID based on gate configuration.
+ */
+export function isExecutionGatePermitted(
+  config: AccountDeletionExecutionGateConfig,
+  phase: "PHASE_A" | "PHASE_B",
+  uid?: string
+): { permitted: boolean; reason?: string } {
+  const isPhaseEnabled = phase === "PHASE_A" ? config.phaseAEnabled === true : config.phaseBEnabled === true;
+  if (!isPhaseEnabled) {
+    return { permitted: false, reason: `GATE_DISABLED_${phase}` };
+  }
+
+  if (config.canaryMode === true) {
+    if (!uid) {
+      return { permitted: true, reason: "CANARY_MODE_TOP_LEVEL_SWEEP" };
+    }
+    if (!Array.isArray(config.canaryAllowlist) || !config.canaryAllowlist.includes(uid)) {
+      return { permitted: false, reason: "CANARY_MODE_UID_NOT_ALLOWLISTED" };
+    }
+  }
+
+  return { permitted: true };
+}
+
 /**
  * Background recovery scanner for DRAINING requests.
  * Finds all active DRAINING account requests and reconciles their operations.
  */
 export async function sweepDrainingAccountReconciliation(
   db: admin.firestore.Firestore,
-  options: DrainingReconciliationOptions = {}
+  options: DrainingReconciliationOptions & { limit?: number } = {}
 ): Promise<DrainingReconciliationResult[]> {
-  const drainingRequestsSnap = await db
-    .collection("deletion_requests")
-    .where("status", "==", "DRAINING")
-    .get();
+  if (options.ignoreExecutionGate !== true) {
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_A");
+    if (!gateCheck.permitted && !gateConfig.canaryMode) {
+      logger.info(`[PHASE_A_SWEEP] Execution gate disabled (${gateCheck.reason}). Skipping Phase A draining sweep.`);
+      return [];
+    }
+  }
+
+  const limitCount = options.limit && options.limit > 0 ? options.limit : 25;
+  let query: admin.firestore.Query = db.collection("deletion_requests").where("status", "==", "DRAINING");
+  if (typeof (query as any).limit === "function") {
+    query = query.limit(limitCount);
+  }
+  const drainingRequestsSnap = await query.get();
 
   const results: DrainingReconciliationResult[] = [];
   for (const doc of drainingRequestsSnap.docs) {
-    const res = await reconcileDrainingAccountOperations(db, doc.id, options);
+    const uid = doc.id;
+    if (options.ignoreExecutionGate !== true) {
+      const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+      const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_A", uid);
+      if (!gateCheck.permitted) {
+        logger.info(`[PHASE_A_SWEEP] Skipping UID=${uid}: ${gateCheck.reason}`);
+        continue;
+      }
+    }
+    const res = await reconcileDrainingAccountOperations(db, uid, options);
     results.push(res);
   }
   return results;
@@ -879,14 +981,126 @@ export interface PhaseBExecutionResult {
 }
 
 /**
+ * Full Phase B Pipeline Orchestrator.
+ * Sequentially executes:
+ * 1. Firestore cleanup engine
+ * 2. Storage cleanup engine
+ * 3. Auth deletion engine
+ */
+export async function executePhaseBFullAccountDeletionPipeline(
+  db: admin.firestore.Firestore,
+  uid: string,
+  options: DrainingReconciliationOptions & {
+    workerId?: string;
+    authAdmin?: admin.auth.Auth;
+    bucket?: any;
+    nowMs?: number;
+  } = {}
+): Promise<PhaseBExecutionResult> {
+  const deletionReqRef = db.doc(`deletion_requests/${uid}`);
+  const snap = await deletionReqRef.get();
+
+  if (!snap.exists) {
+    return { uid, success: false, phaseBState: "NO_DELETION_REQUEST", reason: "NO_DELETION_REQUEST" };
+  }
+
+  const data = snap.data() || {};
+  let currentState = data.phaseBState || "READY";
+
+  // Verify Phase A completion gate
+  if (data.status !== "COMPLETED" || data.drainingCompleted !== true || (data.outstandingOperationsCount || 0) > 0) {
+    return { uid, success: false, phaseBState: currentState, reason: "PHASE_A_NOT_COMPLETED" };
+  }
+
+  if (currentState === "COMPLETED") {
+    return { uid, success: true, phaseBState: "COMPLETED", reason: "ALREADY_COMPLETED" };
+  }
+
+  if (currentState === "UNEXPECTED_AUTH_DELETION") {
+    return { uid, success: false, phaseBState: "UNEXPECTED_AUTH_DELETION", reason: "UNEXPECTED_AUTH_DELETION" };
+  }
+
+  if (currentState === PHASE_B_STATE_STORAGE_CLEANUP_UNRESOLVED_LEGACY) {
+    return { uid, success: false, phaseBState: PHASE_B_STATE_STORAGE_CLEANUP_UNRESOLVED_LEGACY, reason: "STORAGE_CLEANUP_UNRESOLVED_LEGACY" };
+  }
+
+  if (currentState === PHASE_B_STATE_MANUAL_REMEDIATION_REQUIRED) {
+    return { uid, success: false, phaseBState: PHASE_B_STATE_MANUAL_REMEDIATION_REQUIRED, reason: "MANUAL_REMEDIATION_REQUIRED" };
+  }
+
+  // Stage 1 — Firestore Cleanup Engine
+  if (
+    currentState === "READY" ||
+    currentState === "RETRY_REQUIRED" ||
+    currentState === "RUNNING"
+  ) {
+    const fsRes = await executePhaseBFirestoreCleanupEngine(db, uid, options);
+    if (!fsRes.success) {
+      return {
+        uid,
+        success: false,
+        phaseBState: fsRes.phaseBState,
+        workerId: fsRes.workerId,
+        error: fsRes.error,
+      };
+    }
+    currentState = fsRes.phaseBState;
+  }
+
+  // Stage 2 — Storage Cleanup Engine
+  if (
+    currentState === "FIRESTORE_CLEANUP_COMPLETED" ||
+    currentState === PHASE_B_STATE_STORAGE_RETRY_REQUIRED ||
+    currentState === PHASE_B_STATE_STORAGE_CLEANUP_RUNNING
+  ) {
+    const storageRes = await executePhaseBStorageCleanupEngine(db, uid, options);
+    if (!storageRes.success) {
+      return {
+        uid,
+        success: false,
+        phaseBState: storageRes.phaseBState,
+        workerId: storageRes.workerId,
+        error: storageRes.error,
+      };
+    }
+    currentState = storageRes.phaseBState;
+  }
+
+  // Stage 3 — Auth Deletion Engine
+  if (
+    currentState === PHASE_B_STATE_STORAGE_CLEANUP_COMPLETED ||
+    currentState === PHASE_B_STATE_LEGACY_STORAGE_APPROVED ||
+    currentState === PHASE_B_STATE_AUTH_DELETION_RETRY_REQUIRED ||
+    currentState === PHASE_B_STATE_AUTH_DELETION_RUNNING
+  ) {
+    const authRes = await executePhaseBAuthDeletionEngine(db, uid, options);
+    return {
+      uid,
+      success: authRes.success,
+      phaseBState: authRes.phaseBState,
+      workerId: authRes.workerId,
+      error: authRes.error,
+    };
+  }
+
+  return { uid, success: false, phaseBState: currentState, reason: "UNHANDLED_PHASE_B_STATE" };
+}
+
+/**
  * Executes Phase B permanent account deletion after Phase A completion gate passes.
  * Uses Firestore transaction to claim execution ownership atomically and enforce lease metadata.
- * If executorFn is passed, delegates to custom executor; otherwise executes default 5-stage Firestore cleanup engine.
+ * If executorFn is passed, delegates to custom executor; if useDefaultEngine is true, executes full Phase B account deletion pipeline.
  */
 export async function executePhaseBAccountDeletion(
   db: admin.firestore.Firestore,
   uid: string,
-  options: DrainingReconciliationOptions & { workerId?: string; useDefaultEngine?: boolean } = {}
+  options: DrainingReconciliationOptions & {
+    workerId?: string;
+    useDefaultEngine?: boolean;
+    authAdmin?: admin.auth.Auth;
+    bucket?: any;
+    nowMs?: number;
+  } = {}
 ): Promise<PhaseBExecutionResult> {
   if (typeof options.executorFn !== "function" && options.useDefaultEngine !== true) {
     logger.info(`[PHASE_B] Cannot execute Phase B deletion for UID=${uid}: No executor callback supplied.`);
@@ -901,7 +1115,7 @@ export async function executePhaseBAccountDeletion(
   }
 
   if (typeof options.executorFn !== "function" && options.useDefaultEngine === true) {
-    return executePhaseBFirestoreCleanupEngine(db, uid, options);
+    return executePhaseBFullAccountDeletionPipeline(db, uid, options);
   }
 
   const deletionReqRef = db.doc(`deletion_requests/${uid}`);
@@ -1015,39 +1229,93 @@ export async function executePhaseBAccountDeletion(
 
 /**
  * Background recovery scanner for Phase B executions.
- * Scans for COMPLETED Phase A requests in READY, RETRY_REQUIRED, or expired RUNNING lease states.
- * Only claims requests if an actual Phase B cleanup executor callback is provided,
- * avoiding premature RUNNING lease claims and lease expiration churn when no executor callback exists.
+ * Scans for COMPLETED Phase A requests in eligible Phase B states (READY, RETRY_REQUIRED, FIRESTORE_CLEANUP_COMPLETED,
+ * STORAGE_RETRY_REQUIRED, STORAGE_CLEANUP_COMPLETED, AUTH_DELETION_RETRY_REQUIRED, LEGACY_STORAGE_APPROVED, or expired lease).
  */
 export async function sweepPhaseBAccountDeletion(
   db: admin.firestore.Firestore,
-  options: DrainingReconciliationOptions = {}
+  options: DrainingReconciliationOptions & {
+    executorFn?: (uid: string) => Promise<{ success: boolean; error?: string }>;
+    useDefaultEngine?: boolean;
+    authAdmin?: admin.auth.Auth;
+    bucket?: any;
+    nowMs?: number;
+    limit?: number;
+  } = {}
 ): Promise<PhaseBExecutionResult[]> {
   const nowMs = options.nowMs || Date.now();
-  const hasExecutor = typeof options.executorFn === "function";
+  const hasExecutor = typeof options.executorFn === "function" || options.useDefaultEngine === true;
 
   if (!hasExecutor) {
     logger.info("[PHASE_B_SWEEP] No active permanent cleanup executor callback registered. Skipping Phase B claim sweep to prevent lease churn.");
     return [];
   }
 
-  const readyRequestsSnap = await db
-    .collection("deletion_requests")
-    .where("status", "==", "COMPLETED")
-    .get();
-
-  const results: PhaseBExecutionResult[] = [];
-  for (const doc of readyRequestsSnap.docs) {
-    const data = doc.data() || {};
-    const state = data.phaseBState || "READY";
-    const leaseExpiresAt = data.phaseBLeaseExpiresAt || 0;
-
-    // Eligible for claim if READY, RETRY_REQUIRED, or if lease has expired while RUNNING
-    if (state === "READY" || state === "RETRY_REQUIRED" || (state === "RUNNING" && nowMs >= leaseExpiresAt)) {
-      const res = await executePhaseBAccountDeletion(db, doc.id, options);
-      results.push(res);
+  if (options.ignoreExecutionGate !== true) {
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B");
+    if (!gateCheck.permitted && !gateConfig.canaryMode) {
+      logger.info(`[PHASE_B_SWEEP] Execution gate disabled (${gateCheck.reason}). Skipping Phase B permanent deletion sweep.`);
+      return [];
     }
   }
+
+  const limitCount = options.limit && options.limit > 0 ? options.limit : 25;
+  let query: admin.firestore.Query = db.collection("deletion_requests").where("status", "==", "COMPLETED");
+  if (typeof (query as any).limit === "function") {
+    query = query.limit(limitCount);
+  }
+  const readyRequestsSnap = await query.get();
+
+  const results: PhaseBExecutionResult[] = [];
+  let skippedCount = 0;
+
+  for (const doc of readyRequestsSnap.docs) {
+    const uid = doc.id;
+
+    if (options.ignoreExecutionGate !== true) {
+      const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+      const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B", uid);
+      if (!gateCheck.permitted) {
+        logger.info(`[PHASE_B_SWEEP] Skipping UID=${uid}: ${gateCheck.reason}`);
+        skippedCount++;
+        continue;
+      }
+    }
+
+    const data = doc.data() || {};
+    const state = data.phaseBState || "READY";
+    const leaseExpiresAt = data.phaseBLeaseExpiresAt || data.authDeletionLeaseExpiresAt || 0;
+
+    const isExpiredLease =
+      (state === "RUNNING" || state === PHASE_B_STATE_STORAGE_CLEANUP_RUNNING || state === PHASE_B_STATE_AUTH_DELETION_RUNNING) &&
+      nowMs >= leaseExpiresAt;
+
+    const isEligible =
+      state === "READY" ||
+      state === "RETRY_REQUIRED" ||
+      state === "FIRESTORE_CLEANUP_COMPLETED" ||
+      state === PHASE_B_STATE_STORAGE_RETRY_REQUIRED ||
+      state === PHASE_B_STATE_STORAGE_CLEANUP_COMPLETED ||
+      state === PHASE_B_STATE_AUTH_DELETION_RETRY_REQUIRED ||
+      state === PHASE_B_STATE_LEGACY_STORAGE_APPROVED ||
+      isExpiredLease;
+
+    if (isEligible) {
+      if (typeof options.executorFn === "function") {
+        const res = await executePhaseBAccountDeletion(db, uid, options);
+        results.push(res);
+      } else {
+        const res = await executePhaseBFullAccountDeletionPipeline(db, uid, options);
+        results.push(res);
+      }
+    } else {
+      skippedCount++;
+    }
+  }
+
+  logger.info(`[PHASE_B_SWEEP] Scanned ${readyRequestsSnap.docs.length} requests: ${results.length} processed, ${skippedCount} skipped.`);
+
   return results;
 }
 
@@ -1178,7 +1446,7 @@ export async function cancelUserUploadSessions(uid: string, oldSessionId: string
 
   const db = admin.firestore();
   const sessionsQuery = await db
-    .collection(`users/${uid}/private/upload_sessions`)
+    .collection(`users/${uid}/private/published_artifacts/upload_sessions`)
     .where("activeSessionId", "==", oldSessionId)
     .get();
 
@@ -2045,7 +2313,7 @@ export const createUploadSessionHandler = async (
   // Admission Barrier: Check if account deletion is draining or completed
   const isDraining = await isAccountDrainingOrDeleted(db, uid);
 
-  const draftRef = db.doc(`users/${uid}/private/draft_reservations/${draftId}`);
+  const draftRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`);
   const draftSnap = await draftRef.get();
 
   if (isDraining) {
@@ -2137,7 +2405,7 @@ export const createUploadSessionHandler = async (
     cancellationState: "NONE",
   };
 
-  const uploadRef = db.doc(`users/${uid}/private/upload_sessions/${uploadId}`);
+  const uploadRef = db.doc(`users/${uid}/private/published_artifacts/upload_sessions/${uploadId}`);
   await uploadRef.set(uploadRecord);
 
   // Return raw uploadUrl to caller over HTTPS response. Raw URI is NOT stored in Firestore!
@@ -2169,7 +2437,7 @@ export const cancelUploadSessionHandler = async (
   }
 
   const db = admin.firestore();
-  const uploadRef = db.doc(`users/${uid}/private/upload_sessions/${uploadId}`);
+  const uploadRef = db.doc(`users/${uid}/private/published_artifacts/upload_sessions/${uploadId}`);
   const uploadSnap = await uploadRef.get();
 
   if (!uploadSnap.exists) {

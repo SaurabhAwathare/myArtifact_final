@@ -74,12 +74,28 @@ export function resolveStorageBucket(): ResolvedStorageBucket {
   }
 
   // 4. Validate Cross-Environment Isolation:
-  // If active project ID is known, ensure candidate bucket belongs to this project
-  if (projectId && !candidateName.startsWith(projectId)) {
-    throw new functions.https.HttpsError(
-      "failed-precondition",
-      `Storage bucket cross-environment mismatch: bucket '${candidateName}' does not match active project '${projectId}'.`
-    );
+  // Ensure candidate bucket matches exact approved bucket identity for the active project
+  if (projectId) {
+    const isExactMatch =
+      candidateName === `${projectId}.firebasestorage.app` ||
+      candidateName === `${projectId}.appspot.com`;
+    if (!isExactMatch) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `Storage bucket cross-environment mismatch: bucket '${candidateName}' does not match active project '${projectId}'.`
+      );
+    }
+  } else {
+    // If active project ID is unknown, candidate bucket must still conform to approved Firebase bucket domains
+    const isApprovedFormat =
+      candidateName.endsWith(".firebasestorage.app") ||
+      candidateName.endsWith(".appspot.com");
+    if (!isApprovedFormat) {
+      throw new functions.https.HttpsError(
+        "failed-precondition",
+        `Storage bucket cross-environment mismatch: bucket '${candidateName}' is not an approved Firebase Storage bucket.`
+      );
+    }
   }
 
   const bucket = admin.storage().bucket(candidateName);

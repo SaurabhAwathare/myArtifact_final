@@ -22,8 +22,11 @@ import {
   reconcileDrainingAccountOperations,
   attemptDrainingOrphanCleanup,
   sweepDrainingAccountReconciliation,
+  executePhaseBFullAccountDeletionPipeline,
   executePhaseBAccountDeletion,
   sweepPhaseBAccountDeletion,
+  getAccountDeletionExecutionGateConfig,
+  isExecutionGatePermitted,
   claimPhaseBExecution,
   renewPhaseBLease,
   recordStageCompletion,
@@ -62,6 +65,7 @@ export {
   reconcileDrainingAccountOperations,
   attemptDrainingOrphanCleanup,
   sweepDrainingAccountReconciliation,
+  executePhaseBFullAccountDeletionPipeline,
   executePhaseBAccountDeletion,
   sweepPhaseBAccountDeletion,
   claimPhaseBExecution,
@@ -2075,12 +2079,20 @@ export const onUserDeleted = functions
         return { action: "ACK_COMPLETED" };
       }
 
-      // 2. Duplicate Auth deletion event for unexpected Auth deletion already recorded
+      // 2. Expected Auth deletion currently in-progress under an authorized claim (AUTH_DELETION_RUNNING)
+      if (
+        deletionReqData?.phaseBState === "AUTH_DELETION_RUNNING" ||
+        tombstoneData?.phaseBState === "AUTH_DELETION_RUNNING"
+      ) {
+        return { action: "ACK_AUTH_DELETION_RUNNING" };
+      }
+
+      // 3. Duplicate Auth deletion event for unexpected Auth deletion already recorded
       if (tombstoneData?.state === "UNEXPECTED_AUTH_DELETION" || deletionReqData?.phaseBState === "UNEXPECTED_AUTH_DELETION") {
         return { action: "ACK_UNEXPECTED" };
       }
 
-      // 3. Unexpected Auth deletion before Phase A completion
+      // 4. Unexpected Auth deletion before Phase A completion
       const isDraining = deletionReqDoc.exists && deletionReqData?.status === "DRAINING";
       const isPhaseAIncomplete = !deletionReqDoc.exists || deletionReqData?.status !== "COMPLETED" || deletionReqData?.drainingCompleted !== true;
 
@@ -2103,7 +2115,7 @@ export const onUserDeleted = functions
         return { action: "UNEXPECTED_AUTH_DELETION" };
       }
 
-      // 4. Auth deletion while Phase B orchestration is active but permanent cleanup has NOT been authorized and completed.
+      // 5. Auth deletion while Phase B orchestration is active but Auth deletion has NOT been authorized via claimAuthDeletionExecution (AUTH_DELETION_RUNNING).
       // Record unexpected/unauthorized Auth deletion durably and halt destructive data cleanup.
       transaction.set(tombstoneRef, {
         state: "UNEXPECTED_AUTH_DELETION",
@@ -2123,8 +2135,14 @@ export const onUserDeleted = functions
       return { action: "UNAUTHORIZED_PHASE_B_AUTH_DELETION" };
     });
 
-    if (checkResult.action === "ACK_COMPLETED" || checkResult.action === "ACK_UNEXPECTED") {
-      logger.info(`[DELETE USER] IDEMPOTENT_ACK | UID=${uid} | Expected or duplicate Auth deletion event acknowledged idempotently.`);
+    if (
+      checkResult.action === "ACK_COMPLETED" ||
+      checkResult.action === "ACK_UNEXPECTED" ||
+      checkResult.action === "ACK_AUTH_DELETION_RUNNING"
+    ) {
+      logger.info(
+        `[DELETE USER] IDEMPOTENT_ACK | UID=${uid} | Expected, in-progress, or duplicate Auth deletion event acknowledged idempotently (action=${checkResult.action}).`
+      );
       return null;
     }
 
@@ -4444,7 +4462,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
   const db = admin.firestore();
 
   const isDraining = await isAccountDrainingOrDeleted(db, uid);
-  const draftRef = db.doc(`users/${uid}/private/draft_reservations/${cleanDraftId}`);
+  const draftRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
   const draftSnap = await draftRef.get();
 
   if (isDraining) {
@@ -4517,7 +4535,7 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       const nonceRef = verifiedNonce ? db.doc(`users/${uid}/private/nonces/${verifiedNonce}`) : null;
       const tombstoneRef = db.doc(`deleted_users/${uid}`);
       const settingsRef = db.doc(`users/${uid}/private/settings`);
-      const reservationRefPrimary = db.doc(`users/${uid}/private/draft_reservations/${cleanDraftId}`);
+      const reservationRefPrimary = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
       const reservationRefLegacy = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
       const sequenceRef = db.doc(`users/${uid}/private/sequence`);
       const activeResQuery = db.collection(`users/${uid}/private/published_artifacts/artifacts`).where("status", "==", "RESERVED");
@@ -4801,7 +4819,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
   const artifactRef = db.doc(`artifacts/${cleanDraftId}`);
   const artifactDocPre = await artifactRef.get();
   if (artifactDocPre.exists && artifactDocPre.data()?.status === "ACTIVE") {
-    const primaryResRef = db.doc(`users/${uid}/private/draft_reservations/${cleanDraftId}`);
+    const primaryResRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
     const legacyResRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
     const [pSnap, lSnap] = await Promise.all([primaryResRef.get(), legacyResRef.get()]);
     if (!pSnap.exists && !lSnap.exists && artifactDocPre.data()?.userId !== uid) {
@@ -4846,7 +4864,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
 
   const stagingSourceGeneration = String(audioMetadata.generation || "0");
 
-  const primaryResRef = db.doc(`users/${uid}/private/draft_reservations/${cleanDraftId}`);
+  const primaryResRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
   const legacyResRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
 
   const [primaryResSnap, legacyResSnap] = await Promise.all([
@@ -5329,7 +5347,7 @@ export async function compensatePublicationFailure(
 ): Promise<void> {
   try {
     await db.runTransaction(async (transaction) => {
-      const primaryRef = db.doc(`users/${uid}/private/draft_reservations/${draftId}`);
+      const primaryRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`);
       const legacyRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${draftId}`);
 
       const updateData: any = {
@@ -6107,6 +6125,106 @@ export const sweepQueryDStaleUploadIntentsScheduled = functions.pubsub
     await sweepQueryDStaleUploadIntents({ db });
   });
 
+/**
+ * Scheduled Phase A Account Draining Reconciliation Worker.
+ * Automatically discovers and reconciles account deletion requests remaining in DRAINING status.
+ * Runs every 5 minutes with a 540s timeout and 512MB memory limit.
+ */
+export const sweepDrainingAccountReconciliationScheduled = functions
+  .runWith({
+    timeoutSeconds: 540,
+    memory: "512MB",
+  })
+  .pubsub
+  .schedule("every 5 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_A");
 
+    if (!gateCheck.permitted) {
+      logger.info(`[PHASE_A_SCHEDULED_SWEEP] Execution gate blocked Phase A sweep (${gateCheck.reason}). Skipping execution.`);
+      return null;
+    }
 
+    if (gateConfig.canaryMode) {
+      logger.info("[PHASE_A_SCHEDULED_SWEEP] Operating in SYNTHETIC CANARY MODE.", {
+        canaryAllowlist: gateConfig.canaryAllowlist,
+      });
+    }
 
+    logger.info("[PHASE_A_SCHEDULED_SWEEP] Starting scheduled Phase A account draining reconciliation sweep.");
+    const results = await sweepDrainingAccountReconciliation(db, { limit: 25 });
+    logger.info(`[PHASE_A_SCHEDULED_SWEEP] Phase A sweep completed. Processed ${results.length} draining requests.`, {
+      processedCount: results.length,
+      canaryMode: gateConfig.canaryMode,
+      outcomes: results.map((r) => ({
+        uid: r.uid,
+        status: r.status,
+        drainingCompleted: r.drainingCompleted,
+        outstanding: r.outstandingOperationsCount,
+      })),
+    });
+    return null;
+  });
+
+/**
+ * Scheduled Phase B Permanent Account Deletion Worker.
+ * Automatically discovers and executes permanent deletion for accounts that passed Phase A completion gate.
+ * Runs every 5 minutes with a 540s timeout and 512MB memory limit.
+ */
+export const sweepPhaseBAccountDeletionScheduled = functions
+  .runWith({
+    timeoutSeconds: 540,
+    memory: "512MB",
+  })
+  .pubsub
+  .schedule("every 5 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B");
+
+    if (!gateCheck.permitted) {
+      logger.info(`[PHASE_B_SCHEDULED_SWEEP] Execution gate blocked Phase B sweep (${gateCheck.reason}). Skipping execution.`);
+      return null;
+    }
+
+    if (gateConfig.canaryMode) {
+      logger.info("[PHASE_B_SCHEDULED_SWEEP] Operating in SYNTHETIC CANARY MODE.", {
+        canaryAllowlist: gateConfig.canaryAllowlist,
+      });
+    }
+
+    const authAdmin = admin.auth();
+    let bucket: any;
+    try {
+      bucket = resolveStorageBucket().bucket;
+    } catch (err: any) {
+      logger.warn("[PHASE_B_SCHEDULED_SWEEP] Warning: Storage bucket resolution failed during Phase B scheduled sweep start.", {
+        error: err?.message,
+      });
+    }
+
+    logger.info("[PHASE_B_SCHEDULED_SWEEP] Starting scheduled Phase B permanent account deletion sweep.");
+    const results = await sweepPhaseBAccountDeletion(db, {
+      useDefaultEngine: true,
+      authAdmin,
+      limit: 25,
+      ...(bucket ? { bucket } : {}),
+    });
+
+    logger.info(`[PHASE_B_SCHEDULED_SWEEP] Phase B sweep completed. Processed ${results.length} Phase B requests.`, {
+      processedCount: results.length,
+      canaryMode: gateConfig.canaryMode,
+      outcomes: results.map((r) => ({
+        uid: r.uid,
+        success: r.success,
+        phaseBState: r.phaseBState,
+        reason: r.reason,
+        workerId: r.workerId,
+        error: r.error,
+      })),
+    });
+    return null;
+  });
