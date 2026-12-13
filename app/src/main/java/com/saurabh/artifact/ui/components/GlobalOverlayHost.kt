@@ -186,7 +186,8 @@ fun GlobalOverlayHost(
                                     playerViewModel.setExpanded(false)
                                     navController.navigate(Profile(personaId = id))
                                 }
-                            }
+                            },
+                            onDismiss = { playerViewModel.stop() }
                         )
                     }
                 }

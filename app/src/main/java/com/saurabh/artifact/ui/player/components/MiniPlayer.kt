@@ -1,7 +1,11 @@
 package com.saurabh.artifact.ui.player.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -10,12 +14,17 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.saurabh.artifact.model.ResolvedCreatorIdentity
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
@@ -23,6 +32,9 @@ import com.saurabh.artifact.ui.components.ArtifactAvatar
 import com.saurabh.artifact.ui.player.PlayerUiState
 import com.saurabh.artifact.ui.theme.CardShape
 import com.saurabh.artifact.ui.theme.GoldAura400
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun MiniPlayer(
@@ -30,15 +42,51 @@ fun MiniPlayer(
     onExpand: () -> Unit,
     onTogglePlay: () -> Unit,
     onAuthorClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDismiss: () -> Unit = {}
 ) {
     val artifact = uiState.currentArtifact ?: return
     
+    val offsetX = remember { Animatable(0f) }
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 90.dp.toPx() }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 88.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp)
+            .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { },
+                    onDragEnd = {
+                        if (abs(offsetX.value) > dismissThresholdPx) {
+                            coroutineScope.launch {
+                                val target = if (offsetX.value > 0) 1000f else -1000f
+                                offsetX.animateTo(target, tween(150))
+                                onDismiss()
+                            }
+                        } else {
+                            coroutineScope.launch {
+                                offsetX.animateTo(0f, spring())
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        coroutineScope.launch {
+                            offsetX.animateTo(0f, spring())
+                        }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        coroutineScope.launch {
+                            offsetX.snapTo(offsetX.value + dragAmount)
+                        }
+                    }
+                )
+            }
             .clickable { onExpand() },
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),

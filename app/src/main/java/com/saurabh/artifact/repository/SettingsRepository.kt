@@ -18,8 +18,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
@@ -27,9 +30,11 @@ import com.saurabh.artifact.domain.auth.CleanupEventKey
 import com.saurabh.artifact.data.local.UserSessionManager
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -310,6 +315,7 @@ class SettingsRepository @Inject constructor(
             }
 
             val status = requestResult.getOrDefault(AccountDeletionStatus.DRAINING)
+            stopRemoteSync()
 
             // 2. Clear FCM token
             if (skipRemoteFcmClear) {
@@ -399,40 +405,83 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    private suspend fun observeBackendPhaseADraining(userId: String, initialStatus: AccountDeletionStatus) {
+    suspend fun observeBackendPhaseADraining(
+        userId: String,
+        initialStatus: AccountDeletionStatus,
+        timeoutMs: Long = 30_000L,
+        pollIntervalMs: Long = 200L
+    ) {
         if (initialStatus == AccountDeletionStatus.COMPLETED || initialStatus == AccountDeletionStatus.DELETED) {
             return
         }
+
+        val docRef = firestore.collection("deletion_requests").document(userId)
+
         try {
-            val reqRef = firestore.collection("deletion_requests").document(userId)
-            val reqDoc = try { reqRef.get().await() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (reqDoc != null && reqDoc.exists()) {
-                val statusStr = reqDoc.getString("status")
-                val drainingCompleted = reqDoc.getBoolean("drainingCompleted") ?: false
-                val outstandingCount = reqDoc.getLong("outstandingOperationsCount") ?: 0L
-                val phaseBState = reqDoc.getString("phaseBState")
+            withTimeout(timeoutMs) {
+                val completionChannel = Channel<Boolean>(Channel.CONFLATED)
 
-                val isPhaseAComplete = (statusStr == "COMPLETED" || statusStr == "DELETED") &&
-                    (drainingCompleted || outstandingCount <= 0L || phaseBState == "READY" || phaseBState == "COMPLETED")
+                val listenerRegistration = try {
+                    docRef.addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.w("SettingsRepository", "Phase A draining snapshot listener error: ${error.message}")
+                            return@addSnapshotListener
+                        }
+                        if (snapshot != null && snapshot.exists()) {
+                            if (isPhaseACompletionPredicateSatisfied(snapshot)) {
+                                completionChannel.trySend(true)
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("SettingsRepository", "Failed to register snapshot listener for Phase A draining: ${e.message}")
+                    null
+                }
 
-                if (isPhaseAComplete) {
-                    return
+                try {
+                    while (isActive) {
+                        val channelResult = completionChannel.tryReceive()
+                        if (channelResult.getOrNull() == true) {
+                            return@withTimeout
+                        }
+
+                        val snapshot = try {
+                            docRef.get().await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("SettingsRepository", "Phase A draining poll get failed: ${e.message}")
+                            null
+                        }
+
+                        if (snapshot != null && snapshot.exists() && isPhaseACompletionPredicateSatisfied(snapshot)) {
+                            return@withTimeout
+                        }
+
+                        delay(pollIntervalMs)
+                    }
+                } finally {
+                    listenerRegistration?.remove()
                 }
             }
-
-            val tombRef = firestore.collection("deleted_users").document(userId)
-            val tombDoc = try { tombRef.get().await() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (tombDoc != null && tombDoc.exists()) {
-                val tombState = tombDoc.getString("state")
-                if (tombState == "PENDING_DELETION" || tombState == "PENDING" || tombState == "DELETED") {
-                    return
-                }
-            }
+        } catch (e: TimeoutCancellationException) {
+            throw IllegalStateException("Backend Phase A draining did not complete within timeout for user: $userId", e)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
-            Log.w("SettingsRepository", "Phase A draining observation completed: ${e.message}")
         }
+    }
+
+    private fun isPhaseACompletionPredicateSatisfied(snapshot: com.google.firebase.firestore.DocumentSnapshot): Boolean {
+        if (!snapshot.exists()) return false
+        val statusStr = snapshot.getString("status")
+        val drainingCompleted = snapshot.getBoolean("drainingCompleted") ?: false
+        val outstandingCount = snapshot.getLong("outstandingOperationsCount") ?: 0L
+
+        return (statusStr == "COMPLETED" || statusStr == "DELETED") &&
+            drainingCompleted &&
+            (outstandingCount <= 0L)
     }
 
     /**

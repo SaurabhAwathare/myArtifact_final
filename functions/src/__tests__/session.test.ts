@@ -8,15 +8,28 @@ import {
 } from "../session";
 import { encodeCanonicalTlv, CanonicalTlvFields } from "../util/canonicalTlvEncoder";
 
-// Generate deterministic test P-256 key pair
-const testKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-const TEST_P256_PUBLIC_KEY_BASE64 = testKeyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
-const TEST_DEVICE_KEY_ID = "key_test_123";
+// Distinct P-256 Key Pairs for Device A (enrolled), Device B (transferring), and Unrelated Key
+const deviceAKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const PK_A_BASE64 = deviceAKeyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const KEY_ID_A = "key_device_A";
+
+const deviceBKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const PK_B_BASE64 = deviceBKeyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const KEY_ID_B = "key_device_B";
+
+const unrelatedKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+
+// Legacy single-key alias for claimFirstDevice tests
+const TEST_P256_PUBLIC_KEY_BASE64 = PK_A_BASE64;
+const TEST_DEVICE_KEY_ID = KEY_ID_A;
 
 function createSignedTransferPayload(
   uid: string,
   activeSessionId: string,
   clientCorrelationId: string = "corr_123",
+  signingPrivateKey: crypto.KeyObject = deviceBKeyPair.privateKey,
+  publicKeyValue: string = PK_B_BASE64,
+  deviceKeyIdValue: string = KEY_ID_B,
   overrides: Partial<CanonicalTlvFields> = {}
 ) {
   const timestamp = String(Date.now());
@@ -25,7 +38,7 @@ function createSignedTransferPayload(
   const fields: CanonicalTlvFields = {
     uid,
     activeSessionId,
-    deviceKeyId: TEST_DEVICE_KEY_ID,
+    deviceKeyId: deviceKeyIdValue,
     operationName: "TRANSFER_ACTIVE_SESSION",
     operationVersion: "v1",
     endpoint: "transferActiveSession",
@@ -38,13 +51,13 @@ function createSignedTransferPayload(
   const tlvBuf = encodeCanonicalTlv(fields);
   const signer = crypto.createSign("sha256");
   signer.update(tlvBuf);
-  const sigBuf = signer.sign({ key: testKeyPair.privateKey, dsaEncoding: "der" });
+  const sigBuf = signer.sign({ key: signingPrivateKey, dsaEncoding: "der" });
 
   return {
-    deviceName: "Pixel 9",
+    deviceName: "Pixel 9 (Device B)",
     clientCorrelationId,
-    deviceKeyId: TEST_DEVICE_KEY_ID,
-    devicePublicKey: TEST_P256_PUBLIC_KEY_BASE64,
+    deviceKeyId: deviceKeyIdValue,
+    devicePublicKey: publicKeyValue,
     signature: sigBuf.toString("base64"),
     signatureMetadata: {
       deviceKeyId: fields.deviceKeyId,
@@ -753,6 +766,158 @@ describe("Session Management Cloud Functions", () => {
   });
 
   describe("transferActiveSessionHandler", () => {
+    it("1. Valid signature from SK_B against PK_B succeeds", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_b_valid", deviceBKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      const result = await transferActiveSessionHandler(payload, context);
+
+      expect(result.status).toBe("TRANSFER_SUCCESS");
+      expect(result.activeSessionId).toBeDefined();
+      expect(result.activeSessionId).not.toBe("session_A_123");
+    });
+
+    it("2. Signature from SK_A against PK_B fails", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      // Signed with SK_A (Device A private key), but payload contains PK_B
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_ska_pkb", deviceAKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      await expect(
+        transferActiveSessionHandler(payload, context)
+      ).rejects.toThrow("Invalid device signature.");
+    });
+
+    it("3. Signature from an unrelated key fails", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      // Signed with unrelated key, but payload contains PK_B
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_unrelated", unrelatedKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      await expect(
+        transferActiveSessionHandler(payload, context)
+      ).rejects.toThrow("Invalid device signature.");
+    });
+
+    it("4. Tampered signature fails", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_tampered", deviceBKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      payload.signature = Buffer.from("corrupted_signature_data").toString("base64");
+      await expect(
+        transferActiveSessionHandler(payload, context)
+      ).rejects.toThrow("Invalid device signature.");
+    });
+
+    it("5. Missing or malformed public key fails", async () => {
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+
+      // Missing devicePublicKey
+      const payloadMissingKey = createSignedTransferPayload("user_123", "session_A_123", "corr_nokey", deviceBKeyPair.privateKey, "", KEY_ID_B);
+      delete (payloadMissingKey as any).devicePublicKey;
+      await expect(
+        transferActiveSessionHandler(payloadMissingKey, context)
+      ).rejects.toThrow("Valid devicePublicKey is required for session transfer.");
+
+      // Malformed devicePublicKey
+      const payloadMalformedKey = createSignedTransferPayload("user_123", "session_A_123", "corr_badkey", deviceBKeyPair.privateKey, "NOT_A_VALID_P256_PUBLIC_KEY", KEY_ID_B);
+      await expect(
+        transferActiveSessionHandler(payloadMalformedKey, context)
+      ).rejects.toThrow();
+    });
+
+    it("6. Reused nonce is rejected", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_nonce_original", deviceBKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      const res1 = await transferActiveSessionHandler(payload, context);
+      expect(res1.status).toBe("TRANSFER_SUCCESS");
+
+      // Attempt second transfer with same nonce
+      const payloadReplayed = createSignedTransferPayload(
+        "user_123",
+        res1.activeSessionId,
+        "corr_nonce_replayed",
+        deviceBKeyPair.privateKey,
+        PK_B_BASE64,
+        KEY_ID_B,
+        { nonce: payload.signatureMetadata.nonce }
+      );
+
+      await expect(
+        transferActiveSessionHandler(payloadReplayed, context)
+      ).rejects.toThrow("Nonce has already been consumed");
+    });
+
+    it("7. Successful transfer updates activeDevicePublicKey to PK_B", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_update_pk", deviceBKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      const result = await transferActiveSessionHandler(payload, context);
+
+      expect(result.status).toBe("TRANSFER_SUCCESS");
+      const settingsDoc = mockDocs.get("users/user_123/private/settings");
+      expect(settingsDoc.activeDevicePublicKey).toBe(PK_B_BASE64);
+      expect(settingsDoc.activeDeviceKeyId).toBe(KEY_ID_B);
+    });
+
+    it("8. Successful transfer invalidates Device A's previous session", async () => {
+      mockDocs.set("users/user_123/private/settings", {
+        activeSessionId: "session_A_123",
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
+        lastTransferCorrelationId: "old_corr",
+      });
+
+      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
+      const payload = createSignedTransferPayload("user_123", "session_A_123", "corr_invalidate_A", deviceBKeyPair.privateKey, PK_B_BASE64, KEY_ID_B);
+      const result = await transferActiveSessionHandler(payload, context);
+
+      expect(result.status).toBe("TRANSFER_SUCCESS");
+      expect(result.activeSessionId).not.toBe("session_A_123");
+
+      const settingsDoc = mockDocs.get("users/user_123/private/settings");
+      expect(settingsDoc.activeSessionId).toBe(result.activeSessionId);
+      expect(mockSetCustomUserClaims).toHaveBeenCalledWith(
+        "user_123",
+        expect.objectContaining({ activeSessionId: result.activeSessionId })
+      );
+    });
+
     it("rejects transferActiveSession if user account is tombstoned", async () => {
       mockDocs.set("deleted_users/user_123", { state: "DELETED" });
       const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
@@ -778,35 +943,11 @@ describe("Session Management Cloud Functions", () => {
       );
     });
 
-    it("creates a new session and updates custom claim for a new transfer request", async () => {
-      mockDocs.set("users/user_123/private/settings", {
-        activeSessionId: "old_session",
-        activeDeviceKeyId: TEST_DEVICE_KEY_ID,
-        activeDevicePublicKey: TEST_P256_PUBLIC_KEY_BASE64,
-        lastTransferCorrelationId: "old_corr",
-      });
-
-      const context = { app: { appId: "test" }, auth: { uid: "user_123", token: {} } } as any;
-      const payload = createSignedTransferPayload("user_123", "old_session", "new_corr_999");
-      const result = await transferActiveSessionHandler(payload, context);
-
-      expect(result.status).toBe("TRANSFER_SUCCESS");
-      expect(result.activeSessionId).toBeDefined();
-      expect(result.activeSessionId).not.toBe("old_session");
-      expect(result.isRetry).toBe(false);
-      expect(mockSetCustomUserClaims).toHaveBeenCalledWith(
-        "user_123",
-        expect.objectContaining({
-          activeSessionId: result.activeSessionId,
-        })
-      );
-    });
-
     it("re-binds active RESERVED draft reservations while ignoring PUBLISHED reservations and top-level artifacts", async () => {
       mockDocs.set("users/user_123/private/settings", {
         activeSessionId: "old_session",
-        activeDeviceKeyId: TEST_DEVICE_KEY_ID,
-        activeDevicePublicKey: TEST_P256_PUBLIC_KEY_BASE64,
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
         lastTransferCorrelationId: "old_corr",
       });
       mockDocs.set("users/user_123/private/published_artifacts/artifacts/draft_1", {
@@ -841,8 +982,8 @@ describe("Session Management Cloud Functions", () => {
     it("bounds transaction operations within 52 reads and 51 writes even with max supported active reservations (50)", async () => {
       mockDocs.set("users/user_123/private/settings", {
         activeSessionId: "old_session",
-        activeDeviceKeyId: TEST_DEVICE_KEY_ID,
-        activeDevicePublicKey: TEST_P256_PUBLIC_KEY_BASE64,
+        activeDeviceKeyId: KEY_ID_A,
+        activeDevicePublicKey: PK_A_BASE64,
         lastTransferCorrelationId: "old_corr",
       });
 

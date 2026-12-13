@@ -14,41 +14,54 @@
  * 3. Atomic URL Update: Only update Firestore after destination verification.
  */
 
-const admin = require('firebase-admin');
-const minimist = require('minimist');
+const { initEnvGuard } = require('./lib/env_guard');
 
-const args = minimist(process.argv.slice(2), {
-  boolean: ['execute', 'dry-run', 'help'],
-  default: { 'dry-run': true }
-});
+async function run(options = {}) {
+  const env = await initEnvGuard({
+    scriptName: 'sanitize_storage_urls.js',
+    operationType: 'MUTATIVE',
+    allowProduction: true,
+    ...options
+  });
 
-if (args.help) {
-  console.log(`
-Usage: node sanitize_storage_urls.js [options]
+  if (env.flags.help) {
+    console.log(`
+Usage: node sanitize_storage_urls.js --project=<staging|production> [options]
 
 Options:
+  --project       Target environment ('staging' or 'production'). Required.
   --execute       Perform Storage copies and Firestore updates.
   --dry-run       Inventory only, no mutations (Default).
+  --confirm-production-mutation  Required for live execution on Production.
   --help          Show this message.
-  `);
-  process.exit(0);
-}
+    `);
+    if (options.exitOnError !== false) {
+      process.exit(0);
+    }
+    return;
+  }
 
-// Initialize Admin SDK
-if (!admin.apps.length) {
-  admin.initializeApp({
-    projectId: 'myartifact-555e3',
-    storageBucket: 'myartifact-555e3.firebasestorage.app'
-  });
-}
+  const db = env.db;
+  const admin = env.admin;
+  const bucket = admin.storage().bucket(env.storageBucket);
 
-const db = admin.firestore();
-const bucket = admin.storage().bucket();
+  if (!bucket || !bucket.name || !bucket.name.includes(env.projectId)) {
+    console.error(`[ERROR] Storage bucket mismatch: bucket "${bucket ? bucket.name : 'null'}" does not match project "${env.projectId}"`);
+    if (options.exitOnError !== false) {
+      process.exit(1);
+    }
+    throw new Error('Storage bucket mismatch');
+  }
 
-async function run() {
-  console.log('\n--- Storage URL Sanitization Execution ---');
-  console.log(`Mode: ${args.execute ? 'EXECUTE (CAUTION)' : 'DRY RUN'}`);
-  console.log('------------------------------------------\n');
+  const isLive = env.isLive;
+
+  console.log('\n================================================================');
+  console.log(' Storage URL Sanitization Execution ');
+  console.log('================================================================');
+  console.log(`Target Project : ${env.projectId} (${env.env})`);
+  console.log(`Storage Bucket : ${bucket.name}`);
+  console.log(`Execution Mode : ${isLive ? 'EXECUTE (CAUTION)' : 'DRY RUN'}`);
+  console.log('----------------------------------------------------------------\n');
 
   const stats = {
     totalArtifacts: 0,
@@ -114,8 +127,8 @@ async function run() {
       const sourceSize = parseInt(sourceMeta.size);
       stats.totalBytes += sourceSize;
 
-      if (args.execute) {
-        const success = await executeMigration(doc, sourceFile, destPath, sourceSize, stats);
+      if (isLive) {
+        const success = await executeMigration(admin, doc, bucket, sourceFile, destPath, sourceSize, stats);
         if (success) stats.successfullyMigrated++;
         else stats.failures++;
       } else {
@@ -123,15 +136,19 @@ async function run() {
       }
     }
 
-    printReport(stats);
+    printReport(stats, isLive);
+    return { env, stats };
 
   } catch (err) {
     console.error(`FATAL ERROR: ${err.message}`);
-    process.exit(1);
+    if (options.exitOnError !== false) {
+      process.exit(1);
+    }
+    throw err;
   }
 }
 
-async function executeMigration(doc, sourceFile, destPath, sourceSize, stats) {
+async function executeMigration(admin, doc, bucket, sourceFile, destPath, sourceSize, stats) {
   const artifactId = doc.id;
   const destFile = bucket.file(destPath);
 
@@ -153,8 +170,7 @@ async function executeMigration(doc, sourceFile, destPath, sourceSize, stats) {
       throw new Error(`Size mismatch: Source ${sourceSize} vs Dest ${destSize}`);
     }
 
-    // 3. Construct Public URL (Signed or Firebase pattern)
-    // Note: We use the Firebase storage pattern for consistency
+    // 3. Construct Public URL
     const newAudioUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/artifacts%2F${artifactId}.m4a?alt=media`;
 
     // 4. Update Firestore
@@ -172,11 +188,11 @@ async function executeMigration(doc, sourceFile, destPath, sourceSize, stats) {
   }
 }
 
-function printReport(stats) {
+function printReport(stats, isLive) {
   const mb = (stats.totalBytes / (1024 * 1024)).toFixed(2);
 
   console.log('\n--- Storage Migration Report ---');
-  console.log(`Total Sanitzed Artifacts:  ${stats.totalArtifacts}`);
+  console.log(`Total Sanitized Artifacts: ${stats.totalArtifacts}`);
   console.log(`Already URL-Sanitized:     ${stats.alreadySanitized}`);
   console.log(`Legacy URLs Found:         ${stats.legacyUrlsFound}`);
   console.log(`Successfully Migrated:     ${stats.successfullyMigrated}`);
@@ -186,7 +202,7 @@ function printReport(stats) {
   console.log('-----------------------------------------');
   console.log(`Total Data Volume:         ${mb} MB`);
 
-  if (args.execute) {
+  if (isLive) {
     if (stats.failures === 0 && stats.successfullyMigrated === stats.legacyUrlsFound) {
       console.log(`Verdict: SUCCESS`);
     } else {
@@ -198,4 +214,11 @@ function printReport(stats) {
   console.log('-----------------------------------------\n');
 }
 
-run();
+if (require.main === module) {
+  run().catch((err) => {
+    console.error('[FATAL ERROR]', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { run };

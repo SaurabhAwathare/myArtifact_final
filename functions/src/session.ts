@@ -1850,9 +1850,14 @@ export const transferActiveSessionHandler = async (
     );
   }
 
-  if (devicePublicKey) {
-    validateP256PublicKey(devicePublicKey);
+  if (!devicePublicKey) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "Valid devicePublicKey is required for session transfer."
+    );
   }
+
+  validateP256PublicKey(devicePublicKey);
 
   const cleanCorrelationId = clientCorrelationId.trim();
   const db = admin.firestore();
@@ -1877,27 +1882,24 @@ export const transferActiveSessionHandler = async (
   }
 
   const settingsData = settingsSnap.data() || {};
-  const activeDevicePublicKey = settingsData.activeDevicePublicKey;
   const activeSessionId = settingsData.activeSessionId;
 
-  if (activeDevicePublicKey && signature && signatureMetadata) {
-    const tlvFields: CanonicalTlvFields = {
-      uid,
-      activeSessionId: activeSessionId || "",
-      deviceKeyId: signatureMetadata.deviceKeyId,
-      operationName: "TRANSFER_ACTIVE_SESSION",
-      operationVersion: "v1",
-      endpoint: "transferActiveSession",
-      timestamp: String(signatureMetadata.timestamp),
-      nonce: String(signatureMetadata.nonce),
-      payloadHash: signatureMetadata.payloadHash || null,
-    };
-    const tlvBuf = encodeCanonicalTlv(tlvFields);
-    const sigBuf = Buffer.from(signature, "base64");
-    const isValidSig = verifyDeviceSignature(tlvBuf, activeDevicePublicKey, sigBuf);
-    if (!isValidSig) {
-      throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
-    }
+  const tlvFields: CanonicalTlvFields = {
+    uid,
+    activeSessionId: activeSessionId || "",
+    deviceKeyId: signatureMetadata.deviceKeyId,
+    operationName: "TRANSFER_ACTIVE_SESSION",
+    operationVersion: "v1",
+    endpoint: "transferActiveSession",
+    timestamp: String(signatureMetadata.timestamp),
+    nonce: String(signatureMetadata.nonce),
+    payloadHash: signatureMetadata.payloadHash || null,
+  };
+  const tlvBuf = encodeCanonicalTlv(tlvFields);
+  const sigBuf = Buffer.from(signature, "base64");
+  const isValidSig = verifyDeviceSignature(tlvBuf, devicePublicKey, sigBuf);
+  if (!isValidSig) {
+    throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
   }
 
   let authoritativeSessionId: string | null = null;
@@ -1926,9 +1928,9 @@ export const transferActiveSessionHandler = async (
       return;
     }
 
-    // Enforce nonce uniqueness inside transaction if signatureMetadata provided
+    let nonceRef: admin.firestore.DocumentReference | null = null;
     if (signatureMetadata && signatureMetadata.nonce) {
-      const nonceRef = db.doc(`users/${uid}/private/nonces/${signatureMetadata.nonce}`);
+      nonceRef = db.doc(`users/${uid}/nonces/${signatureMetadata.nonce}`);
       const nonceSnap = await transaction.get(nonceRef);
       if (nonceSnap.exists) {
         throw new functions.https.HttpsError(
@@ -1936,12 +1938,6 @@ export const transferActiveSessionHandler = async (
           "Nonce has already been consumed (replay attack detected)."
         );
       }
-
-      transaction.set(nonceRef, {
-        uid,
-        consumedAt: FieldValue.serverTimestamp(),
-        operation: "TRANSFER_ACTIVE_SESSION",
-      });
     }
 
     previousSessionId = existingData?.activeSessionId || null;
@@ -1958,7 +1954,8 @@ export const transferActiveSessionHandler = async (
       lastTransferTimestamp: FieldValue.serverTimestamp(),
     };
 
-    if (deviceKeyId) updateData.activeDeviceKeyId = deviceKeyId;
+    const effectiveDeviceKeyId = deviceKeyId || signatureMetadata.deviceKeyId;
+    if (effectiveDeviceKeyId) updateData.activeDeviceKeyId = effectiveDeviceKeyId;
     if (devicePublicKey) updateData.activeDevicePublicKey = devicePublicKey;
 
     if (!doc.exists || !existingData?.activeSessionCreatedAt) {
@@ -1970,6 +1967,14 @@ export const transferActiveSessionHandler = async (
       .where("status", "==", "RESERVED")
       .limit(50);
     const resSnap = await transaction.get(activeResQuery);
+
+    if (nonceRef) {
+      transaction.set(nonceRef, {
+        uid,
+        consumedAt: FieldValue.serverTimestamp(),
+        operation: "TRANSFER_ACTIVE_SESSION",
+      });
+    }
 
     if (doc.exists) {
       transaction.update(settingsRef, updateData);
@@ -2132,8 +2137,9 @@ export const recoverActiveSessionHandler = async (
       return;
     }
 
+    let nonceRef: admin.firestore.DocumentReference | null = null;
     if (signatureMetadata && signatureMetadata.nonce) {
-      const nonceRef = db.doc(`users/${uid}/private/nonces/${signatureMetadata.nonce}`);
+      nonceRef = db.doc(`users/${uid}/nonces/${signatureMetadata.nonce}`);
       const nonceSnap = await transaction.get(nonceRef);
       if (nonceSnap.exists) {
         throw new functions.https.HttpsError(
@@ -2141,12 +2147,6 @@ export const recoverActiveSessionHandler = async (
           "Nonce has already been consumed (replay attack detected)."
         );
       }
-
-      transaction.set(nonceRef, {
-        uid,
-        consumedAt: FieldValue.serverTimestamp(),
-        operation: "RECOVER_ACTIVE_SESSION",
-      });
     }
 
     previousSessionId = existingData?.activeSessionId || null;
@@ -2167,6 +2167,14 @@ export const recoverActiveSessionHandler = async (
 
     if (!doc.exists || !existingData?.activeSessionCreatedAt) {
       updateData.activeSessionCreatedAt = FieldValue.serverTimestamp();
+    }
+
+    if (nonceRef) {
+      transaction.set(nonceRef, {
+        uid,
+        consumedAt: FieldValue.serverTimestamp(),
+        operation: "RECOVER_ACTIVE_SESSION",
+      });
     }
 
     if (doc.exists) {

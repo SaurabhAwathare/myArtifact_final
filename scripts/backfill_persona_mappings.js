@@ -1,5 +1,5 @@
 /**
- * Persona Mapping Backfill Script (v1.0.0)
+ * Persona Mapping Backfill Script (v1.1.0)
  *
  * Purpose: Ensures every active user's current anonymousId is registered in the
  * private persona_mapping registry. This is a prerequisite for the Historical UID Migration.
@@ -9,40 +9,29 @@
  * 2. Idempotent: Never overwrites existing mappings.
  * 3. Identity Reset Friendly: Does not touch historical mappings; only adds missing current ones.
  * 4. Verification-first: Mismatches are flagged for review, not corrected automatically.
+ * 5. Uses centralized EnvGuard for fail-closed project validation and environment safety.
+ *
+ * Usage:
+ *   node scripts/backfill_persona_mappings.js --project=<staging|production> [--dry-run]
+ *   node scripts/backfill_persona_mappings.js --project=<staging|production> --execute [--confirm-production-mutation]
  */
 
-const admin = require('firebase-admin');
-const minimist = require('minimist');
+const { initEnvGuard } = require('./lib/env_guard');
 
-const args = minimist(process.argv.slice(2), {
-  boolean: ['execute', 'dry-run', 'help'],
-  default: { 'dry-run': true }
-});
-
-if (args.help) {
-  console.log(`
-Usage: node backfill_persona_mappings.js [options]
-
-Options:
-  --execute       Perform mutations (Firestore).
-  --dry-run       Inventory only, no writes (Default).
-  --help          Show this message.
-  `);
-  process.exit(0);
-}
-
-// Initialize Admin SDK
-if (!admin.apps.length) {
-  admin.initializeApp({
-    projectId: 'myartifact-555e3'
+async function run(options = {}) {
+  const env = await initEnvGuard({
+    scriptName: 'backfill_persona_mappings.js',
+    operationType: 'MUTATIVE',
+    allowProduction: true,
+    ...options
   });
-}
 
-const db = admin.firestore();
+  const db = env.db;
+  const isLive = env.isLive;
 
-async function run() {
   console.log('\n--- Persona Mapping Backfill ---');
-  console.log(`Mode: ${args.execute ? 'EXECUTE' : 'DRY RUN'}`);
+  console.log(`Target Project : ${env.projectId} (${env.env})`);
+  console.log(`Execution Mode : ${isLive ? 'EXECUTE (MUTATIVE)' : 'DRY RUN (No Writes)'}`);
   console.log('--------------------------------\n');
 
   const stats = {
@@ -64,7 +53,7 @@ async function run() {
 
     for (const userDoc of usersSnap.docs) {
       const uid = userDoc.id;
-      const data = userDoc.data();
+      const data = userDoc.data() || {};
       const anonId = data.anonymousId;
 
       if (!anonId || anonId.trim() === '') {
@@ -78,7 +67,7 @@ async function run() {
       stats.reads++;
 
       if (mappingSnap.exists) {
-        const mappingData = mappingSnap.data();
+        const mappingData = mappingSnap.data() || {};
         if (mappingData.userId === uid) {
           stats.alreadyMapped++;
         } else {
@@ -86,10 +75,10 @@ async function run() {
           stats.mismatched++;
         }
       } else {
-        if (args.execute) {
+        if (isLive) {
           await mappingRef.set({
             userId: uid,
-            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            updatedAt: env.admin.firestore.FieldValue.serverTimestamp(),
             backfilled: true
           });
           console.log(`[CREATED] Mapped ${anonId} -> ${uid}`);
@@ -102,15 +91,19 @@ async function run() {
       }
     }
 
-    printReport(stats);
+    printReport(stats, isLive);
+    return { env, stats };
 
   } catch (err) {
     console.error(`FATAL ERROR: ${err.message}`);
+    if (options.exitOnError === false) {
+      throw err;
+    }
     process.exit(1);
   }
 }
 
-function printReport(stats) {
+function printReport(stats, isLive) {
   console.log('\n--- Backfill Report ---');
   console.log(`Total Users Processed:  ${stats.totalUsers}`);
   console.log(`Already Correctly Mapped: ${stats.alreadyMapped}`);
@@ -124,7 +117,7 @@ function printReport(stats) {
   if (stats.mismatched > 0 || stats.missingId > 0) {
     console.log('VERDICT: READY WITH EXCEPTIONS');
     console.log(`Reason: ${stats.mismatched + stats.missingId} records require manual review.`);
-  } else if (stats.created > 0 && !args.execute) {
+  } else if (stats.created > 0 && !isLive) {
     console.log('VERDICT: DRY RUN SUCCESSFUL');
     console.log('Action: Run with --execute to commit changes.');
   } else {
@@ -133,4 +126,11 @@ function printReport(stats) {
   console.log('-----------------------\n');
 }
 
-run();
+if (require.main === module) {
+  run().catch(err => {
+    console.error('[FATAL ERROR]', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { run };

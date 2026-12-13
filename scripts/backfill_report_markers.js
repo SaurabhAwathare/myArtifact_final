@@ -1,20 +1,33 @@
 /**
- * Administrative script to backfill private suppression markers for existing reports.
+ * Administrative script to backfill private suppression markers for existing reports (v1.1.0)
+ *
  * Performs a safe "touch" on report documents to trigger the onReportWrite Cloud Function.
+ * Uses centralized EnvGuard for project validation, credential checking, and dry-run safety.
+ *
+ * Usage:
+ *   node scripts/backfill_report_markers.js --project=<staging|production> [--dry-run]
+ *   node scripts/backfill_report_markers.js --project=<staging|production> --execute [--confirm-production-mutation]
  */
-const admin = require('firebase-admin');
-const { FieldValue } = require('firebase-admin/firestore');
 
-// Initialize Admin SDK
-// Required: GOOGLE_APPLICATION_CREDENTIALS environment variable or active firebase login
-if (!admin.apps.length) {
-    admin.initializeApp();
-}
+const { initEnvGuard } = require('./lib/env_guard');
 
-const db = admin.firestore();
+async function backfillReportMarkers(options = {}) {
+    const env = await initEnvGuard({
+        scriptName: 'backfill_report_markers.js',
+        operationType: 'MUTATIVE',
+        allowProduction: true,
+        ...options
+    });
 
-async function backfillReportMarkers() {
-    console.log('Starting Safety Sync Reconciliation (Backfill)...');
+    const db = env.db;
+    const isLive = env.isLive;
+    const FieldValue = env.admin.firestore.FieldValue;
+
+    console.log('================================================================');
+    console.log(' Starting Safety Sync Reconciliation (Backfill) ');
+    console.log('================================================================');
+    console.log(`Target Project : ${env.projectId} (${env.env})`);
+    console.log(`Execution Mode : ${isLive ? 'EXECUTE (MUTATIVE)' : 'DRY RUN (No Writes)'}\n`);
 
     const reportsRef = db.collection('reports');
     let lastDoc = null;
@@ -33,17 +46,19 @@ async function backfillReportMarkers() {
             break;
         }
 
-        const batch = db.batch();
+        const batch = isLive ? db.batch() : null;
         let batchUpdateCount = 0;
 
         snapshot.docs.forEach(doc => {
-            const data = doc.data();
+            const data = doc.data() || {};
 
             // Skip documents that have already been reconciled in a previous run
             if (!data._reconciledAt) {
-                batch.update(doc.ref, {
-                    '_reconciledAt': FieldValue.serverTimestamp()
-                });
+                if (isLive) {
+                    batch.update(doc.ref, {
+                        '_reconciledAt': FieldValue.serverTimestamp()
+                    });
+                }
                 batchUpdateCount++;
             } else {
                 totalSkipped++;
@@ -52,9 +67,11 @@ async function backfillReportMarkers() {
         });
 
         if (batchUpdateCount > 0) {
-            await batch.commit();
+            if (isLive) {
+                await batch.commit();
+            }
             totalProcessed += batchUpdateCount;
-            console.log(`Processed batch: ${batchUpdateCount} updated, ${snapshot.size - batchUpdateCount} skipped. Total updated: ${totalProcessed}`);
+            console.log(`Processed batch: ${batchUpdateCount} ${isLive ? 'updated' : 'would update'}, ${snapshot.size - batchUpdateCount} skipped. Total ${isLive ? 'updated' : 'pending'}: ${totalProcessed}`);
         } else {
             console.log(`Batch of ${snapshot.size} already reconciled. Skipping.`);
         }
@@ -67,13 +84,20 @@ async function backfillReportMarkers() {
         }
     }
 
-    console.log('--- Backfill Summary ---');
-    console.log(`Total Reports Updated: ${totalProcessed}`);
+    console.log('\n--- Backfill Summary ---');
+    console.log(`Mode: ${isLive ? 'EXECUTE' : 'DRY RUN'}`);
+    console.log(`Total Reports ${isLive ? 'Updated' : 'Pending'}: ${totalProcessed}`);
     console.log(`Total Reports Skipped: ${totalSkipped}`);
-    console.log('Reconciliation Complete.');
+    console.log('Reconciliation Complete.\n');
+
+    return { env, totalProcessed, totalSkipped };
 }
 
-backfillReportMarkers().catch(err => {
-    console.error('Reconciliation FATAL ERROR:', err);
-    process.exit(1);
-});
+if (require.main === module) {
+    backfillReportMarkers().catch(err => {
+        console.error('Reconciliation FATAL ERROR:', err);
+        process.exit(1);
+    });
+}
+
+module.exports = { backfillReportMarkers };

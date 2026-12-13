@@ -19,6 +19,8 @@ import com.saurabh.artifact.repository.ArtifactRepository
 import com.saurabh.artifact.repository.PlayableArtifactRepository
 import com.saurabh.artifact.repository.EngagementRepository
 import com.saurabh.artifact.repository.UserRepository
+import com.saurabh.artifact.repository.DraftRepository
+import com.saurabh.artifact.model.ArtifactLifecycle
 import com.saurabh.artifact.util.CoroutineExceptionHandlerUtils
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -54,6 +56,7 @@ class PlaybackSessionManager @Inject constructor(
     private val diagnosticLogger: DiagnosticLogger,
     private val qualifiedPlaySessionTracker: Lazy<QualifiedPlaySessionTracker>,
     private val authRepository: Lazy<com.saurabh.artifact.repository.AuthRepository>,
+    private val draftRepository: Lazy<DraftRepository>,
 ) {
     private val scope = CoroutineScope(
         SupervisorJob() + 
@@ -145,6 +148,24 @@ class PlaybackSessionManager @Inject constructor(
         scope.launch {
             authRepository.get().currentUser.collect { user ->
                 qualifiedPlaySessionTracker.get().onUserChanged(user?.uid)
+            }
+        }
+        scope.launch {
+            activePlayback.collectLatest { active ->
+                if (active != null && active.playbackType == PlaybackType.DRAFT_PREVIEW) {
+                    val draftId = active.artifactId
+                    draftRepository.get().observeDrafts().collect { drafts ->
+                        val draft = drafts.find { it.id == draftId }
+                        if (draft == null || draft.lifecycle == ArtifactLifecycle.PUBLISHED) {
+                            diagnosticLogger.info(
+                                DiagnosticCategory.PLAYER,
+                                "DRAFT_PREVIEW_TERMINATED_LIFECYCLE_CHANGED",
+                                mapOf(LogKeys.ARTIFACT_ID to (draftId as Any), "lifecycle" to ((draft?.lifecycle?.name ?: "DELETED") as Any))
+                            )
+                            stop()
+                        }
+                    }
+                }
             }
         }
     }
@@ -630,7 +651,9 @@ class PlaybackSessionManager @Inject constructor(
         _queue.value = emptyList()
         
         scope.launch {
-            getController()?.stop()
+            val c = getController()
+            c?.stop()
+            c?.clearMediaItems()
         }
     }
 

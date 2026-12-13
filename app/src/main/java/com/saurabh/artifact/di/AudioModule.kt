@@ -37,7 +37,8 @@ object AudioModule {
         userRepository: Lazy<UserRepository>,
         diagnosticLogger: com.saurabh.artifact.diagnostics.DiagnosticLogger,
         qualifiedPlaySessionTracker: Lazy<com.saurabh.artifact.audio.QualifiedPlaySessionTracker>,
-        authRepository: Lazy<com.saurabh.artifact.repository.AuthRepository>
+        authRepository: Lazy<com.saurabh.artifact.repository.AuthRepository>,
+        draftRepository: Lazy<com.saurabh.artifact.repository.DraftRepository>
     ): PlaybackSessionManager = 
         PlaybackSessionManager(
             context, 
@@ -50,7 +51,8 @@ object AudioModule {
             userRepository,
             diagnosticLogger,
             qualifiedPlaySessionTracker,
-            authRepository
+            authRepository,
+            draftRepository
         )
 
     @Provides

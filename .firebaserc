@@ -1,6 +1,6 @@
 {
   "projects": {
-    "default": "myartifact-555e3",
+    "default": "myartifact-staging",
     "production": "myartifact-555e3",
     "staging": "myartifact-staging"
   }

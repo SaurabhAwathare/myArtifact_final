@@ -110,6 +110,8 @@ class RecordingViewModel @Inject constructor(
         .launchIn(viewModelScope)
     }
 
+    private var hydrationJob: kotlinx.coroutines.Job? = null
+
     private fun loadInitialPrompt() {
         viewModelScope.launch {
             _uiState.update { it.copy(isPromptLoading = true, showPromptRetry = false) }
@@ -146,90 +148,44 @@ class RecordingViewModel @Inject constructor(
                     }
                 }
 
-                // Inbound Hydration Gate: Ensure remote consumption history is retrieved and merged before prompt selection
-                val hydrationResult = promptManager.ensureHydrated(currentUid)
-                val isHydrationEstablished = promptManager.isHydrationEstablished(currentUid)
+                // Immediate Local Availability: Select local prompt immediately without waiting for remote network request
+                selectPromptAfterHydration(currentUid)
 
-                when (hydrationResult) {
-                    is PromptHydrationState.Hydrated -> {
-                        diagnosticLogger.info(
-                            DiagnosticCategory.RECORDING,
-                            "PROMPT_HYDRATION_GATE_SUCCESS",
-                            mapOf("userId" to currentUid, "importedCount" to hydrationResult.importedCount)
-                        )
-                        selectPromptAfterHydration(currentUid)
-                    }
-                    is PromptHydrationState.OfflineUnavailable -> {
-                        if (isHydrationEstablished) {
-                            diagnosticLogger.warn(
-                                DiagnosticCategory.RECORDING,
-                                "PROMPT_HYDRATION_GATE_OFFLINE_FALLBACK_ESTABLISHED",
-                                mapOf("userId" to currentUid, "reason" to hydrationResult.message)
-                            )
-                            selectPromptAfterHydration(currentUid)
-                        } else {
-                            diagnosticLogger.warn(
-                                DiagnosticCategory.RECORDING,
-                                "PROMPT_HYDRATION_GATE_OFFLINE_BLOCKED_UNESTABLISHED",
-                                mapOf("userId" to currentUid, "reason" to hydrationResult.message)
-                            )
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
-                        }
-                    }
-                    is PromptHydrationState.TimedOut -> {
-                        if (isHydrationEstablished) {
-                            diagnosticLogger.warn(
-                                DiagnosticCategory.RECORDING,
-                                "PROMPT_HYDRATION_GATE_TIMEOUT_FALLBACK_ESTABLISHED",
-                                mapOf("userId" to currentUid, "timeoutMs" to hydrationResult.timeoutMs)
-                            )
-                            selectPromptAfterHydration(currentUid)
-                        } else {
-                            diagnosticLogger.warn(
-                                DiagnosticCategory.RECORDING,
-                                "PROMPT_HYDRATION_GATE_TIMEOUT_BLOCKED_UNESTABLISHED",
-                                mapOf("userId" to currentUid, "timeoutMs" to hydrationResult.timeoutMs)
-                            )
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
-                        }
-                    }
-                    is PromptHydrationState.Failed -> {
-                        diagnosticLogger.error(
-                            DiagnosticCategory.RECORDING,
-                            "PROMPT_HYDRATION_GATE_FAILED",
-                            mapOf("userId" to currentUid, "isAuth" to hydrationResult.isAuthOrSecurity),
-                            hydrationResult.cause
-                        )
-                        if (hydrationResult.isAuthOrSecurity) {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                            userSessionManager.setActivePromptId(null)
-                            return@launch
-                        } else if (isHydrationEstablished) {
-                            diagnosticLogger.info(
-                                DiagnosticCategory.RECORDING,
-                                "PROMPT_HYDRATION_GATE_LOCAL_FALLBACK_ESTABLISHED",
-                                mapOf("userId" to currentUid)
-                            )
-                            selectPromptAfterHydration(currentUid)
-                        } else {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
-                        }
-                    }
-                    PromptHydrationState.NotStarted,
-                    PromptHydrationState.Hydrating -> {
-                        if (isHydrationEstablished) {
-                            selectPromptAfterHydration(currentUid)
-                        } else {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
-                        }
-                    }
-                }
+                // Non-blocking background hydration with race protection
+                launchBackgroundHydration(currentUid)
             } finally {
                 _uiState.update { it.copy(isPromptLoading = false) }
+            }
+        }
+    }
+
+    private fun launchBackgroundHydration(currentUid: String) {
+        hydrationJob?.cancel()
+        hydrationJob = viewModelScope.launch {
+            try {
+                promptManager.ensureHydrated(currentUid)
+
+                // Safeguard 1: Race Protection.
+                // Do not overwrite a prompt that the Creator has already received, selected, or started using.
+                val existingPrompt = _uiState.value.currentPrompt
+                if (existingPrompt != null) {
+                    val isApproved = promptRepository.isApprovedPrompt(existingPrompt)
+                    val isConsumed = promptManager.isPromptConsumed(currentUid, existingPrompt.id)
+                    if (isApproved && !isConsumed) {
+                        _uiState.update { it.copy(isPromptVisible = true, showPromptRetry = false) }
+                        return@launch
+                    }
+                }
+
+                selectPromptAfterHydration(currentUid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                diagnosticLogger.warn(
+                    DiagnosticCategory.RECORDING,
+                    "PROMPT_BACKGROUND_HYDRATION_FAILED",
+                    mapOf("userId" to currentUid, "error" to (e.message ?: "unknown"))
+                )
             }
         }
     }
@@ -239,7 +195,7 @@ class RecordingViewModel @Inject constructor(
      */
     fun retryPromptHydration() {
         if (_uiState.value.isPromptLoading) return
-        _uiState.update { it.copy(isPromptLoading = true) }
+        _uiState.update { it.copy(isPromptLoading = true, showPromptRetry = false) }
         viewModelScope.launch {
             try {
                 val currentUser = authRepository.currentUser.value
@@ -263,36 +219,41 @@ class RecordingViewModel @Inject constructor(
                     }
                 }
 
+                // Immediate local selection
+                selectPromptAfterHydration(currentUid)
+
                 val hydrationResult = promptManager.ensureHydrated(currentUid, forceRefresh = true)
                 val isHydrationEstablished = promptManager.isHydrationEstablished(currentUid)
 
-                when (hydrationResult) {
-                    is PromptHydrationState.Hydrated -> {
-                        _uiState.update { it.copy(showPromptRetry = false) }
-                        selectPromptAfterHydration(currentUid)
-                    }
-                    is PromptHydrationState.Failed -> {
-                        if (hydrationResult.isAuthOrSecurity) {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                            userSessionManager.setActivePromptId(null)
-                        } else if (isHydrationEstablished) {
+                if (_uiState.value.currentPrompt == null) {
+                    when (hydrationResult) {
+                        is PromptHydrationState.Hydrated -> {
                             _uiState.update { it.copy(showPromptRetry = false) }
                             selectPromptAfterHydration(currentUid)
-                        } else {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
                         }
-                    }
-                    is PromptHydrationState.OfflineUnavailable,
-                    is PromptHydrationState.TimedOut,
-                    PromptHydrationState.NotStarted,
-                    PromptHydrationState.Hydrating -> {
-                        if (isHydrationEstablished) {
-                            _uiState.update { it.copy(showPromptRetry = false) }
-                            selectPromptAfterHydration(currentUid)
-                        } else {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
+                        is PromptHydrationState.Failed -> {
+                            if (hydrationResult.isAuthOrSecurity) {
+                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                                userSessionManager.setActivePromptId(null)
+                            } else if (isHydrationEstablished) {
+                                _uiState.update { it.copy(showPromptRetry = false) }
+                                selectPromptAfterHydration(currentUid)
+                            } else {
+                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                                userSessionManager.setActivePromptId(null)
+                            }
+                        }
+                        is PromptHydrationState.OfflineUnavailable,
+                        is PromptHydrationState.TimedOut,
+                        PromptHydrationState.NotStarted,
+                        PromptHydrationState.Hydrating -> {
+                            if (isHydrationEstablished) {
+                                _uiState.update { it.copy(showPromptRetry = false) }
+                                selectPromptAfterHydration(currentUid)
+                            } else {
+                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                                userSessionManager.setActivePromptId(null)
+                            }
                         }
                     }
                 }
@@ -369,24 +330,19 @@ class RecordingViewModel @Inject constructor(
                 currentSessionBatch = result.batchNumber
                 userSessionManager.setActivePromptId(result.prompt.id)
             }
-            is PromptSelectionResult.CatalogExhausted -> {
-                diagnosticLogger.info(DiagnosticCategory.RECORDING, "PROMPT_CATALOG_EXHAUSTED", mapOf("userId" to currentUid))
-                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                userSessionManager.setActivePromptId(null)
-            }
-            is PromptSelectionResult.BatchExhausted -> {
-                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                userSessionManager.setActivePromptId(null)
-            }
+            is PromptSelectionResult.CatalogExhausted,
+            is PromptSelectionResult.BatchExhausted,
             is PromptSelectionResult.Error -> {
-                diagnosticLogger.error(
-                    DiagnosticCategory.RECORDING,
-                    "PROMPT_LOADING_FAILED",
-                    mapOf("userId" to currentUid),
-                    result.cause
-                )
-                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                userSessionManager.setActivePromptId(null)
+                val fallback = promptRepository.getSmartFallback()
+                if (fallback != null) {
+                    _uiState.update { it.copy(currentPrompt = fallback, isPromptVisible = true, showPromptRetry = false) }
+                    currentSessionBatch = fallback.batchNumber
+                    userSessionManager.setActivePromptId(fallback.id)
+                } else {
+                    diagnosticLogger.info(DiagnosticCategory.RECORDING, "PROMPT_CATALOG_EXHAUSTED", mapOf("userId" to currentUid))
+                    _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                    userSessionManager.setActivePromptId(null)
+                }
             }
         }
     }
@@ -530,14 +486,24 @@ class RecordingViewModel @Inject constructor(
                         currentSessionBatch = result.batchNumber
                         userSessionManager.setActivePromptId(result.prompt.id)
                     }
-                    is PromptSelectionResult.CatalogExhausted -> {
-                        diagnosticLogger.info(DiagnosticCategory.RECORDING, "PROMPT_CATALOG_EXHAUSTED_ON_NEXT", mapOf("userId" to currentUid))
-                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false) }
-                        userSessionManager.setActivePromptId(null)
-                    }
+                    is PromptSelectionResult.CatalogExhausted,
                     is PromptSelectionResult.BatchExhausted -> {
-                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false) }
-                        userSessionManager.setActivePromptId(null)
+                        val fallback = promptRepository.getSmartFallback()
+                        if (fallback != null) {
+                            val updateResult = recordingSessionManager.updateActiveDraftPrompt(fallback.id)
+                            if (updateResult.isSuccess) {
+                                _uiState.update { it.copy(currentPrompt = fallback, isPromptVisible = true) }
+                                currentSessionBatch = fallback.batchNumber
+                                userSessionManager.setActivePromptId(fallback.id)
+                            } else {
+                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false) }
+                                userSessionManager.setActivePromptId(null)
+                            }
+                        } else {
+                            diagnosticLogger.info(DiagnosticCategory.RECORDING, "PROMPT_CATALOG_EXHAUSTED_ON_NEXT", mapOf("userId" to currentUid))
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false) }
+                            userSessionManager.setActivePromptId(null)
+                        }
                     }
                     is PromptSelectionResult.Error -> {
                         diagnosticLogger.error(
@@ -546,6 +512,7 @@ class RecordingViewModel @Inject constructor(
                             mapOf("userId" to currentUid, "currentPromptId" to (currentPrompt?.id ?: "none")),
                             result.cause
                         )
+                        // Preserve existing prompt on error
                     }
                 }
             } catch (e: CancellationException) {

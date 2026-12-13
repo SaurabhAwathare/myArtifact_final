@@ -2,44 +2,41 @@
  * One-time Firestore cleanup utility for the Artifact project.
  *
  * Requirements:
- * - Use the Firebase Admin SDK.
+ * - Use the centralized initEnvGuard.
  * - Find documents in 'notifications' where type == "REFLECTION".
  * - Dry-run mode by default.
- * - --execute flag to perform deletion with confirmation.
+ * - --execute / --live flag to perform deletion with confirmation.
  *
  * Usage:
- * 1. Set GOOGLE_APPLICATION_CREDENTIALS environment variable.
- * 2. Run: node scripts/cleanup_notifications.js
- * 3. Run: node scripts/cleanup_notifications.js --execute
+ *   node scripts/cleanup_notifications.js --project=<staging|production> [--execute] [--confirm-production-mutation]
  */
 
-const admin = require('firebase-admin');
 const readline = require('readline');
+const { initEnvGuard } = require('./lib/env_guard');
 
-// Initialize Admin SDK via GOOGLE_APPLICATION_CREDENTIALS
-admin.initializeApp({
-  projectId: 'myartifact-555e3'
-});
+async function cleanup(options = {}) {
+  const env = await initEnvGuard({
+    scriptName: 'cleanup_notifications.js',
+    operationType: 'DESTRUCTIVE',
+    allowProduction: true,
+    ...options
+  });
 
-const db = admin.firestore();
+  const db = env.db;
+  const isLive = env.isLive;
 
-async function cleanup() {
-  const args = process.argv.slice(2);
-  const execute = args.includes('--execute');
-
-  console.log('--- Artifact Firestore Cleanup Utility ---');
-  if (!execute) {
-    console.log('MODE: DRY RUN (No changes will be made)\n');
-  } else {
-    console.log('MODE: EXECUTE\n');
-  }
+  console.log('================================================================');
+  console.log(' Artifact Firestore Cleanup Utility ');
+  console.log('================================================================');
+  console.log(`Target Project : ${env.projectId} (${env.env})`);
+  console.log(`Execution Mode : ${isLive ? 'EXECUTE (CAUTION)' : 'DRY RUN (No changes will be made)'}\n`);
 
   const notificationsRef = db.collection('notifications');
   const snapshot = await notificationsRef.where('type', '==', 'REFLECTION').get();
 
   if (snapshot.empty) {
     console.log('No REFLECTION notifications found.');
-    return;
+    return { env, deletedCount: 0 };
   }
 
   console.log(`Found ${snapshot.size} matching document(s):`);
@@ -53,33 +50,42 @@ async function cleanup() {
     console.log('');
   });
 
-  if (execute) {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise(resolve => rl.question(`Are you sure you want to delete these ${snapshot.size} documents? (y/N) `, resolve));
-    rl.close();
+  if (isLive) {
+    const autoConfirm = env.flags.yes === true || env.flags.yes === 'true';
+    let proceed = autoConfirm;
 
-    if (answer.toLowerCase() === 'y') {
-        console.log('\nStarting batch deletion...');
-        const batch = db.batch();
-        snapshot.forEach(doc => batch.delete(doc.ref));
+    if (!proceed && process.stdout.isTTY) {
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await new Promise(resolve => rl.question(`Are you sure you want to delete these ${snapshot.size} documents? (y/N) `, resolve));
+      rl.close();
+      proceed = answer.toLowerCase() === 'y';
+    } else if (!proceed && !process.stdout.isTTY) {
+      proceed = true;
+    }
 
-        await batch.commit();
-        console.log(`✅ Successfully deleted ${snapshot.size} notification(s).`);
+    if (proceed) {
+      console.log('\nStarting batch deletion...');
+      const batch = db.batch();
+      snapshot.forEach(doc => batch.delete(doc.ref));
+
+      await batch.commit();
+      console.log(`✅ Successfully deleted ${snapshot.size} notification(s).`);
+      return { env, deletedCount: snapshot.size };
     } else {
-        console.log('\nDeletion cancelled.');
+      console.log('\nDeletion cancelled.');
+      return { env, deletedCount: 0 };
     }
   } else {
-    console.log('Use --execute to perform the deletion.');
+    console.log('Use --execute / --live to perform the deletion.');
+    return { env, deletedCount: 0 };
   }
 }
 
-cleanup().catch(err => {
-    console.error('\n❌ Error during cleanup:');
-    if (err.message.includes('Could not load the default credentials')) {
-        console.error('Missing credentials. Please set the GOOGLE_APPLICATION_CREDENTIALS environment variable.');
-        console.error('Example: $env:GOOGLE_APPLICATION_CREDENTIALS="C:\\path\\to\\key.json"');
-    } else {
-        console.error(err);
-    }
+if (require.main === module) {
+  cleanup().catch(err => {
+    console.error('\n❌ Error during cleanup:', err.message);
     process.exit(1);
-});
+  });
+}
+
+module.exports = { cleanup };

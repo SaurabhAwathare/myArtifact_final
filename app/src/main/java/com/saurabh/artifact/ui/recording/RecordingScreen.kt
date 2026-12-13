@@ -642,8 +642,46 @@ fun RecordingScreenContent(
                                         )
                                     }
                                 }
-                            } else {
+                            } else if (uiState.isPromptLoading) {
                                 CircularProgressIndicator(color = GoldAura500.copy(alpha = 0.2f))
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = promptHorizontalPadding)
+                                        .verticalScroll(rememberScrollState()),
+                                    horizontalAlignment = Alignment.Start,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "REFLECTION PROMPT",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GoldAura500.copy(alpha = 0.7f),
+                                        letterSpacing = 2.sp
+                                    )
+
+                                    Spacer(modifier = Modifier.height(promptSpacerSmall))
+
+                                    Text(
+                                        text = "What would you like to share today?",
+                                        style = MaterialTheme.typography.displayMedium.copy(
+                                            fontWeight = FontWeight.Light,
+                                            fontSize = promptFontSize
+                                        ),
+                                        color = Color.White,
+                                        textAlign = TextAlign.Start,
+                                        lineHeight = promptLineHeight
+                                    )
+
+                                    Spacer(modifier = Modifier.height(promptSpacerSmall))
+
+                                    Text(
+                                        text = "There’s no pressure to sound perfect.",
+                                        style = subtitleStyle,
+                                        color = Color.White.copy(alpha = 0.4f),
+                                        textAlign = TextAlign.Start
+                                    )
+                                }
                             }
                         }
                     }
@@ -832,44 +870,30 @@ fun RecordingScreenContent(
                             }
                         }
 
-                        if (uiState.currentPrompt == null && uiState.showPromptRetry) {
-                            Text(
-                                text = "Unable to retrieve your reflection history.",
-                                style = MaterialTheme.typography.displaySmall.copy(
-                                    fontWeight = FontWeight.Light,
-                                    fontSize = 20.sp
-                                ),
-                                color = Color.White,
-                                textAlign = TextAlign.Start,
-                                lineHeight = 26.sp
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Check your connection and try again.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.5f),
-                                textAlign = TextAlign.Start
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            if (!uiState.isPromptLoading) {
-                                TextButton(
-                                    onClick = onRetryPrompt,
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = GoldAura500
-                                    ),
-                                    contentPadding = PaddingValues(0.dp)
-                                ) {
-                                    Text(
-                                        text = "Retry",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Normal
-                                    )
-                                }
-                            } else {
+                        if (uiState.currentPrompt == null && !uiState.showPromptRetry) {
+                            if (uiState.isPromptLoading) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(20.dp),
                                     color = GoldAura500.copy(alpha = 0.4f),
                                     strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text(
+                                    text = "REFLECTION PROMPT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GoldAura500.copy(alpha = 0.7f),
+                                    letterSpacing = 2.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "What would you like to share today?",
+                                    style = MaterialTheme.typography.displaySmall.copy(
+                                        fontWeight = FontWeight.Light,
+                                        fontSize = 20.sp
+                                    ),
+                                    color = Color.White,
+                                    textAlign = TextAlign.Start,
+                                    lineHeight = 26.sp
                                 )
                             }
                         }

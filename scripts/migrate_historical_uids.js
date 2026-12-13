@@ -18,38 +18,7 @@
  * 4. Audit-First: Record snapshot before mutation.
  */
 
-const admin = require('firebase-admin');
-const minimist = require('minimist');
-
-const args = minimist(process.argv.slice(2), {
-  boolean: ['execute', 'dry-run', 'rollback', 'help'],
-  string: ['batch-size', 'collection'],
-  default: { 'dry-run': true, 'batch-size': '50' }
-});
-
-if (args.help) {
-  console.log(`
-Usage: node migrate_historical_uids.js [options]
-
-Options:
-  --execute       Perform mutations (Firestore).
-  --dry-run       Inventory only, no writes (Default).
-  --rollback      Restore legacy metadata from audit record.
-  --collection    Specific collection to scan (optional).
-  --batch-size    Number of documents per batch (Default: 50).
-  --help          Show this message.
-  `);
-  process.exit(0);
-}
-
-// Initialize Admin SDK
-if (!admin.apps.length) {
-  admin.initializeApp({
-    projectId: 'myartifact-555e3'
-  });
-}
-
-const db = admin.firestore();
+const { initEnvGuard } = require('./lib/env_guard');
 
 const STATES = {
   DISCOVERED: 'DISCOVERED',
@@ -69,19 +38,55 @@ const COLLECTIONS = [
   { name: 'usernames', uidField: 'uid', hasSnapshot: false }
 ];
 
-async function run() {
-  console.log('\n--- Artifact Legacy UID Migration ---');
-  console.log(`Mode: ${args.execute ? 'EXECUTE (CAUTION)' : (args.rollback ? 'ROLLBACK' : 'DRY RUN')}`);
-  console.log('--------------------------------------\n');
+async function run(options = {}) {
+  const env = await initEnvGuard({
+    scriptName: 'migrate_historical_uids.js',
+    operationType: 'MUTATIVE',
+    allowProduction: true,
+    ...options
+  });
 
-  if (args.rollback) {
-    await performRollback();
+  if (env.flags.help) {
+    console.log(`
+Usage: node migrate_historical_uids.js --project=<staging|production> [options]
+
+Options:
+  --project       Target environment ('staging' or 'production'). Required.
+  --execute       Perform mutations (Firestore).
+  --dry-run       Inventory only, no writes (Default).
+  --rollback      Restore legacy metadata from audit record.
+  --collection    Specific collection to scan (optional).
+  --confirm-production-mutation  Required for live execution on Production.
+  --help          Show this message.
+    `);
+    if (options.exitOnError !== false) {
+      process.exit(0);
+    }
+    return;
+  }
+
+  const db = env.db;
+  const admin = env.admin;
+  const isLive = env.isLive;
+  const isRollback = env.flags.rollback === true || env.flags.rollback === 'true';
+
+  console.log('\n================================================================');
+  console.log(' Artifact Legacy UID Migration ');
+  console.log('================================================================');
+  console.log(`Target Project : ${env.projectId} (${env.env})`);
+  console.log(`Execution Mode : ${isLive ? (isRollback ? 'ROLLBACK' : 'EXECUTE (CAUTION)') : 'DRY RUN'}`);
+  console.log('----------------------------------------------------------------\n');
+
+  if (isRollback) {
+    const stats = await performRollback(db, isLive);
+    return { env, stats };
   } else {
-    await performMigration();
+    const stats = await performMigration(db, admin, env.flags, isLive);
+    return { env, stats };
   }
 }
 
-async function performMigration() {
+async function performMigration(db, admin, flags, isLive) {
   const stats = {
     total: 0,
     deterministicallyMapped: 0,
@@ -94,8 +99,8 @@ async function performMigration() {
     writes: 0
   };
 
-  const targetCollections = args.collection
-    ? COLLECTIONS.filter(c => c.name === args.collection)
+  const targetCollections = flags.collection
+    ? COLLECTIONS.filter(c => c.name === flags.collection)
     : COLLECTIONS;
 
   for (const coll of targetCollections) {
@@ -122,18 +127,19 @@ async function performMigration() {
 
       stats.total++;
 
-      const resolution = await resolveHistoricalPersona(doc, coll, stats);
+      const resolution = await resolveHistoricalPersona(db, doc, coll, stats);
 
-      if (resolution.state === STATES.VERIFIED && args.execute) {
-        await executeSanitization(doc, coll, resolution.anonId, stats);
+      if (resolution.state === STATES.VERIFIED && isLive) {
+        await executeSanitization(db, admin, doc, coll, resolution.anonId, stats);
       }
     }
   }
 
-  printReport(stats);
+  printReport(stats, isLive);
+  return stats;
 }
 
-async function resolveHistoricalPersona(doc, coll, stats) {
+async function resolveHistoricalPersona(db, doc, coll, stats) {
   const data = doc.data();
   const uid = data[coll.uidField];
 
@@ -181,7 +187,7 @@ async function resolveHistoricalPersona(doc, coll, stats) {
   return { state: STATES.VERIFIED, anonId };
 }
 
-async function executeSanitization(doc, coll, anonId, stats) {
+async function executeSanitization(db, admin, doc, coll, anonId, stats) {
   const uid = doc.data()[coll.uidField];
   const auditId = `${coll.name}_${doc.id}`;
   const auditRef = db.collection('migration_audit').doc(auditId);
@@ -214,7 +220,7 @@ async function executeSanitization(doc, coll, anonId, stats) {
   }
 }
 
-function printReport(stats) {
+function printReport(stats, isLive) {
   console.log('\n--- Migration Report ---');
   console.log(`Processed: ${stats.total}`);
   console.log(`Deterministic: ${stats.deterministicallyMapped}`);
@@ -226,26 +232,45 @@ function printReport(stats) {
   console.log('------------------------');
   console.log(`Reads: ${stats.reads}`);
   console.log(`Writes: ${stats.writes}`);
+  console.log(`Mode: ${isLive ? 'EXECUTE' : 'DRY RUN'}`);
   console.log('------------------------\n');
 }
 
-async function performRollback() {
+async function performRollback(db, isLive) {
   const auditSnap = await db.collection('migration_audit').get();
   console.log(`Found ${auditSnap.size} audit records for rollback.`);
 
+  let restoredCount = 0;
   for (const auditDoc of auditSnap.docs) {
     const audit = auditDoc.data();
     const coll = COLLECTIONS.find(c => c.name === audit.collection);
 
     if (!coll) continue;
 
-    const docRef = audit.isGroup
-      ? db.collectionGroup(coll.name).doc(audit.documentId) // This won't work easily
-      : db.collection(coll.name).doc(audit.documentId);
+    const docRef = db.collection(coll.name).doc(audit.documentId);
+    const docSnap = await docRef.get();
 
-    // Simplification for rollback (assume top-level or known path)
-    // In production, we'd need the full path in audit.
+    if (docSnap.exists) {
+      if (isLive) {
+        await docRef.update({
+          [coll.uidField]: audit.originalUid
+        });
+        restoredCount++;
+        console.log(`[ROLLBACK] Restored ${coll.name}/${audit.documentId}`);
+      } else {
+        console.log(`[WOULD ROLLBACK] ${coll.name}/${audit.documentId}`);
+      }
+    }
   }
+
+  return { totalAuditRecords: auditSnap.size, restoredCount };
 }
 
-run();
+if (require.main === module) {
+  run().catch((err) => {
+    console.error('[FATAL ERROR]', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { run };

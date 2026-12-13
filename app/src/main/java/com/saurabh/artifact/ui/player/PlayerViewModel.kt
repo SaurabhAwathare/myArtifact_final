@@ -600,6 +600,10 @@ class PlayerViewModel @Inject constructor(
         playbackCoordinator.togglePlayPause()
     }
 
+    fun stop() {
+        playbackCoordinator.stop()
+    }
+
     fun seekTo(position: Long) {
         playbackCoordinator.seekTo(position.milliseconds)
         playbackCoordinator.updateScrubbingPosition(null)

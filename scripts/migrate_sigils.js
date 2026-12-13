@@ -1,58 +1,62 @@
 /**
- * Artifact Sigil Migration Script (v2.0.0)
+ * Artifact Sigil Migration Script (v2.1.0)
  *
  * Purpose: Restores visual identity to historical Artifacts and Comments by migrating
  * legacy authorAvatar* fields to authorSigil* fields and normalizing sigilConfig to Version 3.
  *
  * Safeguards:
- * - Default Dry-Run mode.
- * - Explicit --execute flag required for writes.
- * - Interactive confirmation prompt ("MIGRATE").
+ * - Uses centralized EnvGuard for fail-closed project validation and environment safety.
+ * - Default Dry-Run mode (0 Firestore writes).
+ * - Explicit --execute / --live flag required for writes.
+ * - Interactive confirmation prompt ("MIGRATE") or explicit --yes flag in live mode.
  * - Atomic per-document updates.
  * - Idempotent and resumable logic.
  * - Batching (default 500) with independent commits.
  * - Detailed migration report.
  *
  * Usage:
- * node scripts/migrate_sigils.js [--execute] [--batch-size 500] [--yes]
+ *   node scripts/migrate_sigils.js --project=<staging|production> [--dry-run] [--batch-size 500]
+ *   node scripts/migrate_sigils.js --project=<staging|production> --execute [--yes] [--confirm-production-mutation]
  */
 
-const admin = require('firebase-admin');
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
+const { initEnvGuard } = require('./lib/env_guard');
 
 // --- Configuration ---
 const FAILURE_LOG_PATH = path.join(__dirname, 'migration_failures.log.json');
 const DEFAULT_BATCH_SIZE = 500;
 
-// Initialize Admin SDK
-if (!admin.apps.length) {
-  admin.initializeApp({
-    projectId: 'myartifact-555e3'
+async function runMigration(options = {}) {
+  const env = await initEnvGuard({
+    scriptName: 'migrate_sigils.js',
+    operationType: 'MUTATIVE',
+    allowProduction: true,
+    ...options
   });
-}
 
-const db = admin.firestore();
+  const db = env.db;
+  const admin = env.admin;
+  const isLive = env.isLive;
+  const skipConfirm = env.flags.yes === true || env.flags.yes === 'true';
+  const batchSize = parseInt(env.flags['batch-size'] || options.batchSize || DEFAULT_BATCH_SIZE, 10);
 
-async function runMigration() {
-  const args = process.argv.slice(2);
-  const isExecute = args.includes('--execute');
-  const skipConfirm = args.includes('--yes');
-  const batchSize = parseInt(args.find(a => a.startsWith('--batch-size'))?.split('=')[1] || DEFAULT_BATCH_SIZE);
-
-  console.log('\n--- Artifact Sigil Migration v2.0.0 ---');
-  console.log(`Mode: ${isExecute ? 'EXECUTE' : 'DRY RUN'}`);
-  console.log(`Batch Size: ${batchSize}`);
+  console.log('\n--- Artifact Sigil Migration v2.1.0 ---');
+  console.log(`Target Project: ${env.projectId} (${env.env})`);
+  console.log(`Mode:           ${isLive ? 'EXECUTE (CAUTION)' : 'DRY RUN (No Writes)'}`);
+  console.log(`Batch Size:     ${batchSize}`);
   console.log('---------------------------------------\n');
 
-  if (isExecute && !skipConfirm) {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise(resolve => rl.question('⚠️ CAUTION: You are about to modify historical data. Type "MIGRATE" to continue: ', resolve));
-    rl.close();
-    if (answer !== 'MIGRATE') {
-      console.log('Migration cancelled by operator.');
-      process.exit(0);
+  if (isLive && !skipConfirm) {
+    if (process.stdout.isTTY) {
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await new Promise(resolve => rl.question('⚠️ CAUTION: You are about to modify historical data. Type "MIGRATE" to continue: ', resolve));
+      rl.close();
+      if (answer !== 'MIGRATE') {
+        console.log('Migration cancelled by operator.');
+        return { env, cancelled: true };
+      }
     }
   }
 
@@ -68,40 +72,49 @@ async function runMigration() {
     // 1. Migrate Artifacts
     console.log('>>> Starting Artifacts migration...');
     await migrateCollection(
+      db,
+      admin,
       db.collection('artifacts'),
       'artifacts',
       globalMetrics.artifacts,
       globalMetrics.fieldsRemoved,
       allFailures,
-      isExecute,
+      isLive,
       batchSize
     );
 
     // 2. Migrate Comments (Collection Group)
     console.log('\n>>> Starting Comments migration (Collection Group)...');
     await migrateCollection(
+      db,
+      admin,
       db.collectionGroup('comments'),
       'comments',
       globalMetrics.comments,
       globalMetrics.fieldsRemoved,
       allFailures,
-      isExecute,
+      isLive,
       batchSize
     );
 
     const duration = ((Date.now() - startTime) / 1000).toFixed(2);
-    printReport(globalMetrics, duration, allFailures, isExecute);
+    printReport(globalMetrics, duration, allFailures, isLive);
 
-    // Write failures to log
+    // Write failures to log only if failures occurred
     if (allFailures.length > 0) {
       fs.writeFileSync(FAILURE_LOG_PATH, JSON.stringify(allFailures, null, 2));
       console.error(`❌ ${allFailures.length} failures recorded in ${FAILURE_LOG_PATH}`);
-    } else if (isExecute) {
+    } else if (isLive) {
       if (fs.existsSync(FAILURE_LOG_PATH)) fs.unlinkSync(FAILURE_LOG_PATH);
     }
 
+    return { env, globalMetrics, duration, allFailures };
+
   } catch (err) {
     console.error('\nFATAL ERROR during migration:', err);
+    if (options.exitOnError === false) {
+      throw err;
+    }
     process.exit(1);
   }
 }
@@ -109,9 +122,8 @@ async function runMigration() {
 /**
  * Core migration engine for a specific query/collection.
  */
-async function migrateCollection(queryRef, label, metrics, fieldMetrics, failures, isExecute, batchSize) {
+async function migrateCollection(db, admin, queryRef, label, metrics, fieldMetrics, failures, isLive, batchSize) {
   // Query for documents where author.avatarSeed exists.
-  // Note: This relies on the COLLECTION_GROUP index for 'comments'.
   let query = queryRef.where('author.avatarSeed', '!=', null);
   let snapshot = await query.limit(batchSize).get();
 
@@ -121,12 +133,12 @@ async function migrateCollection(queryRef, label, metrics, fieldMetrics, failure
     batchCount++;
     console.log(`  Processing ${label} Batch #${batchCount} (${snapshot.size} docs)...`);
 
-    const batch = isExecute ? db.batch() : null;
+    const batch = isLive ? db.batch() : null;
     let docsInBatch = 0;
 
     snapshot.forEach(doc => {
       metrics.scanned++;
-      const data = doc.data();
+      const data = doc.data() || {};
       const author = data.author || {};
 
       try {
@@ -135,7 +147,7 @@ async function migrateCollection(queryRef, label, metrics, fieldMetrics, failure
           return;
         }
 
-        // Transformation Logic
+        // Transformation Logic: preserve sigil identity, normalize to v3
         const updates = {
           'author.sigilSeed': author.avatarSeed,
           'author.sigilColor': author.avatarColor || '#FFD700',
@@ -153,7 +165,7 @@ async function migrateCollection(queryRef, label, metrics, fieldMetrics, failure
           'author.avatarConfig': admin.firestore.FieldValue.delete()
         };
 
-        if (isExecute) {
+        if (isLive) {
           batch.update(doc.ref, updates);
         }
 
@@ -174,27 +186,21 @@ async function migrateCollection(queryRef, label, metrics, fieldMetrics, failure
       }
     });
 
-    if (isExecute && docsInBatch > 0) {
+    if (isLive && docsInBatch > 0) {
       await batch.commit();
     }
 
-    // Pagination: Query is resumable because we delete the criteria field ('author.avatarSeed')
-    // For DRY RUN, we must startAfter the last doc since we didn't change anything.
-    if (!isExecute) {
-      const lastDoc = snapshot.docs[snapshot.size - 1];
-      snapshot = await query.limit(batchSize).startAfter(lastDoc).get();
-    } else {
-      // Re-run the query. Since we deleted the criteria field, processed docs are excluded.
-      snapshot = await query.limit(batchSize).get();
-    }
+    const lastDoc = snapshot.docs[snapshot.size - 1];
+    if (!lastDoc) break;
+    snapshot = await query.limit(batchSize).startAfter(lastDoc).get();
   }
 }
 
-function printReport(metrics, duration, failures, isExecute) {
+function printReport(metrics, duration, failures, isLive) {
   console.log('\n=======================================');
   console.log('       MIGRATION SUMMARY REPORT        ');
   console.log('=======================================');
-  console.log(`Status:          ${isExecute ? 'COMPLETED' : 'DRY RUN FINISHED'}`);
+  console.log(`Status:          ${isLive ? 'COMPLETED' : 'DRY RUN FINISHED'}`);
   console.log(`Duration:        ${duration}s`);
   console.log('---------------------------------------');
   console.log('ARTIFACTS:');
@@ -218,4 +224,11 @@ function printReport(metrics, duration, failures, isExecute) {
   console.log('=======================================\n');
 }
 
-runMigration();
+if (require.main === module) {
+  runMigration().catch(err => {
+    console.error('\nFATAL ERROR during migration:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { runMigration };

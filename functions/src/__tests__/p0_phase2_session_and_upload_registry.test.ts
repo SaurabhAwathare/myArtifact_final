@@ -11,10 +11,15 @@ import { encryptResumableUri, decryptResumableUri } from "../util/resumableUriCr
 import { encodeCanonicalTlv, CanonicalTlvFields } from "../util/canonicalTlvEncoder";
 import { retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords } from "../recovery_scanner";
 
-// Test key pair for signed payloads
-const testKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-const TEST_P256_PUBLIC_KEY_BASE64 = testKeyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+// Key pair for enrolled Device A
+const deviceAKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const TEST_P256_PUBLIC_KEY_BASE64 = deviceAKeyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
 const TEST_DEVICE_KEY_ID = "key_init_111";
+
+// Key pair for transferring Device B
+const deviceBKeyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const TRANSFER_P256_PUBLIC_KEY_BASE64 = deviceBKeyPair.publicKey.export({ type: "spki", format: "der" }).toString("base64");
+const TRANSFER_DEVICE_KEY_ID = "key_transferred_999";
 
 function createSignedTransferPayload(
   uid: string = "user_p2_123",
@@ -24,7 +29,7 @@ function createSignedTransferPayload(
 ) {
   const timestamp = String(Date.now());
   const nonce = crypto.randomUUID();
-  const deviceKeyId = overrides.deviceKeyId || TEST_DEVICE_KEY_ID;
+  const deviceKeyId = overrides.deviceKeyId || TRANSFER_DEVICE_KEY_ID;
 
   const fields: CanonicalTlvFields = {
     uid,
@@ -42,13 +47,13 @@ function createSignedTransferPayload(
   const tlvBuf = encodeCanonicalTlv(fields);
   const signer = crypto.createSign("sha256");
   signer.update(tlvBuf);
-  const sigBuf = signer.sign({ key: testKeyPair.privateKey, dsaEncoding: "der" });
+  const sigBuf = signer.sign({ key: deviceBKeyPair.privateKey, dsaEncoding: "der" });
 
   return {
     deviceName: "Pixel 9 Pro",
     clientCorrelationId,
-    deviceKeyId: "key_transferred_999",
-    devicePublicKey: TEST_P256_PUBLIC_KEY_BASE64,
+    deviceKeyId: TRANSFER_DEVICE_KEY_ID,
+    devicePublicKey: TRANSFER_P256_PUBLIC_KEY_BASE64,
     signature: sigBuf.toString("base64"),
     signatureMetadata: {
       deviceKeyId: fields.deviceKeyId,
@@ -260,10 +265,10 @@ jest.mock("firebase-admin", () => {
     }),
     storage: () => ({
       bucket: () => ({
-        name: "artifact-staging",
+        name: "artifact-staging.appspot.com",
         file: () => ({
           createResumableUpload: jest.fn(async () => [
-            "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=mock_12345",
+            "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging.appspot.com/o?upload_id=mock_12345",
           ]),
         }),
       }),
@@ -361,7 +366,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
     it("2.1 Transfers active session cleanly and cancels in-flight upload sessions of previous session", async () => {
       // Seed an in-flight upload session for the old active session
       const sampleUri = "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=old_session_up_123";
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_old_1", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_old_1", {
         uploadId: "up_old_1",
         uid: "user_p2_123",
         activeSessionId: "session_init_111",
@@ -387,8 +392,9 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         const settingsDoc = mockDocs.get("users/user_p2_123/private/settings");
         expect(settingsDoc.activeSessionId).toBe(result.activeSessionId);
         expect(settingsDoc.activeDeviceKeyId).toBe("key_transferred_999");
+        expect(settingsDoc.activeDevicePublicKey).toBe(TRANSFER_P256_PUBLIC_KEY_BASE64);
 
-        const oldUploadSession = mockDocs.get("users/user_p2_123/private/upload_sessions/up_old_1");
+        const oldUploadSession = mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_old_1");
         expect(oldUploadSession.status).toBe("CANCELLED");
         expect(oldUploadSession.cancellationState).toBe("CANCELLED");
       } finally {
@@ -502,7 +508,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
   describe("4. Upload Session Registry & GCS Resumable URI Lifecycle", () => {
     it("4.1 Creates upload session, encrypts URI in Firestore, and returns raw URL over HTTPS", async () => {
       // Seed a valid draft reservation
-      mockDocs.set("users/user_p2_123/private/draft_reservations/draft_abc", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/draft_reservations/draft_abc", {
         draftId: "draft_abc",
         uid: "user_p2_123",
         activeSessionId: "session_init_111",
@@ -528,7 +534,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       expect(result.uploadUrl).toContain("storage.googleapis.com");
 
       // Verify stored document in Firestore
-      const storedDoc = mockDocs.get(`users/user_p2_123/private/upload_sessions/${result.uploadId}`);
+      const storedDoc = mockDocs.get(`users/user_p2_123/private/published_artifacts/upload_sessions/${result.uploadId}`);
       expect(storedDoc).toBeDefined();
       expect(storedDoc.uploadId).toBe(result.uploadId);
       expect(storedDoc.status).toBe("INITIATED");
@@ -539,7 +545,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
     });
 
     it("4.2 Rejects createUploadSession if draft is missing or expired or belongs to another session", async () => {
-      mockDocs.set("users/user_p2_123/private/draft_reservations/draft_other", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/draft_reservations/draft_other", {
         draftId: "draft_other",
         uid: "user_p2_123",
         activeSessionId: "session_old_other",
@@ -560,7 +566,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       const rawUri = "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=up_cancel_target_123";
       const encryptedUri = encryptResumableUri(rawUri);
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_cancel_123", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_cancel_123", {
         uploadId: "up_cancel_123",
         uid: "user_p2_123",
         activeSessionId: "session_init_111",
@@ -587,7 +593,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         );
 
         expect(result.status).toBe("CANCELLED");
-        const docData = mockDocs.get("users/user_p2_123/private/upload_sessions/up_cancel_123");
+        const docData = mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_cancel_123");
         expect(docData.status).toBe("CANCELLED");
         expect(docData.cancellationState).toBe("CANCELLED");
       } finally {
@@ -599,7 +605,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       const rawUri = "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=up_fail_net_123";
       const encryptedUri = encryptResumableUri(rawUri);
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_fail_net_123", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_fail_net_123", {
         uploadId: "up_fail_net_123",
         uid: "user_p2_123",
         activeSessionId: "session_init_111",
@@ -626,7 +632,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         );
 
         expect(result.status).toBe("FAILED_RETRY_SCHEDULED");
-        const docData = mockDocs.get("users/user_p2_123/private/upload_sessions/up_fail_net_123");
+        const docData = mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_fail_net_123");
         expect(docData.cancellationState).toBe("FAILED_RETRY_SCHEDULED");
       } finally {
         globalThis.fetch = originalFetch;
@@ -635,7 +641,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
 
     it("4.5 Corrupted ciphertext does not trigger HTTP DELETE and sets FAILED_RETRY_SCHEDULED (Remediation B)", async () => {
       const corruptedCiphertext = "a1b2c3d4:e5f6a7b8:12345678";
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_corrupt_123", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_corrupt_123", {
         uploadId: "up_corrupt_123",
         uid: "user_p2_123",
         activeSessionId: "session_init_111",
@@ -663,7 +669,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         expect(fetchSpy).not.toHaveBeenCalled();
         expect(result.status).toBe("FAILED_RETRY_SCHEDULED");
 
-        const docData = mockDocs.get("users/user_p2_123/private/upload_sessions/up_corrupt_123");
+        const docData = mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_corrupt_123");
         expect(docData.cancellationState).toBe("FAILED_RETRY_SCHEDULED");
         expect(docData.status).not.toBe("CANCELLED");
       } finally {
@@ -672,7 +678,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
     });
 
     it("4.6 Rejects cancelUploadSession for COMPLETED upload session", async () => {
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_completed_123", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_completed_123", {
         uploadId: "up_completed_123",
         uid: "user_p2_123",
         activeSessionId: "session_init_111",
@@ -698,7 +704,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       const rawUri = "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=up_retry_succ_123";
       const encryptedUri = encryptResumableUri(rawUri);
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_retry_succ_123", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_retry_succ_123", {
         uploadId: "up_retry_succ_123",
         uid: "user_p2_123",
         activeSessionId: "session_old_111",
@@ -719,7 +725,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         expect(report.retriedCount).toBe(1);
         expect(report.succeededCount).toBe(1);
 
-        const docData = mockDocs.get("users/user_p2_123/private/upload_sessions/up_retry_succ_123");
+        const docData = mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_retry_succ_123");
         expect(docData.status).toBe("CANCELLED");
         expect(docData.cancellationState).toBe("CANCELLED");
       } finally {
@@ -730,7 +736,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
     it("5.2 Scanner retains record and sets DECRYPTION_FAILED when decryption fails during retry", async () => {
       const corruptedUri = "bad_ciphertext_format:123:456";
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_retry_bad_crypto", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_retry_bad_crypto", {
         uploadId: "up_retry_bad_crypto",
         uid: "user_p2_123",
         activeSessionId: "session_old_111",
@@ -745,7 +751,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       expect(report.retriedCount).toBe(1);
       expect(report.failedCount).toBe(1);
 
-      const docData = mockDocs.get("users/user_p2_123/private/upload_sessions/up_retry_bad_crypto");
+      const docData = mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_retry_bad_crypto");
       expect(docData.cancellationState).toBe("FAILED_TERMINAL");
       expect(docData.status).toBe("FAILED_TERMINAL");
       expect(docData.lastErrorCategory).toBe("DECRYPTION_FAILED");
@@ -755,7 +761,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       const rawUri = "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=up_recent_retry";
       const encryptedUri = encryptResumableUri(rawUri);
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_recent_retry", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_recent_retry", {
         uploadId: "up_recent_retry",
         uid: "user_p2_123",
         activeSessionId: "session_old_111",
@@ -774,7 +780,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       const eightDaysAgoMs = Date.now() - 8 * 24 * 60 * 60 * 1000;
       const oneDayAgoMs = Date.now() - 1 * 24 * 60 * 60 * 1000;
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_old_terminal", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_old_terminal", {
         uploadId: "up_old_terminal",
         uid: "user_p2_123",
         status: "CANCELLED",
@@ -782,7 +788,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         createdAt: { toMillis: () => eightDaysAgoMs },
       });
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_recent_terminal", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_recent_terminal", {
         uploadId: "up_recent_terminal",
         uid: "user_p2_123",
         status: "CANCELLED",
@@ -790,7 +796,7 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
         createdAt: { toMillis: () => oneDayAgoMs },
       });
 
-      mockDocs.set("users/user_p2_123/private/upload_sessions/up_old_unresolved", {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/upload_sessions/up_old_unresolved", {
         uploadId: "up_old_unresolved",
         uid: "user_p2_123",
         status: "INITIATED",
@@ -801,9 +807,9 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       const deletedCount = await cleanupExpiredUploadRegistryRecords();
       expect(deletedCount).toBe(1);
 
-      expect(mockDocs.get("users/user_p2_123/private/upload_sessions/up_old_terminal")).toBeUndefined();
-      expect(mockDocs.get("users/user_p2_123/private/upload_sessions/up_recent_terminal")).toBeDefined();
-      expect(mockDocs.get("users/user_p2_123/private/upload_sessions/up_old_unresolved")).toBeDefined();
+      expect(mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_old_terminal")).toBeUndefined();
+      expect(mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_recent_terminal")).toBeDefined();
+      expect(mockDocs.get("users/user_p2_123/private/published_artifacts/upload_sessions/up_old_unresolved")).toBeDefined();
     });
   });
 });

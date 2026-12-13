@@ -18,10 +18,10 @@
             <InsightsFilterSettings>
               <option name="connection">
                 <ConnectionSetting>
-                  <option name="appId" value="com.example.appcheck.repro" />
-                  <option name="mobileSdkAppId" value="1:1002864539573:android:7339f47cd98c02ae290bfc" />
-                  <option name="projectId" value="myartifact-555e3" />
-                  <option name="projectNumber" value="1002864539573" />
+                  <option name="appId" value="com.saurabh.artifact.staging.debug" />
+                  <option name="mobileSdkAppId" value="1:816592765202:android:e001570ee5e656800a73cb" />
+                  <option name="projectId" value="myartifact-staging" />
+                  <option name="projectNumber" value="816592765202" />
                 </ConnectionSetting>
               </option>
               <option name="signal" value="SIGNAL_UNSPECIFIED" />
