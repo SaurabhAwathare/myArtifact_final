@@ -9,13 +9,11 @@ const testEnv = functionsTest();
 jest.mock("firebase-admin/firestore", () => ({
   FieldValue: {
     serverTimestamp: () => ({ timestamp: "now" }),
-    delete: () => ({ isDelete: true }),
   },
 }));
 
 const mockBulkWriter = {
   update: jest.fn(),
-  delete: jest.fn(),
   close: jest.fn(() => Promise.resolve()),
 };
 
@@ -58,12 +56,6 @@ jest.mock("firebase-admin", () => {
     get: jest.fn(),
     recursiveDelete: jest.fn(() => Promise.resolve()),
     bulkWriter: jest.fn(() => mockBulkWriter),
-    runTransaction: jest.fn(async (cb: any) => cb({
-      get: jest.fn(async (ref: any) => ({ exists: false, data: () => ({}) })),
-      set: jest.fn(),
-      update: jest.fn(),
-      delete: jest.fn(),
-    })),
   };
 
   return {
@@ -105,42 +97,15 @@ describe("Legal Hold & Evidence Preservation", () => {
         { id: "art_normal", ref: { id: "art_normal" }, data: () => ({ status: "ACTIVE", moderation: { legalHold: false } }) }
       ];
 
-      // Intercept the registry collection query inside users/suspect_user
-      const makeRecursiveDocMock = (docId: string) => ({
-        id: docId,
-        get: jest.fn(() => Promise.resolve({
-          exists: true,
-          data: () => {
-            const found = mockArtifacts.find((a) => a.id === docId);
-            return found ? found.data() : {};
-          },
-        })),
-        delete: jest.fn(() => Promise.resolve()),
-        collection: jest.fn(() => makeRecursiveCollMock()),
-      });
-
-      const makeRecursiveCollMock = () => ({
-        doc: jest.fn((docId?: string) => makeRecursiveDocMock(docId || "gen_doc")),
-        where: jest.fn().mockReturnThis(),
-        limit: jest.fn(() => ({
-          get: jest.fn(() => Promise.resolve({ empty: false, size: 2, docs: mockArtifacts })),
-        })),
-        get: jest.fn(() => Promise.resolve({ empty: true, size: 0, docs: [] })),
-      });
-
-      (db.collection as jest.Mock).mockImplementation((name: any) => {
-        if (name === "users") {
-          return makeRecursiveCollMock();
-        }
+      // Use mockImplementationOnce to preserve original behavior for other calls
+      (db.collection as jest.Mock).mockImplementationOnce((name: any) => {
         if (name === "artifacts") {
           return {
-            doc: jest.fn((id: string) => makeRecursiveDocMock(id)),
             where: jest.fn().mockReturnThis(),
-            limit: jest.fn().mockReturnThis(),
-            get: jest.fn(() => Promise.resolve({ empty: true, size: 0, docs: [] })),
+            get: jest.fn(() => Promise.resolve({ empty: false, size: 2, docs: mockArtifacts }))
           };
         }
-        return makeRecursiveCollMock();
+        return (db.collection as any).getMockImplementation()(name);
       });
 
       await wrapped({ uid } as any);

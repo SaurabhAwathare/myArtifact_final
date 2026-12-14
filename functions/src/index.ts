@@ -5152,14 +5152,49 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
     }
   }
 
-  // Derive Server Audio URL
+  // Derive Server Audio URL with guaranteed Firebase Storage download token
   const destAudioFile = bucket.file(destPath);
-  const [destAudioMetadata] = await destAudioFile.getMetadata();
+  let [destAudioMetadata] = await destAudioFile.getMetadata();
+  const existingCustomMetadata = destAudioMetadata.metadata || {};
+  let audioDownloadToken = existingCustomMetadata.firebaseStorageDownloadTokens;
+
+  if (typeof audioDownloadToken !== "string" || audioDownloadToken.trim().length === 0) {
+    audioDownloadToken = crypto.randomUUID();
+    const updatedCustomMetadata = {
+      ...existingCustomMetadata,
+      firebaseStorageDownloadTokens: audioDownloadToken,
+    };
+
+    try {
+      await destAudioFile.setMetadata({
+        metadata: updatedCustomMetadata,
+      });
+    } catch (metaErr: any) {
+      logger.error(`[FINALIZE_PUBLISH] Failed to set firebaseStorageDownloadTokens metadata on destination audio object ${destPath}:`, metaErr);
+      await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", metaErr?.message);
+      throw new functions.https.HttpsError("internal", "Failed to persist audio download token metadata.");
+    }
+
+    try {
+      [destAudioMetadata] = await destAudioFile.getMetadata();
+    } catch (metaReadErr: any) {
+      logger.error(`[FINALIZE_PUBLISH] Failed to re-read metadata on destination audio object ${destPath}:`, metaReadErr);
+      await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", metaReadErr?.message);
+      throw new functions.https.HttpsError("internal", "Failed to verify audio download token metadata.");
+    }
+
+    const verifiedToken = destAudioMetadata.metadata?.firebaseStorageDownloadTokens;
+    if (!verifiedToken || verifiedToken !== audioDownloadToken) {
+      logger.error(`[FINALIZE_PUBLISH] Failed to verify firebaseStorageDownloadTokens metadata on destination audio object ${destPath}`);
+      await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", "Download token verification mismatch");
+      throw new functions.https.HttpsError("internal", "Failed to verify audio download token metadata.");
+    }
+  } else {
+    audioDownloadToken = audioDownloadToken.trim();
+  }
+
   const encodedAudioPath = encodeURIComponent(destPath);
-  const audioDownloadToken = destAudioMetadata.metadata?.firebaseStorageDownloadTokens;
-  const serverAudioUrl = audioDownloadToken ?
-    `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedAudioPath}?alt=media&token=${audioDownloadToken}` :
-    `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedAudioPath}?alt=media`;
+  const serverAudioUrl = `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedAudioPath}?alt=media&token=${audioDownloadToken}`;
 
   // Phase 4: Transaction 2 — Publication Commit (Inside Firestore Tx)
   try {

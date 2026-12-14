@@ -131,11 +131,30 @@ const mockFirestore = {
 
 const mockBucket = {
   file: jest.fn((filePath: string) => {
-    const fileInfo = mockStorageFiles.get(filePath) || { exists: false };
     return {
       filePath,
-      exists: jest.fn(async () => [fileInfo.exists]),
-      getMetadata: jest.fn(async () => [fileInfo.metadata || {}]),
+      exists: jest.fn(async () => {
+        const fileInfo = mockStorageFiles.get(filePath);
+        return [fileInfo?.exists ?? false];
+      }),
+      getMetadata: jest.fn(async () => {
+        const fileInfo = mockStorageFiles.get(filePath);
+        return [fileInfo?.metadata || {}];
+      }),
+      setMetadata: jest.fn(async (newMetadataObj: any) => {
+        const cur = mockStorageFiles.get(filePath) || { exists: true, metadata: {} };
+        const updatedCustomMetadata = {
+          ...(cur.metadata?.metadata || {}),
+          ...(newMetadataObj?.metadata || {}),
+        };
+        const mergedMetadata = {
+          ...cur.metadata,
+          ...newMetadataObj,
+          metadata: updatedCustomMetadata,
+        };
+        mockStorageFiles.set(filePath, { ...cur, metadata: mergedMetadata });
+        return [{ metadata: mergedMetadata }];
+      }),
     };
   }),
 };

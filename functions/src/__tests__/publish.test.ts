@@ -230,16 +230,53 @@ const mockFirestore = {
 
 const mockBucket = {
   file: jest.fn((filePath: string) => {
-    const fileInfo = mockStorageFiles.get(filePath) || { exists: false };
     return {
       filePath,
-      exists: jest.fn(async () => [fileInfo.exists]),
-      getMetadata: jest.fn(async () => [fileInfo.metadata || {}]),
-      download: jest.fn(async () => [
-        fileInfo.content !== undefined
-          ? Buffer.from(fileInfo.content)
-          : Buffer.from("[]"),
-      ]),
+      exists: jest.fn(async () => {
+        const fileInfo = mockStorageFiles.get(filePath);
+        return [fileInfo?.exists ?? false];
+      }),
+      getMetadata: jest.fn(async () => {
+        const fileInfo = mockStorageFiles.get(filePath);
+        return [fileInfo?.metadata || {}];
+      }),
+      setMetadata: jest.fn(async (newMetadataObj: any) => {
+        const cur = mockStorageFiles.get(filePath) || { exists: true, metadata: {} };
+        const updatedCustomMetadata = {
+          ...(cur.metadata?.metadata || {}),
+          ...(newMetadataObj?.metadata || {}),
+        };
+        const mergedMetadata = {
+          ...cur.metadata,
+          ...newMetadataObj,
+          metadata: updatedCustomMetadata,
+        };
+        mockStorageFiles.set(filePath, { ...cur, metadata: mergedMetadata });
+        return [{ metadata: mergedMetadata }];
+      }),
+      download: jest.fn(async () => {
+        const fileInfo = mockStorageFiles.get(filePath);
+        return [
+          fileInfo?.content !== undefined
+            ? Buffer.from(fileInfo.content)
+            : Buffer.from("[]"),
+        ];
+      }),
+      copy: jest.fn(async (destFileObj: any) => {
+        const destPath = typeof destFileObj === "string" ? destFileObj : (destFileObj?.filePath || destFileObj?.path || String(destFileObj));
+        const srcInfo = mockStorageFiles.get(filePath) || { exists: true, metadata: {} };
+        mockStorageFiles.set(destPath, {
+          exists: true,
+          metadata: srcInfo.metadata ? { ...srcInfo.metadata } : { size: "1024", generation: "500" },
+        });
+      }),
+      delete: jest.fn(async () => {
+        const cur = mockStorageFiles.get(filePath);
+        if (cur) {
+          mockStorageFiles.set(filePath, { exists: false, metadata: cur.metadata });
+        }
+        return {};
+      }),
     };
   }),
 };
@@ -596,8 +633,8 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
         expect(res).toEqual({ status: "SUCCESS", artifactId: "art_omit_test" });
 
         const writtenPayload = mockFirestoreDocs.get("artifacts/art_omit_test");
-        expect(writtenPayload.audioUrl).toBe(
-          "https://firebasestorage.googleapis.com/v0/b/myartifact-555e3.firebasestorage.app/o/artifacts%2Fart_omit_test.m4a?alt=media"
+        expect(writtenPayload.audioUrl).toContain(
+          "https://firebasestorage.googleapis.com/v0/b/myartifact-555e3.firebasestorage.app/o/artifacts%2Fart_omit_test.m4a?alt=media&token="
         );
       });
     });
@@ -2618,9 +2655,288 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
 
               expect(mockFirestoreDocs.get(`users/${uid}/private/published_artifacts/artifacts/draft_retry_test`)).toBeUndefined();
             });
+
+        describe("Permanent Download Token Guarantee", () => {
+          const uid = "token_user_1";
+          const context = {
+            app: { appId: "test-app-id" },
+            auth: {
+              uid,
+              token: {
+                firebase: { sign_in_provider: "custom" },
+                activeSessionId: "sess_token_1",
+              },
+            },
+          };
+
+          beforeEach(() => {
+            mockFirestoreDocs.set(`users/${uid}`, {
+              anonymousId: "anon_token_1",
+              anonymousName: "Token Tester",
+              anonymousSigil: "Sigil",
+              sigilSeed: "seed",
+              sigilColor: "#FFD700",
+              sigilConfig: {},
+            });
+            mockFirestoreDocs.set(`users/${uid}/private/settings`, {
+              activeSessionId: "sess_token_1",
+            });
+            mockFirestoreDocs.set("system/config", {
+              publishingEnabled: true,
+            });
+          });
+
+          it("1. Destination object already has a download token: existing token is reused", async () => {
+            const cleanDraftId = "draft_existing_token";
+            const existingToken = "existing-uuid-token-9999";
+            const digest = myFunctions.computeMetadataDigest("Token Title 1", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "RESERVED",
+              episodeNumber: 10,
+              approvedTitle: "Token Title 1",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+            });
+
+            mockStorageFiles.set(`staging/${uid}/${cleanDraftId}/audio.aac`, {
+              exists: true,
+              metadata: { size: "2048", metadata: { firebaseStorageDownloadTokens: existingToken } },
+            });
+
+            const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+            const res = await wrapped(
+              { draftId: cleanDraftId, title: "Token Title 1", emotions: ["Calm"], durationMs: 5000 },
+              context
+            );
+
+            expect(res.status).toBe("SUCCESS");
+            expect(res.artifactId).toBe(cleanDraftId);
+
+            const artDoc = mockFirestoreDocs.get(`artifacts/${cleanDraftId}`);
+            expect(artDoc).toBeDefined();
+            expect(artDoc.audioUrl).toContain(`token=${existingToken}`);
+
+            const destFileMeta = mockStorageFiles.get(`artifacts/${cleanDraftId}.m4a`)?.metadata;
+            expect(destFileMeta?.metadata?.firebaseStorageDownloadTokens).toBe(existingToken);
+          });
+
+          it("2. Destination object has no token: a new secure token is generated and persisted", async () => {
+            const cleanDraftId = "draft_no_token";
+            const digest = myFunctions.computeMetadataDigest("Token Title 2", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "RESERVED",
+              episodeNumber: 11,
+              approvedTitle: "Token Title 2",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+            });
+
+            mockStorageFiles.set(`staging/${uid}/${cleanDraftId}/audio.aac`, {
+              exists: true,
+              metadata: { size: "2048" },
+            });
+
+            const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+            const res = await wrapped(
+              { draftId: cleanDraftId, title: "Token Title 2", emotions: ["Calm"], durationMs: 5000 },
+              context
+            );
+
+            expect(res.status).toBe("SUCCESS");
+            const artDoc = mockFirestoreDocs.get(`artifacts/${cleanDraftId}`);
+            expect(artDoc).toBeDefined();
+
+            const destFileMeta = mockStorageFiles.get(`artifacts/${cleanDraftId}.m4a`)?.metadata;
+            const generatedToken = destFileMeta?.metadata?.firebaseStorageDownloadTokens;
+            expect(typeof generatedToken).toBe("string");
+            expect(generatedToken.length).toBeGreaterThan(10);
+            expect(artDoc.audioUrl).toContain(`token=${generatedToken}`);
+          });
+
+          it("3. Existing custom metadata is preserved when token is added", async () => {
+            const cleanDraftId = "draft_preserve_custom_meta";
+            const digest = myFunctions.computeMetadataDigest("Token Title 3", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "RESERVED",
+              episodeNumber: 12,
+              approvedTitle: "Token Title 3",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+            });
+
+            mockStorageFiles.set(`staging/${uid}/${cleanDraftId}/audio.aac`, {
+              exists: true,
+              metadata: {
+                size: "2048",
+                metadata: {
+                  customHeader: "value_123",
+                  contentType: "audio/aac",
+                },
+              },
+            });
+
+            const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+            await wrapped(
+              { draftId: cleanDraftId, title: "Token Title 3", emotions: ["Calm"], durationMs: 5000 },
+              context
+            );
+
+            const destFileMeta = mockStorageFiles.get(`artifacts/${cleanDraftId}.m4a`)?.metadata;
+            expect(destFileMeta?.metadata?.customHeader).toBe("value_123");
+            expect(destFileMeta?.metadata?.contentType).toBe("audio/aac");
+            expect(typeof destFileMeta?.metadata?.firebaseStorageDownloadTokens).toBe("string");
+          });
+
+          it("4. Firestore audioUrl contains the exact token persisted in GCS metadata", async () => {
+            const cleanDraftId = "draft_exact_match";
+            const digest = myFunctions.computeMetadataDigest("Token Title 4", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "RESERVED",
+              episodeNumber: 13,
+              approvedTitle: "Token Title 4",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+            });
+
+            mockStorageFiles.set(`staging/${uid}/${cleanDraftId}/audio.aac`, {
+              exists: true,
+              metadata: { size: "2048" },
+            });
+
+            const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+            await wrapped(
+              { draftId: cleanDraftId, title: "Token Title 4", emotions: ["Calm"], durationMs: 5000 },
+              context
+            );
+
+            const artDoc = mockFirestoreDocs.get(`artifacts/${cleanDraftId}`);
+            const destFileMeta = mockStorageFiles.get(`artifacts/${cleanDraftId}.m4a`)?.metadata;
+            const gcsToken = destFileMeta?.metadata?.firebaseStorageDownloadTokens;
+
+            const urlObj = new URL(artDoc.audioUrl);
+            const tokenInUrl = urlObj.searchParams.get("token");
+
+            expect(tokenInUrl).toBe(gcsToken);
+          });
+
+          it("5. Retry after metadata update does not rotate the token", async () => {
+            const cleanDraftId = "draft_retry_no_rotate";
+            const initialToken = "stable-token-uuid-1111";
+            const digest = myFunctions.computeMetadataDigest("Token Title 5", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "PROMOTING",
+              episodeNumber: 14,
+              approvedTitle: "Token Title 5",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+            });
+
+            mockStorageFiles.set(`artifacts/${cleanDraftId}.m4a`, {
+              exists: true,
+              metadata: {
+                size: "2048",
+                metadata: { firebaseStorageDownloadTokens: initialToken },
+              },
+            });
+
+            const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+            await wrapped(
+              { draftId: cleanDraftId, title: "Token Title 5", emotions: ["Calm"], durationMs: 5000 },
+              context
+            );
+
+            const artDoc = mockFirestoreDocs.get(`artifacts/${cleanDraftId}`);
+            expect(artDoc.audioUrl).toContain(`token=${initialToken}`);
+
+            const destFileMeta = mockStorageFiles.get(`artifacts/${cleanDraftId}.m4a`)?.metadata;
+            expect(destFileMeta?.metadata?.firebaseStorageDownloadTokens).toBe(initialToken);
+          });
+
+          it("6. Retry after object promotion remains safe", async () => {
+            const cleanDraftId = "draft_retry_after_promo";
+            const digest = myFunctions.computeMetadataDigest("Token Title 6", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "PROMOTING",
+              episodeNumber: 15,
+              approvedTitle: "Token Title 6",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+              stagingSourceGeneration: "100",
+            });
+
+            mockStorageFiles.set(`artifacts/${cleanDraftId}.m4a`, {
+              exists: true,
+              metadata: { size: "2048", generation: "100" },
+            });
+
+            const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+            const res = await wrapped(
+              { draftId: cleanDraftId, title: "Token Title 6", emotions: ["Calm"], durationMs: 5000 },
+              context
+            );
+
+            expect(res.status).toBe("SUCCESS");
+            const artDoc = mockFirestoreDocs.get(`artifacts/${cleanDraftId}`);
+            expect(artDoc).toBeDefined();
+            expect(artDoc.audioUrl).toContain("token=");
+          });
+
+          it("7. Metadata persistence failure prevents publication from being reported as successful", async () => {
+            const cleanDraftId = "draft_meta_fail";
+            const digest = myFunctions.computeMetadataDigest("Token Title 7", ["Calm"]);
+
+            mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`, {
+              status: "RESERVED",
+              episodeNumber: 16,
+              approvedTitle: "Token Title 7",
+              approvedEmotions: ["Calm"],
+              metadataDigest: digest,
+            });
+
+            mockStorageFiles.set(`staging/${uid}/${cleanDraftId}/audio.aac`, {
+              exists: true,
+              metadata: { size: "2048" },
+            });
+
+            const originalFile = mockBucket.file;
+            mockBucket.file = jest.fn((filePath: string) => {
+              const fileObj = originalFile(filePath);
+              if (filePath === `artifacts/${cleanDraftId}.m4a`) {
+                fileObj.setMetadata = jest.fn(async () => {
+                  throw new Error("Simulated GCS metadata write error");
+                });
+              }
+              return fileObj;
+            });
+
+            try {
+              const wrapped = testEnv.wrap(myFunctions.finalizePublish);
+              await expect(
+                wrapped(
+                  { draftId: cleanDraftId, title: "Token Title 7", emotions: ["Calm"], durationMs: 5000 },
+                  context
+                )
+              ).rejects.toThrow("Failed to persist audio download token metadata.");
+
+              const artDoc = mockFirestoreDocs.get(`artifacts/${cleanDraftId}`);
+              expect(artDoc).toBeUndefined();
+
+              const resDoc = mockFirestoreDocs.get(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
+              expect(resDoc.status).toBe("PROMOTION_FAILED");
+            } finally {
+              mockBucket.file = originalFile;
+            }
           });
         });
       });
     });
   });
+});
+});
 });
