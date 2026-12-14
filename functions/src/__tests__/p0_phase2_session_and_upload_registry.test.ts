@@ -562,6 +562,87 @@ describe("Phase 2: Device Enrollment, Session Management & Upload Registry Tests
       ).rejects.toThrow("Draft reservation is invalid, expired, or belongs to a different session.");
     });
 
+    it("4.7 Verifies native GCS createResumableUpload parameters (staging path, contentType, and metadata)", async () => {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/draft_reservations/draft_gcs_test", {
+        draftId: "draft_gcs_test",
+        uid: "user_p2_123",
+        activeSessionId: "session_init_111",
+        status: "RESERVED",
+      });
+
+      const context = {
+        app: { appId: "test" },
+        auth: { uid: "user_p2_123", token: { activeSessionId: "session_init_111" } },
+      } as any;
+
+      const result = await createUploadSessionHandler(
+        {
+          draftId: "draft_gcs_test",
+          fileName: "audio.aac",
+          contentType: "audio/x-m4a",
+        },
+        context
+      );
+
+      expect(result.uploadId).toBeDefined();
+      expect(result.stagingPath).toBe("staging/user_p2_123/draft_gcs_test/audio.aac");
+      expect(result.uploadUrl).toContain("storage.googleapis.com");
+    });
+
+    it("4.8 Rejects session creation for unauthorized Artifact Creator (uid mismatch)", async () => {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/draft_reservations/draft_wrong_owner", {
+        draftId: "draft_wrong_owner",
+        uid: "user_different_999",
+        activeSessionId: "session_init_111",
+        status: "RESERVED",
+      });
+
+      const context = {
+        app: { appId: "test" },
+        auth: { uid: "user_p2_123", token: { activeSessionId: "session_init_111" } },
+      } as any;
+
+      await expect(
+        createUploadSessionHandler({ draftId: "draft_wrong_owner" }, context)
+      ).rejects.toThrow("Draft reservation is invalid, expired, or belongs to a different session.");
+    });
+
+    it("4.9 Blocks session creation for unadmitted draft when account is in DRAINING state", async () => {
+      mockDocs.set("deletion_requests/user_p2_123", { uid: "user_p2_123", status: "DRAINING" });
+
+      const context = {
+        app: { appId: "test" },
+        auth: { uid: "user_p2_123", token: { activeSessionId: "session_init_111" } },
+      } as any;
+
+      await expect(
+        createUploadSessionHandler({ draftId: "draft_unadmitted_draining" }, context)
+      ).rejects.toThrow("Account deletion in progress. New upload session allocations are blocked.");
+
+      mockDocs.delete("deletion_requests/user_p2_123");
+    });
+
+    it("4.10 Supports creation of new upload session on retry after a previous failed or cancelled request", async () => {
+      mockDocs.set("users/user_p2_123/private/published_artifacts/draft_reservations/draft_retry_test", {
+        draftId: "draft_retry_test",
+        uid: "user_p2_123",
+        activeSessionId: "session_init_111",
+        status: "RESERVED",
+      });
+
+      const context = {
+        app: { appId: "test" },
+        auth: { uid: "user_p2_123", token: { activeSessionId: "session_init_111" } },
+      } as any;
+
+      const res1 = await createUploadSessionHandler({ draftId: "draft_retry_test" }, context);
+      expect(res1.uploadId).toBeDefined();
+
+      const res2 = await createUploadSessionHandler({ draftId: "draft_retry_test" }, context);
+      expect(res2.uploadId).toBeDefined();
+      expect(res2.uploadId).not.toEqual(res1.uploadId);
+    });
+
     it("4.3 Explicitly cancels upload session via HTTP DELETE and updates status to CANCELLED", async () => {
       const rawUri = "https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=up_cancel_target_123";
       const encryptedUri = encryptResumableUri(rawUri);

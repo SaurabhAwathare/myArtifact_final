@@ -68,6 +68,7 @@ class PublishApprovalRepository @Inject constructor(
     }
 
     suspend fun validateDraft(draft: ArtifactDraftEntity, transcript: List<TranscriptSegment>): ValidationResult = withContext(Dispatchers.Default) {
+
         val title = draft.title ?: ""
         
         // 1. Title PII Scan (UI Bypass Prevention)
@@ -190,6 +191,23 @@ class PublishApprovalRepository @Inject constructor(
             )
         }
 
+        // 5. Emotion Validation
+        val effectiveEmotions = if (draft.emotions.isNotEmpty()) {
+            draft.emotions
+        } else if (draft.emotion != null) {
+            listOf(draft.emotion)
+        } else {
+            emptyList()
+        }
+
+        if (effectiveEmotions.isEmpty()) {
+            return@withContext ValidationResult(
+                isValid = false,
+                errorCode = "EMOTION_REQUIRED",
+                errorMessage = "At least 1 emotion is required to publish an Artifact."
+            )
+        }
+
         ValidationResult(isValid = true)
     }
 
@@ -239,6 +257,9 @@ class PublishApprovalRepository @Inject constructor(
                 listOf(draft.emotion.name)
             } else {
                 emptyList()
+            }
+            if (currentEmotions.isEmpty()) {
+                return@withContext Result.failure(AppError.InvalidInput("At least 1 emotion is required to publish an Artifact."))
             }
             val transcriptDigest = uploadGuard.computeTranscriptDigest(sanitizedTranscript)
             val token = uploadGuard.generateApprovalToken(

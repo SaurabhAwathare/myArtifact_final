@@ -187,7 +187,7 @@ class PublishingOrchestrator @Inject constructor(
         Result.success(result)
     }
 
-    private fun enqueuePublishingWork(draftId: String) {
+    private fun enqueuePublishingWork(draftId: String, replaceExisting: Boolean = false) {
         val inputData = workDataOf(PublishingWorker.KEY_DRAFT_ID to draftId)
         
         val constraints = Constraints.Builder()
@@ -203,12 +203,14 @@ class PublishingOrchestrator @Inject constructor(
             .addTag(SessionConstants.TAG_USER_SESSION_WORK)
             .build()
 
+        val policy = if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+
         workManager.enqueueUniqueWork(
             WorkNames.forPublishing(draftId),
-            ExistingWorkPolicy.KEEP,
+            policy,
             publishingWork
         )
-        Log.d("PUBLISH_TRACE", "Publishing worker enqueued.")
+        Log.d("PUBLISH_TRACE", "Publishing worker enqueued with policy $policy.")
     }
 
     suspend fun retryPublishing(draftId: String) = withContext(Dispatchers.IO) {
@@ -225,7 +227,7 @@ class PublishingOrchestrator @Inject constructor(
         if (draft.status.publication is SyncStatus.Failed || draft.lifecycle == ArtifactLifecycle.READY_TO_PUBLISH) {
             draftRepository.updateUploadStatus(draftId, SyncStatus.Queued)
             UploadService.start(context, draftId)
-            enqueuePublishingWork(draftId)
+            enqueuePublishingWork(draftId, replaceExisting = true)
         }
     }
 }

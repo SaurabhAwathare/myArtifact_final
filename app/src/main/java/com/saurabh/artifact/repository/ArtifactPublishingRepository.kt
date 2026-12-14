@@ -131,6 +131,13 @@ class ArtifactPublishingRepository @Inject constructor(
                 .setContentType("audio/x-m4a")
                 .build()
 
+            // Refresh ID token to ensure activeSessionId custom claim is attached to request.auth.token for Storage security rules
+            try {
+                authRepository.get().refreshSession()
+            } catch (e: Exception) {
+                diagnosticLogger.warn(DiagnosticCategory.STORAGE, "TOKEN_REFRESH_BEFORE_UPLOAD_FAILED", mapOf(LogKeys.DRAFT_ID to workingDraft.id), e)
+            }
+
             while (currentRetry <= maxRetries) {
                 diagnosticLogger.info(
                     DiagnosticCategory.STORAGE, 

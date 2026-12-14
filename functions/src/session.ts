@@ -2229,68 +2229,29 @@ function isTestOrEmulatorEnvironment(): boolean {
 }
 
 /**
- * Helper to create a genuine Firebase Storage Resumable Upload Session URL
- * compatible with Android Firebase Storage SDK (X-Goog-Upload-Protocol: resumable).
+ * Helper to create a native Google Cloud Storage Resumable Upload Session URL
+ * using the @google-cloud/storage SDK (storage.googleapis.com).
+ * Bypasses Firebase Storage Security Rules (storage.rules) by using Google Cloud Storage API control plane with IAM credentials.
  */
-async function createFirebaseResumableUploadSession(
-  bucketName: string,
+async function createGcsResumableUploadSession(
+  bucket: any,
   stagingPath: string,
   contentType: string,
   metadata: Record<string, string>
 ): Promise<string> {
-  let accessToken: string | null = null;
-  try {
-    const cred = admin.app().options.credential;
-    if (cred && typeof (cred as any).getAccessToken === "function") {
-      const tokenObj = await (cred as any).getAccessToken();
-      accessToken = tokenObj?.access_token || null;
-    }
-  } catch (e) {
-    // Ignore error getting credential token
+  const file = bucket.file(stagingPath);
+  const [uploadUrl] = await file.createResumableUpload({
+    metadata: {
+      contentType,
+      metadata,
+    },
+  });
+
+  if (!uploadUrl || typeof uploadUrl !== "string") {
+    throw new Error("GCS createResumableUpload returned an invalid upload URL.");
   }
 
-  if (!accessToken) {
-    try {
-      const { GoogleAuth } = require("google-auth-library");
-      const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/cloud-platform"] });
-      const client = await auth.getClient();
-      const tokenRes = await client.getAccessToken();
-      accessToken = tokenRes?.token || null;
-    } catch (e) {
-      // Ignore error getting OAuth token
-    }
-  }
-
-  if (accessToken) {
-    const url = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(bucketName)}/o?name=${encodeURIComponent(stagingPath)}&uploadType=resumable`;
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${accessToken}`,
-        "X-Goog-Upload-Protocol": "resumable",
-        "X-Goog-Upload-Command": "start",
-        "X-Goog-Upload-Header-Content-Type": contentType,
-        "Content-Type": "application/json; charset=UTF-8",
-      },
-      body: JSON.stringify({
-        name: stagingPath,
-        contentType,
-        metadata,
-      }),
-    });
-
-    if (response.ok) {
-      const uploadUrl = response.headers.get("x-goog-upload-url") || response.headers.get("X-Goog-Upload-URL");
-      if (uploadUrl) {
-        return uploadUrl;
-      }
-    } else {
-      const errText = await response.text();
-      throw new Error(`Firebase Storage REST API returned status ${response.status}: ${errText}`);
-    }
-  }
-
-  throw new Error("Unable to obtain Firebase Storage resumable upload URL via REST API (missing OAuth access token)");
+  return uploadUrl;
 }
 
 /**
@@ -2359,13 +2320,13 @@ export const createUploadSessionHandler = async (
   const uploadId = crypto.randomUUID();
   const stagingPath = `staging/${uid}/${draftId}/${fileName}`;
 
-  // Obtain Resumable Upload URI (genuine Firebase Storage session URL compatible with Android Firebase Storage SDK)
+  // Obtain Resumable Upload URI via native GCS API using @google-cloud/storage SDK
   let rawResumableUri: string;
-  const { bucketName } = resolveStorageBucket();
+  const { bucket, bucketName } = resolveStorageBucket();
 
   try {
-    rawResumableUri = await createFirebaseResumableUploadSession(
-      bucketName,
+    rawResumableUri = await createGcsResumableUploadSession(
+      bucket,
       stagingPath,
       contentType,
       {
@@ -2375,24 +2336,24 @@ export const createUploadSessionHandler = async (
         activeSessionId: tokenSessionId || "",
       }
     );
-  } catch (restErr: any) {
+  } catch (gcsErr: any) {
     if (isTestOrEmulatorEnvironment()) {
       logger.warn(
-        `[CREATE_UPLOAD_SESSION] Firebase REST session creation failed in test/emulator environment, using mock Firebase session URI for path ${stagingPath}: ${restErr?.message || restErr}`
+        `[CREATE_UPLOAD_SESSION] GCS session creation failed in test/emulator environment, using mock GCS session URI for path ${stagingPath}: ${gcsErr?.message || gcsErr}`
       );
-      rawResumableUri = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
+      rawResumableUri = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(
         bucketName
       )}/o?name=${encodeURIComponent(
         stagingPath
       )}&upload_id=mock_resumable_${uploadId}&uploadType=resumable`;
     } else {
       logger.error(
-        `[CREATE_UPLOAD_SESSION] Firebase REST session creation failed for path ${stagingPath}:`,
-        restErr
+        `[CREATE_UPLOAD_SESSION] GCS session creation failed for path ${stagingPath}:`,
+        gcsErr
       );
       throw new functions.https.HttpsError(
         "internal",
-        `Failed to create Firebase Storage resumable upload session: ${restErr?.message || restErr}`
+        `Failed to create Google Cloud Storage resumable upload session: ${gcsErr?.message || gcsErr}`
       );
     }
   }

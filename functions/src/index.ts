@@ -92,6 +92,49 @@ if (!admin.apps.length) {
   admin.initializeApp();
 }
 
+const VALID_HTTPS_ERROR_CODES = new Set([
+  "cancelled",
+  "unknown",
+  "invalid-argument",
+  "deadline-exceeded",
+  "not-found",
+  "already-exists",
+  "permission-denied",
+  "resource-exhausted",
+  "failed-precondition",
+  "aborted",
+  "out-of-range",
+  "unimplemented",
+  "internal",
+  "unavailable",
+  "data-loss",
+  "unauthenticated",
+]);
+
+/**
+ * Robust check for Firebase HttpsError instances and valid duck-typed HttpsErrors.
+ * Prevents prototype/module loader mismatches from swallowing recognized HttpsErrors.
+ */
+export function isHttpsError(error: any): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (error instanceof functions.https.HttpsError) return true;
+  return (
+    typeof error.code === "string" &&
+    VALID_HTTPS_ERROR_CODES.has(error.code) &&
+    typeof error.message === "string"
+  );
+}
+
+/**
+ * Ensures an HttpsError or duck-typed error is returned as a proper HttpsError instance.
+ */
+export function toHttpsError(error: any): functions.https.HttpsError {
+  if (error instanceof functions.https.HttpsError) {
+    return error;
+  }
+  return new functions.https.HttpsError(error.code, error.message, error.details);
+}
+
 /**
  * Authoritatively deletes all documents returned by a query in batches of 500.
  * Ensures Firestore limits are respected while draining large collections.
@@ -4720,8 +4763,8 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
       };
     });
   } catch (error) {
-    if (error instanceof functions.https.HttpsError) {
-      throw error;
+    if (isHttpsError(error)) {
+      throw toHttpsError(error);
     }
     logger.error(`[PREPARE_PUBLISH] Error for draft ${cleanDraftId}:`, error);
     throw new functions.https.HttpsError("internal", "An error occurred during publication preparation.");
@@ -5076,7 +5119,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
       }
     });
   } catch (tx1Err) {
-    if (tx1Err instanceof functions.https.HttpsError) throw tx1Err;
+    if (isHttpsError(tx1Err)) throw toHttpsError(tx1Err);
     logger.error(`[FINALIZE_PUBLISH_TX1_ERROR] Draft ${cleanDraftId}:`, tx1Err);
     throw new functions.https.HttpsError("internal", "Failed to lock reservation for publication intent.");
   }
@@ -5329,7 +5372,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
       destinationGeneration: destGen,
     });
     logger.error(`[FINALIZE_PUBLISH_TX2_ERROR] Draft ${cleanDraftId}:`, tx2Err);
-    if (tx2Err instanceof functions.https.HttpsError) throw tx2Err;
+    if (isHttpsError(tx2Err)) throw toHttpsError(tx2Err);
     throw new functions.https.HttpsError("internal", "An error occurred during publication commit.");
   }
 });

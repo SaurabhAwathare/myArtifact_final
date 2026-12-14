@@ -429,6 +429,11 @@ class PublishingStudioViewModel @Inject constructor(
             "persistentStep" to persistentStep.name
         ))
 
+        if (currentStep == StudioStep.DETAILS && (!currentState.emotionCompleted || currentState.effectiveEmotions.isEmpty())) {
+            diagnosticLogger.warn(DiagnosticCategory.STUDIO, "NEXT_STEP_BLOCKED_EMOTION_REQUIRED", mapOf(LogKeys.DRAFT_ID to draftId))
+            return
+        }
+
         if (currentStep == StudioStep.REVIEW && playbackCoordinator.isPlaying.value) {
             playbackCoordinator.togglePlayPause()
         }

@@ -83,6 +83,7 @@ class PublishApprovalRepositoryTest {
             id = "d1",
             userId = "u1",
             title = "Valid Title",
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             localAudioPath = audioFile.absolutePath,
             durationMs = 5000,
             isEncrypted = false
@@ -93,12 +94,30 @@ class PublishApprovalRepositoryTest {
     }
 
     @Test
+    fun `EMOTION_REQUIRED - should fail if draft has no emotions set`() = runBlocking {
+        val audioFile = createMockAudioFile("test.m4a", byteArrayOf(0, 0, 0, 0, 0x66, 0x74, 0x79, 0x70))
+        val draft = ArtifactDraftEntity(
+            id = "d1",
+            userId = "u1",
+            title = "Valid Title",
+            emotions = emptyList(),
+            localAudioPath = audioFile.absolutePath,
+            durationMs = 5000
+        )
+
+        val result = repository.validateDraft(draft, emptyList())
+        assertFalse("Validation should fail if draft has no emotions", result.isValid)
+        assertEquals("EMOTION_REQUIRED", result.errorCode)
+    }
+
+    @Test
     fun `VALID_ARTIFACT - WAV`() = runBlocking {
         val audioFile = createMockAudioFile("test.wav", byteArrayOf(0x52, 0x49, 0x46, 0x46)) // RIFF
         val draft = ArtifactDraftEntity(
             id = "d1",
             userId = "u1",
             title = "Valid Title",
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             localAudioPath = audioFile.absolutePath,
             durationMs = 5000,
             isEncrypted = false
@@ -213,6 +232,7 @@ class PublishApprovalRepositoryTest {
             id = "d1",
             userId = "u1",
             title = "Valid Title",
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             localAudioPath = audioFile.absolutePath,
             durationMs = 5000,
             isEncrypted = true
@@ -237,6 +257,7 @@ class PublishApprovalRepositoryTest {
             id = draftId,
             userId = userId,
             title = "Valid Title",
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             localAudioPath = audioFile.absolutePath,
             durationMs = 5000
         )
@@ -259,6 +280,7 @@ class PublishApprovalRepositoryTest {
         ))
         val draft = ArtifactDraftEntity(
             id = "d1", userId = "u1", localAudioPath = audioFile.absolutePath,
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             durationMs = 5000, title = "Clean Title"
         )
         val transcript = listOf(
@@ -286,6 +308,7 @@ class PublishApprovalRepositoryTest {
         ))
         val draft = ArtifactDraftEntity(
             id = "d1", userId = "u1", localAudioPath = audioFile.absolutePath,
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             durationMs = 5000, title = "Clean Title"
         )
         val transcript = listOf(
@@ -361,6 +384,7 @@ class PublishApprovalRepositoryTest {
         val audioFile = createMockAudioFile("test.m4a", byteArrayOf(0, 1, 2))
         val draft = ArtifactDraftEntity(
             id = "d1", userId = "u1", localAudioPath = audioFile.absolutePath,
+            emotions = listOf(com.saurabh.artifact.model.Emotion.NEUTRAL),
             durationMs = 5000, title = "Valid Title"
         )
         

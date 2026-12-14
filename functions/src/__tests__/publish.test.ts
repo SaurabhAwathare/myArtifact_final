@@ -347,6 +347,40 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
       ).rejects.toThrow("Valid draftId is required.");
     });
 
+    it("should preserve invalid-argument HttpsError code when title is provided but emotions is empty", async () => {
+      const wrapped = testEnv.wrap(myFunctions.preparePublish);
+      mockFirestoreDocs.set("users/user123", {
+        anonymousId: "anon_123",
+        anonymousName: "Echo",
+      });
+
+      try {
+        await wrapped(
+          { draftId: "art_empty_emo", title: "Valid Title", emotions: [] },
+          { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any
+        );
+        throw new Error("Expected preparePublish to throw");
+      } catch (err: any) {
+        expect(err.code).toBe("invalid-argument");
+        expect(err.message).toBe("At least 1 emotion is required.");
+      }
+    });
+
+    it("should correctly identify and format duck-typed HttpsErrors via isHttpsError and toHttpsError", () => {
+      const standardErr = new (require("firebase-functions").https.HttpsError)("permission-denied", "Safe error");
+      expect((myFunctions as any).isHttpsError(standardErr)).toBe(true);
+
+      const duckTypedErr = { code: "permission-denied", message: "Duck typed permission denied", details: { foo: "bar" } };
+      expect((myFunctions as any).isHttpsError(duckTypedErr)).toBe(true);
+      const converted = (myFunctions as any).toHttpsError(duckTypedErr);
+      expect(converted.code).toBe("permission-denied");
+      expect(converted.message).toBe("Duck typed permission denied");
+      expect(converted.details).toEqual({ foo: "bar" });
+
+      const randomErr = new Error("Random internal failure");
+      expect((myFunctions as any).isHttpsError(randomErr)).toBe(false);
+    });
+
     it("should create private reservation document and assign episode number 1 for first draft", async () => {
       const wrapped = testEnv.wrap(myFunctions.preparePublish);
       mockFirestoreDocs.set("users/user123", {
@@ -406,15 +440,18 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
       const title = options.title !== undefined ? options.title : "Valid Title";
       const emotions = options.emotions ?? ["Untitled"];
       const metadataDigest = options.metadataDigest !== undefined ? options.metadataDigest : myFunctions.computeMetadataDigest(title, emotions);
-      mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/artifacts/${draftId}`, {
-        episodeNumber: options.episodeNumber ?? 1,
+      const resDocData = {
+        status: "RESERVED",
+        episodeNumber: options.episodeNumber !== undefined ? options.episodeNumber : 1,
         approvedTitle: title,
         approvedEmotions: emotions,
         metadataDigest,
         ...(options.transcriptDigest !== undefined ? { transcriptDigest: options.transcriptDigest } : {}),
         createdAt: options.createdAt ?? { _isServerTimestamp: true },
         ...(options.identityResetVersion !== undefined ? { identityResetVersion: options.identityResetVersion } : {}),
-      });
+      };
+      mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`, resDocData);
+      mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/artifacts/${draftId}`, resDocData);
     }
     it("should throw unauthenticated if context.auth is missing", async () => {
       const wrapped = testEnv.wrap(myFunctions.finalizePublish);
@@ -963,36 +1000,36 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
         const wrapped = testEnv.wrap(myFunctions.finalizePublish);
 
         // Case 1: String type
-        mockFirestoreDocs.delete("users/user123/private/draft_reservations/art_ep_test");
-        mockFirestoreDocs.set("users/user123/private/published_artifacts/artifacts/art_ep_test", {
-          status: "RESERVED",
-          episodeNumber: "11",
+        setMockReservation("art_ep_test", {
+          title: "Title",
+          emotions: ["CALM"],
+          episodeNumber: "11" as any,
         });
 
         await expect(
-          wrapped({ draftId: "art_ep_test", title: "Title", durationMs: 1000 }, { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any)
+          wrapped({ draftId: "art_ep_test", title: "Title", emotions: ["CALM"], durationMs: 1000 }, { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any)
         ).rejects.toThrow("Reservation document missing authoritative episodeNumber");
 
         // Case 2: Negative number
-        mockFirestoreDocs.delete("users/user123/private/draft_reservations/art_ep_test");
-        mockFirestoreDocs.set("users/user123/private/published_artifacts/artifacts/art_ep_test", {
-          status: "RESERVED",
+        setMockReservation("art_ep_test", {
+          title: "Title",
+          emotions: ["CALM"],
           episodeNumber: -1,
         });
 
         await expect(
-          wrapped({ draftId: "art_ep_test", title: "Title", durationMs: 1000 }, { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any)
+          wrapped({ draftId: "art_ep_test", title: "Title", emotions: ["CALM"], durationMs: 1000 }, { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any)
         ).rejects.toThrow("Reservation document missing authoritative episodeNumber");
 
         // Case 3: Null value
-        mockFirestoreDocs.delete("users/user123/private/draft_reservations/art_ep_test");
-        mockFirestoreDocs.set("users/user123/private/published_artifacts/artifacts/art_ep_test", {
-          status: "RESERVED",
-          episodeNumber: null,
+        setMockReservation("art_ep_test", {
+          title: "Title",
+          emotions: ["CALM"],
+          episodeNumber: null as any,
         });
 
         await expect(
-          wrapped({ draftId: "art_ep_test", title: "Title", durationMs: 1000 }, { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any)
+          wrapped({ draftId: "art_ep_test", title: "Title", emotions: ["CALM"], durationMs: 1000 }, { app: { appId: "test-app-id" }, auth: { uid: "user123", token: { activeSessionId: "session_123" } } } as any)
         ).rejects.toThrow("Reservation document missing authoritative episodeNumber");
 
         // Verify no public artifact was written
@@ -2522,7 +2559,7 @@ describe("preparePublish and finalizePublish Callable Functions", () => {
               expect(resBeforeTransfer.activeSessionId).toBe("sess_A");
 
               // Now Device B executes session transfer
-              const xferData = { deviceName: "Device B", clientCorrelationId: "corr_p0_rebind" };
+              const xferData = { deviceName: "Device B", clientCorrelationId: "corr_p0_rebind", devicePublicKey: keyMaterial.spkiBase64 };
               const xferSig = generateSignature(
                 keyMaterial.privateKey,
                 uid,

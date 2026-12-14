@@ -134,17 +134,33 @@ class PublishingWorker @AssistedInject constructor(
     }
 
     private suspend fun handleFailure(draftId: String, e: Throwable): Result {
+        val attempts = runAttemptCount
         val isPermanent = publishingManager.isPermanentError(e)
-        val isNetwork = if (!isPermanent) publishingManager.isNetworkError(e) else false
-        val classification = if (isPermanent) "PERMANENT" else if (isNetwork) "TRANSIENT_NETWORK" else "TRANSIENT_OTHER"
-        val nextStatus = if (isPermanent) {
-            SyncStatus.Failed(e.message ?: "Permanent upload failure")
+        val isExhausted = attempts >= MAX_RETRIES
+        val isTerminal = isPermanent || isExhausted
+
+        val isNetwork = if (!isTerminal) publishingManager.isNetworkError(e) else false
+        val classification = when {
+            isPermanent -> "PERMANENT"
+            isExhausted -> "EXHAUSTED_RETRIES"
+            isNetwork -> "TRANSIENT_NETWORK"
+            else -> "TRANSIENT_OTHER"
+        }
+
+        val failureMessage = when {
+            isPermanent -> e.message ?: "Permanent upload failure"
+            isExhausted -> "Publishing failed after maximum retry attempts: ${e.message ?: "Transient error"}"
+            else -> e.message ?: "Publishing error"
+        }
+
+        val nextStatus = if (isTerminal) {
+            SyncStatus.Failed(failureMessage)
         } else if (isNetwork) {
             SyncStatus.WaitingForNetwork
         } else {
             SyncStatus.Queued
         }
-        val workerResult = if (isPermanent) "FAILURE" else "RETRY"
+        val workerResult = if (isTerminal) "FAILURE" else "RETRY"
 
         diagnosticLogger.error(
             DiagnosticCategory.PUBLISH,
@@ -153,6 +169,7 @@ class PublishingWorker @AssistedInject constructor(
                 LogKeys.DRAFT_ID to draftId,
                 "type" to e.javaClass.simpleName,
                 "classification" to classification,
+                "attempts" to attempts,
                 "status" to nextStatus.javaClass.simpleName,
                 "workerResult" to workerResult
             ),
@@ -161,8 +178,8 @@ class PublishingWorker @AssistedInject constructor(
 
         return withContext(NonCancellable) {
             draftRepository.updateUploadStatus(draftId, nextStatus)
-            if (isPermanent) {
-                NotificationHelper.showUploadErrorNotification(appContext, "Permanent failure")
+            if (isTerminal) {
+                NotificationHelper.showUploadErrorNotification(appContext, failureMessage)
                 Result.failure()
             } else {
                 Result.retry()
@@ -190,5 +207,6 @@ class PublishingWorker @AssistedInject constructor(
 
     companion object {
         const val KEY_DRAFT_ID = "key_draft_id"
+        const val MAX_RETRIES = 3
     }
 }

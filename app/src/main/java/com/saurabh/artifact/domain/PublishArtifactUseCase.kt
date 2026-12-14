@@ -34,6 +34,11 @@ class PublishArtifactUseCase @Inject constructor(
             return Result.failure(com.saurabh.artifact.model.AppError.InvalidInput("Title must not exceed 70 characters"))
         }
 
+        val effectiveEmotions = if (draft.emotions.isNotEmpty()) draft.emotions else if (draft.emotion != null) listOf(draft.emotion) else emptyList()
+        if (effectiveEmotions.isEmpty()) {
+            return Result.failure(com.saurabh.artifact.model.AppError.InvalidInput("At least 1 emotion is required"))
+        }
+
         return try {
             publishingOrchestrator.approvePublishing(draft.id)
         } catch (e: Exception) {
