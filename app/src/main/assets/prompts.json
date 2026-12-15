@@ -2324,7 +2324,7 @@
     {
         "id": "B2_009",
         "category": "IMAGINATION",
-        "question": "🌈 If you could add a new color to the rainbow, what would you call it?",
+        "question": "🌈 If you could add a new color to the rainbow, what would it look like?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2342,7 +2342,7 @@
     {
         "id": "B2_011",
         "category": "IMAGINATION",
-        "question": "🐈 If your pet could speak for five minutes, what do you think it would say?",
+        "question": "🐾 If a pet you know could speak for five minutes, what would you ask it?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2387,7 +2387,7 @@
     {
         "id": "B2_016",
         "category": "IMAGINATION",
-        "question": "🔔 If every doorbell played a little tune, what would your tune sound like?",
+        "question": "🔔 If your doorbell could play any song or sound when someone visited, what would you pick?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2414,7 +2414,7 @@
     {
         "id": "B2_019",
         "category": "IMAGINATION",
-        "question": "🐠 If fish could fly through the sky, where do you imagine they would swim?",
+        "question": "🐠 If fish could fly through the sky, where would they go?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2423,7 +2423,7 @@
     {
         "id": "B2_020",
         "category": "IMAGINATION",
-        "question": "🌟 If one star could grant you a harmless, fun wish every evening, what would you wish for first?",
+        "question": "🌟 If a star granted you one small wish every evening, what would you wish for tonight?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2441,7 +2441,7 @@
     {
         "id": "B2_022",
         "category": "IMAGINATION",
-        "question": "🧸 If one of your toys could come alive for an afternoon, what adventure would you take together?",
+        "question": "🧸 If a favorite childhood toy could come alive for one afternoon, what would you do together?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2477,7 +2477,7 @@
     {
         "id": "B2_026",
         "category": "IMAGINATION",
-        "question": "🌻 If flowers could turn toward whatever makes people smile, where would you plant them?",
+        "question": "🌼 If flowers turned toward people who needed cheering up, where would you plant them?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2495,7 +2495,7 @@
     {
         "id": "B2_028",
         "category": "IMAGINATION",
-        "question": "🧦 If your socks could take you somewhere whenever you put them on, where might they take you?",
+        "question": "🎒 If you could pull any helpful item out of a tiny magic backpack right now, what would you grab?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2504,7 +2504,7 @@
     {
         "id": "B2_029",
         "category": "IMAGINATION",
-        "question": "🌠 If you could give a shooting star a name, what would you call it?",
+        "question": "🌠 If you could send a wish to someone you care about on a shooting star, what would you wish for them?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2531,7 +2531,7 @@
     {
         "id": "B2_032",
         "category": "IMAGINATION",
-        "question": "🍪 If a cookie could taste like any happy experience, what would your favorite cookie taste like?",
+        "question": "🍪 If a cookie could taste like one of your favorite memories, which memory would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2639,7 +2639,7 @@
     {
         "id": "B2_044",
         "category": "IMAGINATION",
-        "question": "🛋️ If your sofa could take you on a short trip, where would you ask it to go?",
+        "question": "🎞️ If a magic projector could replay your funniest moment from the past year, what clip would show up?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2675,7 +2675,7 @@
     {
         "id": "B2_048",
         "category": "IMAGINATION",
-        "question": "🧁 If you could invent a cupcake that surprised you with every bite, what might it contain?",
+        "question": "🧁 If you could invent a cupcake with a surprising flavor or filling, what would be inside?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
