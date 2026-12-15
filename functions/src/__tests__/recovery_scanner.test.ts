@@ -924,7 +924,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const docs = new Map<string, any>();
 
     for (let i = 1; i <= 120; i++) {
-      const path = `users/user_bulk_${i}/private/upload_sessions/up_bulk_${i}`;
+      const path = `users/user_bulk_${i}/private/published_artifacts/upload_sessions/up_bulk_${i}`;
       docs.set(path, {
         uploadId: `up_bulk_${i}`,
         uid: `user_bulk_${i}`,
@@ -952,7 +952,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       expect(result.isComplete).toBe(true);
 
       for (let i = 1; i <= 120; i++) {
-        const path = `users/user_bulk_${i}/private/upload_sessions/up_bulk_${i}`;
+        const path = `users/user_bulk_${i}/private/published_artifacts/upload_sessions/up_bulk_${i}`;
         const updated = mockDb.docsMap.get(path);
         expect(updated.status).toBe("CANCELLED");
         expect(updated.cancellationState).toBe("CANCELLED");
@@ -967,7 +967,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const docs = new Map<string, any>();
 
     for (let i = 1; i <= 120; i++) {
-      const path = `users/user_batch_${i}/private/upload_sessions/up_batch_${i}`;
+      const path = `users/user_batch_${i}/private/published_artifacts/upload_sessions/up_batch_${i}`;
       docs.set(path, {
         uploadId: `up_batch_${i}`,
         uid: `user_batch_${i}`,
@@ -1012,7 +1012,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const docs = new Map<string, any>();
 
     const futureTimeMs = Date.now() + 600000; // 10 minutes in future
-    docs.set("users/u1/private/upload_sessions/up_ineligible", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_ineligible", {
       uploadId: "up_ineligible",
       uid: "u1",
       resumableSessionUri: encUri,
@@ -1029,7 +1029,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     try {
       const result = await retryFailedUploadCancellations({ db: mockDb as any });
       expect(result.retriedCount).toBe(0);
-      const doc = mockDb.docsMap.get("users/u1/private/upload_sessions/up_ineligible");
+      const doc = mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_ineligible");
       expect(doc.cancellationState).toBe("FAILED_RETRY_SCHEDULED");
     } finally {
       globalThis.fetch = originalFetch;
@@ -1060,7 +1060,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const encUri503 = encryptResumableUri("https://storage.googleapis.com/upload/storage/v1/b/artifact-staging/o?upload_id=up_trans_503");
     const docs = new Map<string, any>();
 
-    docs.set("users/u1/private/upload_sessions/up_perm_403", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_perm_403", {
       uploadId: "up_perm_403",
       uid: "u1",
       resumableSessionUri: encUri403,
@@ -1069,7 +1069,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       retryCount: 0,
     });
 
-    docs.set("users/u2/private/upload_sessions/up_trans_503", {
+    docs.set("users/u2/private/published_artifacts/upload_sessions/up_trans_503", {
       uploadId: "up_trans_503",
       uid: "u2",
       resumableSessionUri: encUri503,
@@ -1093,12 +1093,12 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       expect(result.failedCount).toBe(2);
       expect(result.terminalCount).toBe(1);
 
-      const doc403 = mockDb.docsMap.get("users/u1/private/upload_sessions/up_perm_403");
+      const doc403 = mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_perm_403");
       expect(doc403.status).toBe("FAILED_TERMINAL");
       expect(doc403.cancellationState).toBe("FAILED_TERMINAL");
       expect(doc403.lastErrorCategory).toBe("HTTP_DELETE_FAILED_PERMANENT");
 
-      const doc503 = mockDb.docsMap.get("users/u2/private/upload_sessions/up_trans_503");
+      const doc503 = mockDb.docsMap.get("users/u2/private/published_artifacts/upload_sessions/up_trans_503");
       expect(doc503.cancellationState).toBe("FAILED_RETRY_SCHEDULED");
       expect(doc503.retryCount).toBe(2);
       expect(doc503.lastErrorCategory).toBe("HTTP_DELETE_FAILED_TRANSIENT");
@@ -1110,7 +1110,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
 
   it("7. Decryption failure preservation (transitions to FAILED_TERMINAL)", async () => {
     const docs = new Map<string, any>();
-    docs.set("users/u1/private/upload_sessions/up_bad_crypto", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_bad_crypto", {
       uploadId: "up_bad_crypto",
       uid: "u1",
       resumableSessionUri: "corrupted_ciphertext_data:123",
@@ -1125,7 +1125,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     expect(result.failedCount).toBe(1);
     expect(result.terminalCount).toBe(1);
 
-    const doc = mockDb.docsMap.get("users/u1/private/upload_sessions/up_bad_crypto");
+    const doc = mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_bad_crypto");
     expect(doc.status).toBe("FAILED_TERMINAL");
     expect(doc.cancellationState).toBe("FAILED_TERMINAL");
     expect(doc.lastErrorCategory).toBe("DECRYPTION_FAILED");
@@ -1135,7 +1135,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const encUri = encryptResumableUri(sampleRawUri);
     const docs = new Map<string, any>();
 
-    docs.set("users/u1/private/upload_sessions/up_active_lease", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_active_lease", {
       uploadId: "up_active_lease",
       uid: "u1",
       resumableSessionUri: encUri,
@@ -1157,7 +1157,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       });
 
       expect(resultWorker2.retriedCount).toBe(0);
-      const doc = mockDb.docsMap.get("users/u1/private/upload_sessions/up_active_lease");
+      const doc = mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_active_lease");
       expect(doc.leaseToken).toBe("worker1_active_lease");
     } finally {
       globalThis.fetch = originalFetch;
@@ -1168,7 +1168,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const encUri = encryptResumableUri(sampleRawUri);
     const docs = new Map<string, any>();
 
-    docs.set("users/u1/private/upload_sessions/up_expired_lease", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_expired_lease", {
       uploadId: "up_expired_lease",
       uid: "u1",
       resumableSessionUri: encUri,
@@ -1191,7 +1191,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
 
       expect(result.retriedCount).toBe(1);
       expect(result.succeededCount).toBe(1);
-      const doc = mockDb.docsMap.get("users/u1/private/upload_sessions/up_expired_lease");
+      const doc = mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_expired_lease");
       expect(doc.status).toBe("CANCELLED");
       expect(doc.cancellationState).toBe("CANCELLED");
     } finally {
@@ -1203,7 +1203,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const encUri = encryptResumableUri(sampleRawUri);
     const docs = new Map<string, any>();
 
-    docs.set("users/u1/private/upload_sessions/up_404", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_404", {
       uploadId: "up_404",
       uid: "u1",
       resumableSessionUri: encUri,
@@ -1220,7 +1220,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       expect(result.retriedCount).toBe(1);
       expect(result.succeededCount).toBe(1);
 
-      const doc = mockDb.docsMap.get("users/u1/private/upload_sessions/up_404");
+      const doc = mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_404");
       expect(doc.status).toBe("CANCELLED");
       expect(doc.cancellationState).toBe("CANCELLED");
     } finally {
@@ -1233,7 +1233,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const docs = new Map<string, any>();
 
     for (let i = 1; i <= 60; i++) {
-      const path = `users/user_page_${i}/private/upload_sessions/up_page_${i}`;
+      const path = `users/user_page_${i}/private/published_artifacts/upload_sessions/up_page_${i}`;
       docs.set(path, {
         uploadId: `up_page_${i}`,
         uid: `user_page_${i}`,
@@ -1267,7 +1267,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const eightDaysAgoMs = Date.now() - 8 * 24 * 60 * 60 * 1000;
     const docs = new Map<string, any>();
 
-    docs.set("users/u1/private/upload_sessions/up_cancelled_old", {
+    docs.set("users/u1/private/published_artifacts/upload_sessions/up_cancelled_old", {
       uploadId: "up_cancelled_old",
       uid: "u1",
       status: "CANCELLED",
@@ -1275,7 +1275,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       createdAt: { toMillis: () => eightDaysAgoMs },
     });
 
-    docs.set("users/u2/private/upload_sessions/up_terminal_failed", {
+    docs.set("users/u2/private/published_artifacts/upload_sessions/up_terminal_failed", {
       uploadId: "up_terminal_failed",
       uid: "u2",
       status: "FAILED_TERMINAL",
@@ -1283,7 +1283,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       createdAt: { toMillis: () => eightDaysAgoMs },
     });
 
-    docs.set("users/u3/private/upload_sessions/up_retry_sched", {
+    docs.set("users/u3/private/published_artifacts/upload_sessions/up_retry_sched", {
       uploadId: "up_retry_sched",
       uid: "u3",
       status: "INITIATED",
@@ -1291,7 +1291,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       createdAt: { toMillis: () => eightDaysAgoMs },
     });
 
-    docs.set("users/u4/private/upload_sessions/up_in_progress", {
+    docs.set("users/u4/private/published_artifacts/upload_sessions/up_in_progress", {
       uploadId: "up_in_progress",
       uid: "u4",
       status: "INITIATED",
@@ -1299,7 +1299,7 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
       createdAt: { toMillis: () => eightDaysAgoMs },
     });
 
-    docs.set("users/u5/private/upload_sessions/up_pending", {
+    docs.set("users/u5/private/published_artifacts/upload_sessions/up_pending", {
       uploadId: "up_pending",
       uid: "u5",
       status: "INITIATED",
@@ -1311,10 +1311,10 @@ describe("Upload Cancellation Retry Worker & Registry Maintenance (Remediation C
     const deletedCount = await cleanupExpiredUploadRegistryRecords(mockDb as any);
 
     expect(deletedCount).toBe(1);
-    expect(mockDb.docsMap.get("users/u1/private/upload_sessions/up_cancelled_old")).toBeUndefined();
-    expect(mockDb.docsMap.get("users/u2/private/upload_sessions/up_terminal_failed")).toBeDefined();
-    expect(mockDb.docsMap.get("users/u3/private/upload_sessions/up_retry_sched")).toBeDefined();
-    expect(mockDb.docsMap.get("users/u4/private/upload_sessions/up_in_progress")).toBeDefined();
-    expect(mockDb.docsMap.get("users/u5/private/upload_sessions/up_pending")).toBeDefined();
+    expect(mockDb.docsMap.get("users/u1/private/published_artifacts/upload_sessions/up_cancelled_old")).toBeUndefined();
+    expect(mockDb.docsMap.get("users/u2/private/published_artifacts/upload_sessions/up_terminal_failed")).toBeDefined();
+    expect(mockDb.docsMap.get("users/u3/private/published_artifacts/upload_sessions/up_retry_sched")).toBeDefined();
+    expect(mockDb.docsMap.get("users/u4/private/published_artifacts/upload_sessions/up_in_progress")).toBeDefined();
+    expect(mockDb.docsMap.get("users/u5/private/published_artifacts/upload_sessions/up_pending")).toBeDefined();
   });
 });

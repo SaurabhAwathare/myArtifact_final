@@ -75,8 +75,8 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
         applicationId = "com.saurabh.artifact"
         minSdk = 24
         targetSdk = 36
-        versionCode = 25
-        versionName = "2.0.7"
+        versionCode = 26
+        versionName = "2.0.8"
 
         testInstrumentationRunner = "com.saurabh.artifact.HiltTestRunner"
     }
@@ -237,7 +237,6 @@ dependencies {
     implementation(libs.firebase.appcheck.debug)
     implementation(libs.firebase.crashlytics)
     implementation(libs.firebase.perf)
-    implementation(libs.firebase.ai)
 
     // Credential Manager
     implementation(libs.androidx.credentials)

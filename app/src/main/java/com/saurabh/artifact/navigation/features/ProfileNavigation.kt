@@ -39,14 +39,6 @@ fun NavGraphBuilder.profileNavigation(
         }
     }
 
-    val onLogout = {
-        navController.navigate(Login) {
-            // Pop the entire graph to clear authenticated history
-            popUpTo(navController.graph.id) { inclusive = true }
-            launchSingleTop = true
-        }
-    }
-
     composable<Profile> { backStackEntry ->
         val profile = backStackEntry.toRoute<Profile>()
         backStackEntry.savedStateHandle["userId"] = profile.userId
@@ -84,9 +76,13 @@ fun NavGraphBuilder.profileNavigation(
     }
 
     composable<Settings> {
+        // Logout navigation is authoritatively handled by MainViewModel's global
+        // authentication state observer (AppStartupState.Ready(startDestination = Login)).
+        // Local navController.navigate(Login) is omitted to prevent race conditions and
+        // double-navigation attempts against a disposed NavController.
         SettingsScreen(
             onBackClick = onBack,
-            onLogoutSuccess = onLogout,
+            onLogoutSuccess = {},
             onNavigateToIdentity = onNavigateToIdentity,
             onCustomizeAvatar = onNavigateToIdentity
         )

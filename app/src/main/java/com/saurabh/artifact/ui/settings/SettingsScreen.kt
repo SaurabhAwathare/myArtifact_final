@@ -73,11 +73,20 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.seconds
 
+/**
+ * Settings screen composable.
+ *
+ * @param onLogoutSuccess Callback invoked when a logout or account deletion event completes.
+ * Note: Global unauthenticated navigation to Login is authoritatively handled by MainViewModel
+ * observing authentication state changes and updating the startup state to AppStartupState.Ready
+ * with startDestination = Login. Screen-level navigation should not attempt independent navigation
+ * to avoid race conditions with navigation graph disposal.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBackClick: () -> Unit,
-    onLogoutSuccess: () -> Unit,
+    onLogoutSuccess: () -> Unit = {},
     onNavigateToIdentity: () -> Unit = {},
     onCustomizeAvatar: () -> Unit = onNavigateToIdentity,
     viewModel: SettingsViewModel = hiltViewModel(),

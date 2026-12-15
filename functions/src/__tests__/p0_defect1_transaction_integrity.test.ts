@@ -131,6 +131,15 @@ const mockBucket = {
       filePath,
       exists: jest.fn(async () => [fileInfo.exists]),
       getMetadata: jest.fn(async () => [fileInfo.metadata || { generation: "1001", size: "1024" }]),
+      setMetadata: jest.fn(async (newMetaOptions: any) => {
+        const fileInfo = mockStorageFiles.get(filePath) || { exists: true, metadata: {} };
+        const existingMeta = fileInfo.metadata || {};
+        const newMeta = newMetaOptions?.metadata || newMetaOptions || {};
+        const mergedCustomMeta = { ...(existingMeta.metadata || {}), ...newMeta };
+        fileInfo.metadata = { ...existingMeta, metadata: mergedCustomMeta };
+        mockStorageFiles.set(filePath, fileInfo);
+        return [fileInfo.metadata];
+      }),
       download: jest.fn(async () => [
         fileInfo.content !== undefined ? Buffer.from(fileInfo.content) : Buffer.from("[]"),
       ]),
@@ -239,6 +248,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
     mockFirestoreDocs.set(`users/${uid}`, {
       username: "tx_user",
       anonymousId: "anon_tx_actor",
+      anonymousName: "Tx Actor",
       identityMetadata: { identityResetVersion: 0 },
     });
 
@@ -314,6 +324,120 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
             { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
           )
         ).rejects.toThrow("Device key missing, revoked, or device key mismatch.");
+        expect(mockFirestoreDocs.get(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`)).toBeUndefined();
+      } finally {
+        mockFirestore.runTransaction = originalRunTransaction;
+      }
+    });
+
+    it("2b. Missing active device key in settings fails closed without transaction writes", async () => {
+      const wrapped = testEnv.wrap(myFunctions.preparePublish);
+      const draftId = "draft_a2b";
+      const payload = { draftId, title: "Title A2b", emotions: ["Calm"] };
+      const sigData = generateSignature(
+        keyPair.privateKey,
+        uid,
+        activeSessionId,
+        keyPair.deviceKeyId,
+        "PREPARE_PUBLISH",
+        "preparePublish",
+        String(Date.now()),
+        "nonce_a2b",
+        payload
+      );
+
+      const originalRunTransaction = mockFirestore.runTransaction;
+      mockFirestore.runTransaction = jest.fn(async (cb: any) => {
+        mockFirestoreDocs.set(`users/${uid}/private/settings`, {
+          activeSessionId,
+          activeDevicePublicKey: keyPair.spkiBase64,
+        });
+        return cb(mockTransaction);
+      }) as any;
+
+      try {
+        await expect(
+          wrapped(
+            { ...payload, ...sigData },
+            { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
+          )
+        ).rejects.toThrow("Device key missing, revoked, or device key mismatch.");
+        expect(mockFirestoreDocs.get(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`)).toBeUndefined();
+      } finally {
+        mockFirestore.runTransaction = originalRunTransaction;
+      }
+    });
+
+    it("2c. Missing request device-key ID fails closed without transaction writes", async () => {
+      const wrapped = testEnv.wrap(myFunctions.preparePublish);
+      const draftId = "draft_a2c";
+      const payload = { draftId, title: "Title A2c", emotions: ["Calm"] };
+      const sigData = generateSignature(
+        keyPair.privateKey,
+        uid,
+        activeSessionId,
+        keyPair.deviceKeyId,
+        "PREPARE_PUBLISH",
+        "preparePublish",
+        String(Date.now()),
+        "nonce_a2c",
+        payload
+      );
+
+      const tamperedSigData = {
+        ...sigData,
+        signatureMetadata: {
+          ...sigData.signatureMetadata,
+          deviceKeyId: "",
+        },
+      };
+
+      await expect(
+        wrapped(
+          { ...payload, ...tamperedSigData },
+          { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
+        )
+      ).rejects.toThrow();
+      expect(mockFirestoreDocs.get(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`)).toBeUndefined();
+    });
+
+    it("2d. Transaction retry after device-key replacement rechecks active device key", async () => {
+      const wrapped = testEnv.wrap(myFunctions.preparePublish);
+      const draftId = "draft_a2d";
+      const payload = { draftId, title: "Title A2d", emotions: ["Calm"] };
+      const sigData = generateSignature(
+        keyPair.privateKey,
+        uid,
+        activeSessionId,
+        keyPair.deviceKeyId,
+        "PREPARE_PUBLISH",
+        "preparePublish",
+        String(Date.now()),
+        "nonce_a2d",
+        payload
+      );
+
+      let attempts = 0;
+      const originalRunTransaction = mockFirestore.runTransaction;
+      mockFirestore.runTransaction = jest.fn(async (cb: any) => {
+        attempts++;
+        mockFirestoreDocs.set(`users/${uid}/private/settings`, {
+          activeSessionId,
+          activeDeviceKeyId: `key_replaced_on_attempt_${attempts}`,
+          activeDevicePublicKey: keyPair.spkiBase64,
+        });
+        return cb(mockTransaction);
+      }) as any;
+
+      try {
+        await expect(
+          wrapped(
+            { ...payload, ...sigData },
+            { app: { appId: "test" }, auth: { uid, token: { activeSessionId } } } as any
+          )
+        ).rejects.toThrow("Device key missing, revoked, or device key mismatch.");
+        expect(attempts).toBeGreaterThanOrEqual(1);
+        expect(mockFirestoreDocs.get(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`)).toBeUndefined();
       } finally {
         mockFirestore.runTransaction = originalRunTransaction;
       }
@@ -323,7 +447,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
       const wrapped = testEnv.wrap(myFunctions.finalizePublish);
       const draftId = "draft_a3";
       mockStorageFiles.set(`staging/${uid}/${draftId}/audio.aac`, { exists: true, metadata: { generation: "100", size: "500" } });
-      mockFirestoreDocs.set(`users/${uid}/private/draft_reservations/${draftId}`, {
+      mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`, {
         episodeNumber: 1,
         status: "RESERVED",
         approvedTitle: "Title A3",
@@ -373,7 +497,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
       mockStorageFiles.set(`staging/${uid}/${draftId}/audio.aac`, { exists: true, metadata: { generation: "100", size: "500" } });
       mockStorageFiles.set(`artifacts/${draftId}.m4a`, { exists: true, metadata: { generation: "200", size: "500", metadata: { firebaseStorageDownloadTokens: "tok_123" } } });
 
-      mockFirestoreDocs.set(`users/${uid}/private/draft_reservations/${draftId}`, {
+      mockFirestoreDocs.set(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`, {
         episodeNumber: 1,
         status: "RESERVED",
         approvedTitle: "Title A4",
@@ -760,7 +884,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
       expect(res.status).toBe("ACCEPTED_ALREADY_ACTIVE");
 
       // Verify nonce is consumed in Firestore
-      const nonceDoc = mockFirestoreDocs.get(`users/${uid}/private/nonces/${nonce}`);
+      const nonceDoc = mockFirestoreDocs.get(`users/${uid}/nonces/${nonce}`);
       expect(nonceDoc).toBeDefined();
       expect(nonceDoc.operationId).toBe("op_c13");
     });
@@ -773,7 +897,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
         state: "ACTIVE",
         generation: 1,
       });
-      mockFirestoreDocs.set(`users/${uid}/private/nonces/nonce_c13`, {
+      mockFirestoreDocs.set(`users/${uid}/nonces/nonce_c13`, {
         uid,
         consumedAt: { _seconds: Date.now() / 1000 },
         operation: "TOGGLE_FOLLOW",
@@ -817,7 +941,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
         targetAnonId,
         generation: 1,
       });
-      mockFirestoreDocs.set(`users/${uid}/private/nonces/nonce_c15`, {
+      mockFirestoreDocs.set(`users/${uid}/nonces/nonce_c15`, {
         uid,
         consumedAt: { _seconds: Date.now() / 1000 },
         operation: "TOGGLE_FOLLOW",
@@ -876,7 +1000,7 @@ describe("P0 Defect 1 Phase 3 Final Remediation: Transaction Integrity Suite", (
       expect(res.status).toBe("ACCEPTED_ALREADY_ACTIVE");
       expect(res.generation).toBe(1);
 
-      const nonceDoc = mockFirestoreDocs.get(`users/${uid}/private/nonces/${freshNonce}`);
+      const nonceDoc = mockFirestoreDocs.get(`users/${uid}/nonces/${freshNonce}`);
       expect(nonceDoc).toBeDefined();
       expect(nonceDoc.operationId).toBe("op_c16_fresh");
     });

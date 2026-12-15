@@ -130,6 +130,15 @@ const mockBucket = {
       filePath,
       exists: jest.fn(async () => [fileInfo.exists]),
       getMetadata: jest.fn(async () => [fileInfo.metadata || { generation: "1001", size: "1024" }]),
+      setMetadata: jest.fn(async (newMetaOptions: any) => {
+        const fileInfo = mockStorageFiles.get(filePath) || { exists: true, metadata: {} };
+        const existingMeta = fileInfo.metadata || {};
+        const newMeta = newMetaOptions?.metadata || newMetaOptions || {};
+        const mergedCustomMeta = { ...(existingMeta.metadata || {}), ...newMeta };
+        fileInfo.metadata = { ...existingMeta, metadata: mergedCustomMeta };
+        mockStorageFiles.set(filePath, fileInfo);
+        return [fileInfo.metadata];
+      }),
       download: jest.fn(async () => [
         fileInfo.content !== undefined ? Buffer.from(fileInfo.content) : Buffer.from("[]"),
       ]),
@@ -272,12 +281,12 @@ describe("P0 Phase 3: Decoupled Publication Saga & Signed Engagement Verificatio
       expect(res.draftId).toBe(draftId);
       expect(res.episodeNumber).toBe(1);
 
-      const resDoc = mockFirestoreDocs.get(`users/${testUid}/private/draft_reservations/${draftId}`);
+      const resDoc = mockFirestoreDocs.get(`users/${testUid}/private/published_artifacts/draft_reservations/${draftId}`);
       expect(resDoc).toBeDefined();
       expect(resDoc.status).toBe("RESERVED");
       expect(resDoc.approvedTitle).toBe("Signed Draft");
 
-      const nonceDoc = mockFirestoreDocs.get(`users/${testUid}/private/nonces/${nonce}`);
+      const nonceDoc = mockFirestoreDocs.get(`users/${testUid}/nonces/${nonce}`);
       expect(nonceDoc).toBeDefined();
     });
 
@@ -287,7 +296,7 @@ describe("P0 Phase 3: Decoupled Publication Saga & Signed Engagement Verificatio
       const nonce = crypto.randomUUID();
       const draftId = "draft_p3_replay_1";
 
-      mockFirestoreDocs.set(`users/${testUid}/private/nonces/${nonce}`, { consumedAt: Date.now() });
+      mockFirestoreDocs.set(`users/${testUid}/nonces/${nonce}`, { consumedAt: Date.now() });
 
       const payloadData = { draftId, title: "Replay Draft", emotions: ["Calm"] };
       const sigData = generateSignature(
@@ -315,7 +324,7 @@ describe("P0 Phase 3: Decoupled Publication Saga & Signed Engagement Verificatio
       const timestamp = String(Date.now());
       const nonce = crypto.randomUUID();
 
-      mockFirestoreDocs.set(`users/${testUid}/private/draft_reservations/${draftId}`, {
+      mockFirestoreDocs.set(`users/${testUid}/private/published_artifacts/draft_reservations/${draftId}`, {
         draftId,
         ownerUid: testUid,
         episodeNumber: 5,
@@ -361,7 +370,7 @@ describe("P0 Phase 3: Decoupled Publication Saga & Signed Engagement Verificatio
       expect(artifactDoc.title).toBe("Saga Artifact");
       expect(artifactDoc.episodeNumber).toBe(5);
 
-      const resDoc = mockFirestoreDocs.get(`users/${testUid}/private/draft_reservations/${draftId}`);
+      const resDoc = mockFirestoreDocs.get(`users/${testUid}/private/published_artifacts/draft_reservations/${draftId}`);
       expect(resDoc.status).toBe("PUBLISHED");
     });
 
@@ -377,7 +386,7 @@ describe("P0 Phase 3: Decoupled Publication Saga & Signed Engagement Verificatio
         recoveryFreezeUntil: { toMillis: () => Date.now() + 24 * 60 * 60 * 1000 },
       });
 
-      mockFirestoreDocs.set(`users/${testUid}/private/draft_reservations/${draftId}`, {
+      mockFirestoreDocs.set(`users/${testUid}/private/published_artifacts/draft_reservations/${draftId}`, {
         draftId,
         episodeNumber: 1,
         status: "RESERVED",

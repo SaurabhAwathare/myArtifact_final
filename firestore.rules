@@ -691,6 +691,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // --- DELETION REQUESTS ---
+    match /deletion_requests/{uid} {
+      allow get: if isOwner(uid);
+    }
+
     // --- SYSTEM CONFIGURATION ---
     match /system/{document=**} {
       allow read, write: if isGlobalAdmin();

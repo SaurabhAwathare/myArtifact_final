@@ -6,7 +6,7 @@ import { logger } from "./util/logger";
 import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
 import { encryptResumableUri } from "./util/resumableUriCrypto";
-import { cancelResumableUploadSession } from "./util/resumableCancellation";
+import { cancelResumableUploadSession, ResumableCancelResult } from "./util/resumableCancellation";
 import { encodeCanonicalTlv, CanonicalTlvFields } from "./util/canonicalTlvEncoder";
 import { verifyDeviceSignature } from "./util/deviceSignatureVerifier";
 import { computeCanonicalJsonDigest } from "./util/canonicalJsonSerializer";
@@ -78,7 +78,7 @@ export {
 
 /**
  * Interface representing a durable server-side Upload Session Record.
- * Stored at: /users/{uid}/private/upload_sessions/{uploadId}
+ * Stored at: /users/{uid}/private/published_artifacts/upload_sessions/{uploadId}
  */
 export interface UploadSessionRecord {
   uploadId: string;
@@ -365,7 +365,7 @@ export const requestAccountDeletionHandler = async (
 
 export interface DrainingReconciliationOptions {
   nowMs?: number;
-  cancelGcsSessionFn?: (uploadSessionUri: string) => Promise<boolean>;
+  cancelGcsSessionFn?: (uploadSessionUri: string) => Promise<boolean | ResumableCancelResult>;
   workerId?: string;
   hasExecutor?: boolean;
   executorFn?: (uid: string) => Promise<{ success: boolean; error?: string }>;
@@ -535,9 +535,26 @@ export async function reconcileDrainingAccountOperations(
   let publishedReservations = 0;
   let expiredOrFailedReservations = 0;
 
-  // 1. Inspect Draft Reservations
-  const reservationsSnap = await db.collection(`users/${uid}/private/published_artifacts/draft_reservations`).get();
-  for (const doc of reservationsSnap.docs) {
+  // 1. Inspect Draft Reservations (Primary and Legacy)
+  const primaryReservationsSnap = await db.collection(`users/${uid}/private/published_artifacts/draft_reservations`).get();
+  const legacyReservationsSnap = await db.collection(`users/${uid}/private/published_artifacts/artifacts`).get();
+
+  const processedReservationIds = new Set<string>();
+  const reservationDocs: admin.firestore.QueryDocumentSnapshot[] = [];
+
+  for (const doc of primaryReservationsSnap.docs) {
+    processedReservationIds.add(doc.id);
+    reservationDocs.push(doc);
+  }
+
+  for (const doc of legacyReservationsSnap.docs) {
+    if (!processedReservationIds.has(doc.id)) {
+      processedReservationIds.add(doc.id);
+      reservationDocs.push(doc);
+    }
+  }
+
+  for (const doc of reservationDocs) {
     const draftId = doc.id;
 
     const txRes = await reconcileReservationStateTx(db, uid, draftId, nowMs);
@@ -679,7 +696,7 @@ export async function reconcileDrainingAccountOperations(
     drainingCompleted,
     outstandingOperationsCount,
     reservationsSummary: {
-      total: reservationsSnap.size,
+      total: reservationDocs.length,
       published: publishedReservations,
       expiredOrFailed: expiredOrFailedReservations,
       active: activeReservations,
@@ -819,20 +836,36 @@ export async function attemptDrainingOrphanCleanup(
 
 export async function attemptDrainingGcsCleanup(
   sessionData: any,
-  cancelFn?: (uri: string) => Promise<boolean>
+  cancelFn?: (uri: string) => Promise<boolean | ResumableCancelResult>
 ): Promise<boolean> {
   try {
-    let sessionCancelSuccess = true;
+    let cancelResult: ResumableCancelResult = {
+      success: true,
+      type: "SUCCESS",
+      category: "NO_URI",
+      httpStatus: 200,
+      message: "No resumable session URI provided.",
+    };
+
     if (sessionData.resumableSessionUri) {
       if (cancelFn) {
-        sessionCancelSuccess = await cancelFn(sessionData.resumableSessionUri);
+        const fnRes = await cancelFn(sessionData.resumableSessionUri);
+        if (typeof fnRes === "boolean") {
+          cancelResult = fnRes
+            ? { success: true, type: "SUCCESS", category: "CANCELLED", httpStatus: 200, message: "Custom cancelFn succeeded." }
+            : { success: false, type: "TRANSIENT", category: "CUSTOM_CANCEL_FAILED", httpStatus: 500, message: "Custom cancelFn returned false." };
+        } else if (fnRes && typeof fnRes === "object") {
+          cancelResult = fnRes;
+        }
       } else {
-        const cancelRes = await cancelResumableUploadSession(sessionData.resumableSessionUri);
-        sessionCancelSuccess = cancelRes.success;
+        cancelResult = await cancelResumableUploadSession(sessionData.resumableSessionUri);
       }
     }
 
-    if (!sessionCancelSuccess) {
+    if (cancelResult.type === "TRANSIENT") {
+      logger.warn(
+        `[DRAINING_RECONCILIATION] Transient GCS session cancel failure for uploadId=${sessionData.uploadId}: ${cancelResult.message}`
+      );
       return false;
     }
 
@@ -863,7 +896,18 @@ export async function attemptDrainingGcsCleanup(
           }
         });
         const postCheck = await safeCheckExists(file);
-        if (postCheck) return false;
+        if (postCheck) {
+          logger.warn(
+            `[DRAINING_RECONCILIATION] Staging object ${sessionData.stagingPath} still exists after delete call for uploadId=${sessionData.uploadId}.`
+          );
+          return false;
+        }
+      } else {
+        if (cancelResult.type === "PERMANENT") {
+          logger.info(
+            `[DRAINING_RECONCILIATION] Reconciled terminal GCS session uploadId=${sessionData.uploadId} (httpStatus=${cancelResult.httpStatus}, category=${cancelResult.category}): staging object ${sessionData.stagingPath} confirmed absent.`
+          );
+        }
       }
     }
     return true;
@@ -2257,7 +2301,7 @@ async function createGcsResumableUploadSession(
 /**
  * Upload Session Registry Creation Callable (`createUploadSessionHandler`).
  * Obtains a GCS resumable upload URI, encrypts it using AES-256-GCM, and records document at:
- * /users/{uid}/private/upload_sessions/{uploadId}
+ * /users/{uid}/private/published_artifacts/upload_sessions/{uploadId}
  */
 export const createUploadSessionHandler = async (
   data: any,
@@ -2282,8 +2326,12 @@ export const createUploadSessionHandler = async (
   // Admission Barrier: Check if account deletion is draining or completed
   const isDraining = await isAccountDrainingOrDeleted(db, uid);
 
-  const draftRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`);
-  const draftSnap = await draftRef.get();
+  const primaryDraftRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`);
+  let draftSnap = await primaryDraftRef.get();
+  if (!draftSnap.exists) {
+    const legacyDraftRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${draftId}`);
+    draftSnap = await legacyDraftRef.get();
+  }
 
   if (isDraining) {
     if (!draftSnap.exists || draftSnap.data()?.status !== "RESERVED" || draftSnap.data()?.uid !== uid) {
@@ -2506,7 +2554,7 @@ export async function txClaimItemForRecovery(
       throw new Error("[TX_CLAIM_FAILED] Missing or invalid draftId.");
     }
 
-    const expectedPath = `users/${ownerUid}/private/upload_sessions/${uploadSessionRef.id}`;
+    const expectedPath = `users/${ownerUid}/private/published_artifacts/upload_sessions/${uploadSessionRef.id}`;
     if (uploadSessionRef.path !== expectedPath) {
       throw new Error(
         `[TX_CLAIM_FAILED] Incorrect upload session path relationship: expected '${expectedPath}', got '${uploadSessionRef.path}'`
@@ -2519,8 +2567,17 @@ export async function txClaimItemForRecovery(
     }
 
     // 3. Parent reservation validation (if present)
-    const reservationRef = db.doc(`users/${ownerUid}/private/published_artifacts/reservations/${draftId}`);
-    const reservationSnap = await tx.get(reservationRef);
+    const primaryReservationRef = db.doc(`users/${ownerUid}/private/published_artifacts/draft_reservations/${draftId}`);
+    let reservationSnap = await tx.get(primaryReservationRef);
+
+    if (!reservationSnap.exists) {
+      const legacyReservationRef = db.doc(`users/${ownerUid}/private/published_artifacts/artifacts/${draftId}`);
+      const legacySnap = await tx.get(legacyReservationRef);
+      if (legacySnap.exists) {
+        reservationSnap = legacySnap;
+      }
+    }
+
     if (reservationSnap.exists) {
       const resData = reservationSnap.data() || {};
       const resStatus = resData.status;
@@ -2640,7 +2697,7 @@ export async function txFinalizeQueryDCancellation(
     const draftId = data.draftId;
 
     // Validate path relationship (Test 146)
-    const expectedPath = `users/${ownerUid}/private/upload_sessions/${uploadSessionRef.id}`;
+    const expectedPath = `users/${ownerUid}/private/published_artifacts/upload_sessions/${uploadSessionRef.id}`;
     if (uploadSessionRef.path !== expectedPath) {
       throw new Error(`[TX_FINALIZE_FAILED] Incorrect upload session path relationship: '${uploadSessionRef.path}'`);
     }
@@ -2711,9 +2768,20 @@ export async function txFinalizeQueryDCancellation(
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       });
 
-      // Update parent reservation if present
-      const reservationRef = db.doc(`users/${ownerUid}/private/published_artifacts/reservations/${draftId}`);
-      const resSnap = await tx.get(reservationRef);
+      // Update parent reservation if present (Primary or Legacy)
+      const primaryReservationRef = db.doc(`users/${ownerUid}/private/published_artifacts/draft_reservations/${draftId}`);
+      let reservationRef = primaryReservationRef;
+      let resSnap = await tx.get(primaryReservationRef);
+
+      if (!resSnap.exists) {
+        const legacyReservationRef = db.doc(`users/${ownerUid}/private/published_artifacts/artifacts/${draftId}`);
+        const legacySnap = await tx.get(legacyReservationRef);
+        if (legacySnap.exists) {
+          reservationRef = legacyReservationRef;
+          resSnap = legacySnap;
+        }
+      }
+
       if (resSnap.exists) {
         tx.update(reservationRef, {
           status: "CANCELLED",

@@ -2252,7 +2252,7 @@
     {
         "id": "B2_001",
         "category": "IMAGINATION",
-        "question": "✨ If you could add one tiny bit of magic to your everyday life, what would it be?",
+        "question": "✈️ If you woke up tomorrow able to fly, how would you spend your first day?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2261,7 +2261,7 @@
     {
         "id": "B2_002",
         "category": "IMAGINATION",
-        "question": "🪄 What would you make disappear with a magic wand for just one day?",
+        "question": "🕵️ If you could become invisible whenever you wanted, what would you do first?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2270,7 +2270,7 @@
     {
         "id": "B2_003",
         "category": "IMAGINATION",
-        "question": "🐦 If birds could deliver messages for you, what message would you send first?",
+        "question": "🦸 If you could have any one superpower, which would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2279,7 +2279,7 @@
     {
         "id": "B2_004",
         "category": "IMAGINATION",
-        "question": "☁️ If you could walk on clouds, where would you go?",
+        "question": "⚡ What would you do if you could teleport anywhere instantly?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2288,7 +2288,7 @@
     {
         "id": "B2_005",
         "category": "IMAGINATION",
-        "question": "🌙 What would you name your own little moon?",
+        "question": "🧠 If you could understand every language, where would you travel first?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2297,7 +2297,7 @@
     {
         "id": "B2_006",
         "category": "IMAGINATION",
-        "question": "🕰️ If you could pause time for ten minutes, how would you spend them?",
+        "question": "🕰️ If you could pause time for one hour, how would you use it?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2306,7 +2306,7 @@
     {
         "id": "B2_007",
         "category": "IMAGINATION",
-        "question": "🪴 If your houseplants could talk, what would you ask them?",
+        "question": "🦅 What would you explore first if you could breathe underwater?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2315,7 +2315,7 @@
     {
         "id": "B2_008",
         "category": "IMAGINATION",
-        "question": "🧚 If a tiny fairy lived on your desk, what job would you give them?",
+        "question": "💪 If you could become incredibly strong for one day, what would you try?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2324,7 +2324,7 @@
     {
         "id": "B2_009",
         "category": "IMAGINATION",
-        "question": "🌈 If you could add a new color to the rainbow, what would it look like?",
+        "question": "🎯 If you could master any skill overnight, what would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2333,7 +2333,7 @@
     {
         "id": "B2_010",
         "category": "IMAGINATION",
-        "question": "🧹 If a magic broom could do one helpful thing besides sweeping, what would it do?",
+        "question": "🔮 If you could see one day into your future, would you?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2342,7 +2342,7 @@
     {
         "id": "B2_011",
         "category": "IMAGINATION",
-        "question": "🐾 If a pet you know could speak for five minutes, what would you ask it?",
+        "question": "⏳ If you could revisit one day from your past, which would it be?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2351,7 +2351,7 @@
     {
         "id": "B2_012",
         "category": "IMAGINATION",
-        "question": "🌧️ If raindrops made music when they landed, what would you want them to sound like?",
+        "question": "🚀 If you could visit the year 2126 for one day, what would you explore?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2360,7 +2360,7 @@
     {
         "id": "B2_013",
         "category": "IMAGINATION",
-        "question": "🛏️ If your bed could take you on a dream journey, where would you wake up?",
+        "question": "🔄 What if you could relive your life with all your memories intact?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2369,7 +2369,7 @@
     {
         "id": "B2_014",
         "category": "IMAGINATION",
-        "question": "🪞 If your mirror showed you wearing any outfit imaginable, what would you try?",
+        "question": "🎂 If you could stop aging for ten years, what would you do?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2378,7 +2378,7 @@
     {
         "id": "B2_015",
         "category": "IMAGINATION",
-        "question": "🕊️ If you could send a paper airplane anywhere in the world and have it arrive, where would you send it?",
+        "question": "🌅 If tomorrow could last twice as long, how would you spend it?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2387,7 +2387,7 @@
     {
         "id": "B2_016",
         "category": "IMAGINATION",
-        "question": "🔔 If your doorbell could play any song or sound when someone visited, what would you pick?",
+        "question": "📩 If your future self sent you one message, what would you hope it said?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2396,7 +2396,7 @@
     {
         "id": "B2_017",
         "category": "IMAGINATION",
-        "question": "🍃 If you could control the direction of the breeze, where would you send it?",
+        "question": "🗓️ If you could experience one future day today, which day would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2405,7 +2405,7 @@
     {
         "id": "B2_018",
         "category": "IMAGINATION",
-        "question": "🪄 If you could make one ordinary object magical, what would it do?",
+        "question": "🧭 If you could witness one moment from human history, which would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2414,7 +2414,7 @@
     {
         "id": "B2_019",
         "category": "IMAGINATION",
-        "question": "🐠 If fish could fly through the sky, where would they go?",
+        "question": "🌍 If you could live in any decade, which would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2423,7 +2423,7 @@
     {
         "id": "B2_020",
         "category": "IMAGINATION",
-        "question": "🌟 If a star granted you one small wish every evening, what would you wish for tonight?",
+        "question": "💭 If you could see one possible version of your future, would you?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2432,7 +2432,7 @@
     {
         "id": "B2_021",
         "category": "IMAGINATION",
-        "question": "🎨 If your room changed color with your mood, what shade would it be today?",
+        "question": "🤖 If you had a robot assistant, what would you ask it to do first?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2441,7 +2441,7 @@
     {
         "id": "B2_022",
         "category": "IMAGINATION",
-        "question": "🧸 If a favorite childhood toy could come alive for one afternoon, what would you do together?",
+        "question": "🚀 If you could travel to another planet, which would you visit?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2450,7 +2450,7 @@
     {
         "id": "B2_023",
         "category": "IMAGINATION",
-        "question": "🍂 If falling leaves could carry tiny surprises, what would you hope to find?",
+        "question": "🧬 If science could give you one new ability, what would you want?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2459,7 +2459,7 @@
     {
         "id": "B2_024",
         "category": "IMAGINATION",
-        "question": "🥄 If your spoon could prepare any meal with one tap, what would you ask it to make?",
+        "question": "🏠 If you could design a fully automated home, what would it do?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2468,7 +2468,7 @@
     {
         "id": "B2_025",
         "category": "IMAGINATION",
-        "question": "🦋 If butterflies could paint the sky, what picture would you ask them to create?",
+        "question": "🪐 If you discovered a habitable planet, would you want to visit it?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2477,7 +2477,7 @@
     {
         "id": "B2_026",
         "category": "IMAGINATION",
-        "question": "🌼 If flowers turned toward people who needed cheering up, where would you plant them?",
+        "question": "📱 If your phone could perform one impossible task, what would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2486,7 +2486,7 @@
     {
         "id": "B2_027",
         "category": "IMAGINATION",
-        "question": "📬 If you received a letter from your future self, what fun thing would you hope it mentioned?",
+        "question": "🧑‍🚀 If you were offered a trip to space, would you accept?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2495,7 +2495,7 @@
     {
         "id": "B2_028",
         "category": "IMAGINATION",
-        "question": "🎒 If you could pull any helpful item out of a tiny magic backpack right now, what would you grab?",
+        "question": "🧠 If you could safely download one skill into your brain, which would it be?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2504,7 +2504,7 @@
     {
         "id": "B2_029",
         "category": "IMAGINATION",
-        "question": "🌠 If you could send a wish to someone you care about on a shooting star, what would you wish for them?",
+        "question": "🔬 If you could invent something that helped everyone, what would it do?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2513,7 +2513,7 @@
     {
         "id": "B2_030",
         "category": "IMAGINATION",
-        "question": "🪟 If your window could show a different beautiful view every morning, what would you want to see tomorrow?",
+        "question": "🌐 If you could experience the world through someone else's eyes, whose would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2522,7 +2522,7 @@
     {
         "id": "B2_031",
         "category": "IMAGINATION",
-        "question": "🎈 If you could float gently above the ground for an hour, what would you explore?",
+        "question": "🏝️ If you could spend a month anywhere on Earth, where would you go?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2531,7 +2531,7 @@
     {
         "id": "B2_032",
         "category": "IMAGINATION",
-        "question": "🍪 If a cookie could taste like one of your favorite memories, which memory would you choose?",
+        "question": "🎬 If your life became a movie, what would its title be?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2540,7 +2540,7 @@
     {
         "id": "B2_033",
         "category": "IMAGINATION",
-        "question": "🌳 If trees could grow one unusual kind of fruit, what fruit would you invent?",
+        "question": "🏡 If money were no concern, where would you choose to live?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2549,7 +2549,7 @@
     {
         "id": "B2_034",
         "category": "IMAGINATION",
-        "question": "🪶 If you could write messages in the air that lasted all day, what would you write?",
+        "question": "🎤 If you could meet anyone in the world, who would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2558,7 +2558,7 @@
     {
         "id": "B2_035",
         "category": "IMAGINATION",
-        "question": "🧩 If every puzzle you solved revealed a little surprise, what would appear when you finished?",
+        "question": "🌊 If you could explore one unexplored place on Earth, where would you go?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2567,7 +2567,7 @@
     {
         "id": "B2_036",
         "category": "IMAGINATION",
-        "question": "🐌 If snails left colorful trails instead of ordinary ones, what colors would you give them?",
+        "question": "🎨 If you could instantly create something extraordinary, what would you make?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2576,7 +2576,7 @@
     {
         "id": "B2_037",
         "category": "IMAGINATION",
-        "question": "🌅 If you could design a sunrise, what would make yours special?",
+        "question": "🛫 If you received a free ticket to anywhere, where would you fly?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2585,7 +2585,7 @@
     {
         "id": "B2_038",
         "category": "IMAGINATION",
-        "question": "🕯️ If a candle could tell bedtime stories, what story would tonight's flame tell?",
+        "question": "🏆 If you could become world-famous for one thing, what would it be?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2594,7 +2594,7 @@
     {
         "id": "B2_039",
         "category": "IMAGINATION",
-        "question": "🪁 If you could fly a kite beyond the clouds, what would you imagine finding up there?",
+        "question": "🏕️ If you had to live somewhere completely different for a year, where would you go?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2603,7 +2603,7 @@
     {
         "id": "B2_040",
         "category": "IMAGINATION",
-        "question": "🪄 If you could give your favorite mug one magical ability, what would it do?",
+        "question": "🎁 If you could receive one extraordinary opportunity tomorrow, what would you hope for?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2612,7 +2612,7 @@
     {
         "id": "B2_041",
         "category": "IMAGINATION",
-        "question": "🌼 If you could grow a flower that glowed at night, what would it look like?",
+        "question": "🌙 If you could design your own planet, what would it look like?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2621,7 +2621,7 @@
     {
         "id": "B2_042",
         "category": "IMAGINATION",
-        "question": "🐿️ If squirrels could build tiny shops, what do you think they would sell?",
+        "question": "🌦️ If you could control the weather for one day, what would you change?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2630,7 +2630,7 @@
     {
         "id": "B2_043",
         "category": "IMAGINATION",
-        "question": "🎶 If the wind could play one instrument, which instrument would suit it?",
+        "question": "🐬 If you could communicate with animals, which would you talk to first?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2639,7 +2639,7 @@
     {
         "id": "B2_044",
         "category": "IMAGINATION",
-        "question": "🎞️ If a magic projector could replay your funniest moment from the past year, what clip would show up?",
+        "question": "🪞 If you could meet an alternate version of yourself, what would you ask?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2648,7 +2648,7 @@
     {
         "id": "B2_045",
         "category": "IMAGINATION",
-        "question": "🌌 If you could hang a new constellation in the night sky, what shape would it make?",
+        "question": "🎮 If you could enter any video game world, which would you choose?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2657,7 +2657,7 @@
     {
         "id": "B2_046",
         "category": "IMAGINATION",
-        "question": "🫧 If you could blow bubbles that floated forever, where would you send them?",
+        "question": "🏰 If you could live in any fictional world, where would you go?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2666,7 +2666,7 @@
     {
         "id": "B2_047",
         "category": "IMAGINATION",
-        "question": "🐝 If bees made tiny works of art, what do you imagine they would create?",
+        "question": "🌌 If you could see the entire universe from one place, where would you go?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2675,7 +2675,7 @@
     {
         "id": "B2_048",
         "category": "IMAGINATION",
-        "question": "🧁 If you could invent a cupcake with a surprising flavor or filling, what would be inside?",
+        "question": "💡 If you could make one impossible invention real, what would it be?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2684,7 +2684,7 @@
     {
         "id": "B2_049",
         "category": "IMAGINATION",
-        "question": "🌦️ If you could choose a tiny weather effect to follow you around, what would it be?",
+        "question": "🧳 If you could take one person on an adventure anywhere, who would you take?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,
@@ -2693,7 +2693,7 @@
     {
         "id": "B2_050",
         "category": "IMAGINATION",
-        "question": "💫 If you could make one ordinary moment of your day feel magical, which moment would you choose?",
+        "question": "🌟 If you could make one extraordinary change to everyday life, what would it be?",
         "tone": "STIMULATING",
         "depthLevel": 1,
         "sectionIndex": 1,

@@ -169,7 +169,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 101â€“105: Item Claim Validation & Atomic Reclaim ---
 
   test("Test 101: TxClaim fails closed on missing claimExpiresAt", async () => {
-    const path = "users/u101/private/upload_sessions/up101";
+    const path = "users/u101/private/published_artifacts/upload_sessions/up101";
     db.docsMap.set(path, {
       uid: "u101",
       ownerUid: "u101",
@@ -185,7 +185,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 102: TxClaim fails closed on non-timestamp claimExpiresAt", async () => {
-    const path = "users/u102/private/upload_sessions/up102";
+    const path = "users/u102/private/published_artifacts/upload_sessions/up102";
     db.docsMap.set(path, {
       uid: "u102",
       ownerUid: "u102",
@@ -201,7 +201,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 103: TxClaim rejects active claim (claimExpiresAt > serverNow)", async () => {
-    const path = "users/u103/private/upload_sessions/up103";
+    const path = "users/u103/private/published_artifacts/upload_sessions/up103";
     db.docsMap.set(path, {
       uid: "u103",
       ownerUid: "u103",
@@ -217,7 +217,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 104: TxClaim atomically reclaims intent when claimExpiresAt + G <= serverNow", async () => {
-    const path = "users/u104/private/upload_sessions/up104";
+    const path = "users/u104/private/published_artifacts/upload_sessions/up104";
     db.docsMap.set(path, {
       uid: "u104",
       ownerUid: "u104",
@@ -233,7 +233,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 105: Atomic reclaim updates existing session with new itemClaimToken", async () => {
-    const path = "users/u105/private/upload_sessions/up105";
+    const path = "users/u105/private/published_artifacts/upload_sessions/up105";
     db.docsMap.set(path, {
       uid: "u105",
       ownerUid: "u105",
@@ -252,7 +252,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 106â€“110: Finalization & Token Fencing ---
 
   test("Test 106: TxFinalize succeeds for matching worker and itemClaimToken", async () => {
-    const path = "users/u106/private/upload_sessions/up106";
+    const path = "users/u106/private/published_artifacts/upload_sessions/up106";
     db.docsMap.set(path, {
       uid: "u106",
       ownerUid: "u106",
@@ -277,7 +277,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 107: TxFinalize fails when session itemClaimToken mismatches intent", async () => {
-    const path = "users/u107/private/upload_sessions/up107";
+    const path = "users/u107/private/published_artifacts/upload_sessions/up107";
     db.docsMap.set(path, {
       uid: "u107",
       ownerUid: "u107",
@@ -301,7 +301,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 108: TxFinalize fails when session status is not CANCEL_PENDING", async () => {
-    const path = "users/u108/private/upload_sessions/up108";
+    const path = "users/u108/private/published_artifacts/upload_sessions/up108";
     db.docsMap.set(path, {
       uid: "u108",
       ownerUid: "u108",
@@ -325,7 +325,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 109: TxFinalize succeeds post-expiration if token was not reclaimed", async () => {
-    const path = "users/u109/private/upload_sessions/up109";
+    const path = "users/u109/private/published_artifacts/upload_sessions/up109";
     db.docsMap.set(path, {
       uid: "u109",
       ownerUid: "u109",
@@ -349,7 +349,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 110: TxFinalize rejects stale worker after replacement worker reclaim", async () => {
-    const path = "users/u110/private/upload_sessions/up110";
+    const path = "users/u110/private/published_artifacts/upload_sessions/up110";
     db.docsMap.set(path, {
       uid: "u110",
       ownerUid: "u110",
@@ -375,14 +375,14 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 111â€“115: Reservation & Lock Validation ---
 
   test("Test 111: Reservation EXPIRED status with missing expiresAt throws error", async () => {
-    const path = "users/u111/private/upload_sessions/up111";
+    const path = "users/u111/private/published_artifacts/upload_sessions/up111";
     db.docsMap.set(path, {
       uid: "u111",
       ownerUid: "u111",
       draftId: "d111",
       status: "INITIATED",
     });
-    db.docsMap.set("users/u111/private/published_artifacts/reservations/d111", {
+    db.docsMap.set("users/u111/private/published_artifacts/draft_reservations/d111", {
       status: "EXPIRED",
       expiresAt: null,
     });
@@ -393,14 +393,14 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 112: Reservation RESERVED status with expiresAt > serverNow rejects", async () => {
-    const path = "users/u112/private/upload_sessions/up112";
+    const path = "users/u112/private/published_artifacts/upload_sessions/up112";
     db.docsMap.set(path, {
       uid: "u112",
       ownerUid: "u112",
       draftId: "d112",
       status: "INITIATED",
     });
-    db.docsMap.set("users/u112/private/published_artifacts/reservations/d112", {
+    db.docsMap.set("users/u112/private/published_artifacts/draft_reservations/d112", {
       status: "RESERVED",
       expiresAt: createTimestamp(nowMs + 100_000),
     });
@@ -411,14 +411,14 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 113: Reservation EXPIRED with future expiresAt throws error", async () => {
-    const path = "users/u113/private/upload_sessions/up113";
+    const path = "users/u113/private/published_artifacts/upload_sessions/up113";
     db.docsMap.set(path, {
       uid: "u113",
       ownerUid: "u113",
       draftId: "d113",
       status: "INITIATED",
     });
-    db.docsMap.set("users/u113/private/published_artifacts/reservations/d113", {
+    db.docsMap.set("users/u113/private/published_artifacts/draft_reservations/d113", {
       status: "EXPIRED",
       expiresAt: createTimestamp(nowMs + 100_000),
     });
@@ -429,14 +429,14 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 114: Unknown reservation status string throws error", async () => {
-    const path = "users/u114/private/upload_sessions/up114";
+    const path = "users/u114/private/published_artifacts/upload_sessions/up114";
     db.docsMap.set(path, {
       uid: "u114",
       ownerUid: "u114",
       draftId: "d114",
       status: "INITIATED",
     });
-    db.docsMap.set("users/u114/private/published_artifacts/reservations/d114", {
+    db.docsMap.set("users/u114/private/published_artifacts/draft_reservations/d114", {
       status: "INVALID_UNKNOWN_STATUS",
     });
 
@@ -446,7 +446,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 115: Publication lock with string leaseExpiresAt fails closed", async () => {
-    const path = "users/u115/private/upload_sessions/up115";
+    const path = "users/u115/private/published_artifacts/upload_sessions/up115";
     db.docsMap.set(path, {
       uid: "u115",
       ownerUid: "u115",
@@ -463,7 +463,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 116â€“120: Sweeper Behavior & GCS DELETE Outcomes ---
 
   test("Test 116: Case 14 marks intent/session CANCELLED directly when no URI", async () => {
-    const path = "users/u116/private/upload_sessions/up116";
+    const path = "users/u116/private/published_artifacts/upload_sessions/up116";
     db.docsMap.set(path, {
       uid: "u116",
       ownerUid: "u116",
@@ -480,7 +480,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 117: Idempotent GCS HTTP DELETE (200/204/404/410) proceeds to finalize", async () => {
-    const path = "users/u117/private/upload_sessions/up117";
+    const path = "users/u117/private/published_artifacts/upload_sessions/up117";
     db.docsMap.set(path, {
       uid: "u117",
       ownerUid: "u117",
@@ -503,7 +503,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 118: GCS HTTP DELETE transient 503 retains claim until expiry", async () => {
-    const path = "users/u118/private/upload_sessions/up118";
+    const path = "users/u118/private/published_artifacts/upload_sessions/up118";
     db.docsMap.set(path, {
       uid: "u118",
       ownerUid: "u118",
@@ -527,7 +527,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 119: Concurrent TxClaim calls; exactly one worker acquires claim", async () => {
-    const path = "users/u119/private/upload_sessions/up119";
+    const path = "users/u119/private/published_artifacts/upload_sessions/up119";
     db.docsMap.set(path, {
       uid: "u119",
       ownerUid: "u119",
@@ -552,7 +552,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 141â€“147: Finalization Constraints & COMPLETED Preservation ---
 
   test("Test 141: TxFinalize fails closed when intent.claimExpiresAt != session.claimExpiresAt", async () => {
-    const path = "users/u141/private/upload_sessions/up141";
+    const path = "users/u141/private/published_artifacts/upload_sessions/up141";
     db.docsMap.set(path, {
       uid: "u141",
       ownerUid: "u141",
@@ -576,7 +576,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 142: TxFinalize fails closed when session.claimExpiresAt is non-timestamp", async () => {
-    const path = "users/u142/private/upload_sessions/up142";
+    const path = "users/u142/private/published_artifacts/upload_sessions/up142";
     db.docsMap.set(path, {
       uid: "u142",
       ownerUid: "u142",
@@ -600,7 +600,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 143: TxFinalize fails closed when intent.claimExpiresAt is missing/null", async () => {
-    const path = "users/u143/private/upload_sessions/up143";
+    const path = "users/u143/private/published_artifacts/upload_sessions/up143";
     db.docsMap.set(path, {
       uid: "u143",
       ownerUid: "u143",
@@ -624,7 +624,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 144: TxFinalize fails closed on ownerUid mismatch between intent and session", async () => {
-    const path = "users/u144/private/upload_sessions/up144";
+    const path = "users/u144/private/published_artifacts/upload_sessions/up144";
     db.docsMap.set(path, {
       uid: "u144",
       ownerUid: "u144",
@@ -648,7 +648,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 145: TxFinalize fails closed on draftId mismatch between intent and session", async () => {
-    const path = "users/u145/private/upload_sessions/up145";
+    const path = "users/u145/private/published_artifacts/upload_sessions/up145";
     db.docsMap.set(path, {
       uid: "u145",
       ownerUid: "u145",
@@ -672,7 +672,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 146: TxFinalize fails closed on incorrect upload session path relationship", async () => {
-    const path = "users/u146_owner/private/upload_sessions/up146";
+    const path = "users/u146_owner/private/published_artifacts/upload_sessions/up146";
     db.docsMap.set(path, {
       uid: "u146_OTHER",
       ownerUid: "u146_OTHER",
@@ -696,7 +696,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 147: TxFinalize rejects finalization when session status is COMPLETED", async () => {
-    const path = "users/u147/private/upload_sessions/up147";
+    const path = "users/u147/private/published_artifacts/upload_sessions/up147";
     db.docsMap.set(path, {
       uid: "u147",
       ownerUid: "u147",
@@ -722,7 +722,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 148â€“157: Idempotency & Already-CANCELLED Intent Guards ---
 
   test("Test 148: TxFinalize executes successful no-op on already-CANCELLED intent and session", async () => {
-    const path = "users/u148/private/upload_sessions/up148";
+    const path = "users/u148/private/published_artifacts/upload_sessions/up148";
     db.docsMap.set(path, {
       uid: "u148",
       ownerUid: "u148",
@@ -744,7 +744,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 149: TxFinalize rejects idempotent no-op if session ownerUid mismatches intent", async () => {
-    const path = "users/u149/private/upload_sessions/up149";
+    const path = "users/u149/private/published_artifacts/upload_sessions/up149";
     db.docsMap.set(path, {
       uid: "u149",
       ownerUid: "u149",
@@ -772,7 +772,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 151: TxFinalize rejects idempotent no-op for CANCELLED intent with INITIATED session", async () => {
-    const path = "users/u151/private/upload_sessions/up151";
+    const path = "users/u151/private/published_artifacts/upload_sessions/up151";
     db.docsMap.set(path, {
       uid: "u151",
       ownerUid: "u151",
@@ -794,7 +794,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 152: TxFinalize rejects idempotent no-op for CANCELLED intent with CANCEL_PENDING session", async () => {
-    const path = "users/u152/private/upload_sessions/up152";
+    const path = "users/u152/private/published_artifacts/upload_sessions/up152";
     db.docsMap.set(path, {
       uid: "u152",
       ownerUid: "u152",
@@ -818,7 +818,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 153: TxFinalize rejects idempotent no-op for CANCELLED intent with COMPLETED session", async () => {
-    const path = "users/u153/private/upload_sessions/up153";
+    const path = "users/u153/private/published_artifacts/upload_sessions/up153";
     db.docsMap.set(path, {
       uid: "u153",
       ownerUid: "u153",
@@ -840,7 +840,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 154: TxFinalize permits idempotent no-op for CANCELLED intent with related CANCELLED session", async () => {
-    const path = "users/u154/private/upload_sessions/up154";
+    const path = "users/u154/private/published_artifacts/upload_sessions/up154";
     db.docsMap.set(path, {
       uid: "u154",
       ownerUid: "u154",
@@ -862,7 +862,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 155: TxFinalize permits idempotent no-op for CANCELLED intent with missing session", async () => {
-    const path = "users/u155/private/upload_sessions/up155_missing";
+    const path = "users/u155/private/published_artifacts/upload_sessions/up155_missing";
     const res = await txFinalizeQueryDCancellation(
       db as any,
       db.doc(path) as any,
@@ -876,7 +876,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 156: TxFinalize rejects idempotent no-op for CANCELLED intent with mismatched session owner", async () => {
-    const path = "users/u156_owner/private/upload_sessions/up156";
+    const path = "users/u156_owner/private/published_artifacts/upload_sessions/up156";
     db.docsMap.set(path, {
       uid: "u156_owner",
       ownerUid: "u156_owner",
@@ -898,7 +898,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 157: TxFinalize rejects idempotent no-op for CANCELLED intent with mismatched draft ID", async () => {
-    const path = "users/u157/private/upload_sessions/up157";
+    const path = "users/u157/private/published_artifacts/upload_sessions/up157";
     db.docsMap.set(path, {
       uid: "u157",
       ownerUid: "u157",
@@ -922,7 +922,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   // --- Tests 158â€“165: Clock Skew, Grace Periods & Reclaim Boundaries ---
 
   test("Test 158: Lease safety preserved under maximum operational clock skew (delta = 1.0s, Delta = 2.0s)", async () => {
-    const path = "users/u158/private/upload_sessions/up158";
+    const path = "users/u158/private/published_artifacts/upload_sessions/up158";
     db.docsMap.set(path, {
       uid: "u158",
       ownerUid: "u158",
@@ -956,7 +956,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 161: Worker evaluated under maximum positive offset (delta_A = +1.0s)", async () => {
-    const path = "users/u161/private/upload_sessions/up161";
+    const path = "users/u161/private/published_artifacts/upload_sessions/up161";
     db.docsMap.set(path, {
       uid: "u161",
       ownerUid: "u161",
@@ -974,7 +974,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 162: Worker evaluated under maximum negative offset (delta_B = -1.0s)", async () => {
-    const path = "users/u162/private/upload_sessions/up162";
+    const path = "users/u162/private/published_artifacts/upload_sessions/up162";
     db.docsMap.set(path, {
       uid: "u162",
       ownerUid: "u162",
@@ -992,7 +992,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 163: Pairwise clock difference (Delta_pairwise = 2.0s) evaluation", async () => {
-    const path = "users/u163/private/upload_sessions/up163";
+    const path = "users/u163/private/published_artifacts/upload_sessions/up163";
     db.docsMap.set(path, {
       uid: "u163",
       ownerUid: "u163",
@@ -1017,7 +1017,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 164: Reclaim attempt at t < T_expire + G_lease rejected", async () => {
-    const path = "users/u164/private/upload_sessions/up164";
+    const path = "users/u164/private/published_artifacts/upload_sessions/up164";
     db.docsMap.set(path, {
       uid: "u164",
       ownerUid: "u164",
@@ -1036,7 +1036,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 165: Reclaim attempt at t >= T_expire + G_lease succeeds", async () => {
-    const path = "users/u165/private/upload_sessions/up165";
+    const path = "users/u165/private/published_artifacts/upload_sessions/up165";
     db.docsMap.set(path, {
       uid: "u165",
       ownerUid: "u165",
@@ -1074,7 +1074,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 167: Item claim replacement invalidates stale Worker A finalization transaction", async () => {
-    const path = "users/u167/private/upload_sessions/up167";
+    const path = "users/u167/private/published_artifacts/upload_sessions/up167";
     db.docsMap.set(path, {
       uid: "u167",
       ownerUid: "u167",
@@ -1098,7 +1098,7 @@ describe("Stage 8.2.1P Frozen Regression Test Inventory (Tests 101â€“120 & 141â€
   });
 
   test("Test 168: Overlapping GCS DELETEs (204/404); Worker B finalizes, Worker A rejected", async () => {
-    const path = "users/u168/private/upload_sessions/up168";
+    const path = "users/u168/private/published_artifacts/upload_sessions/up168";
     db.docsMap.set(path, {
       uid: "u168",
       ownerUid: "u168",

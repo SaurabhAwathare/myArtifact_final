@@ -198,7 +198,7 @@ describe("SMGA Follow Cloud Function (processFollowTx & processFollow)", () => {
       if (path === `deleted_users/${actorUid}`) return actorTombstoneDocRef;
       if (path === `deleted_users/${targetUid}`) return targetTombstoneDocRef;
       if (path === `users/${actorUid}/private/settings`) return actorSettingsDocRef;
-      if (path.startsWith(`users/${actorUid}/private/nonces/`)) return mockDoc("nonce", null, path);
+      if (path.startsWith(`users/${actorUid}/nonces/`)) return mockDoc("nonce", null, path);
       return mockDoc(path, null, path);
     });
 

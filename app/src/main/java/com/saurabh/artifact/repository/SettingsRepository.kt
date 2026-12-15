@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.emptyPreferences
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import android.util.Log
 import com.saurabh.artifact.model.UserSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -351,18 +352,9 @@ class SettingsRepository @Inject constructor(
                 }
             }
 
-            // 5. Invalidate activeSessionId in settings document if document exists
-            try {
-                val settingsRef = firestore.collection("users").document(userId).collection("private").document("settings")
-                val settingsDoc = settingsRef.get().await()
-                if (settingsDoc.exists() && settingsDoc.contains("activeSessionId")) {
-                    settingsRef.update("activeSessionId", com.google.firebase.firestore.FieldValue.delete()).await()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("SettingsRepository", "Failed to invalidate activeSessionId: ${e.message}")
-            }
+            // 5. Session cleanup ownership:
+            // Phase B (backend executePhaseBFirestoreCleanupEngine) owns full deletion of users/{uid}/private/settings
+            // and activeSessionId. The client does not mutate system-managed activeSessionId during Phase A.
 
             // NOTE: NO DIRECT FIREBASE AUTH DELETION AND NO DIRECT TOMBSTONE WRITING!
             // Phase B permanent Auth & data deletion is backend-controlled.
@@ -419,38 +411,64 @@ class SettingsRepository @Inject constructor(
 
         try {
             withTimeout(timeoutMs) {
-                val completionChannel = Channel<Boolean>(Channel.CONFLATED)
+                val completionChannel = Channel<Result<Boolean>>(Channel.CONFLATED)
 
                 val listenerRegistration = try {
                     docRef.addSnapshotListener { snapshot, error ->
                         if (error != null) {
-                            Log.w("SettingsRepository", "Phase A draining snapshot listener error: ${error.message}")
+                            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                                error.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
+                            ) {
+                                completionChannel.trySend(Result.failure(error))
+                            } else {
+                                Log.w("SettingsRepository", "Phase A draining snapshot listener warning: ${error.message}")
+                            }
                             return@addSnapshotListener
                         }
                         if (snapshot != null && snapshot.exists()) {
                             if (isPhaseACompletionPredicateSatisfied(snapshot)) {
-                                completionChannel.trySend(true)
+                                completionChannel.trySend(Result.success(true))
                             }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (e is FirebaseFirestoreException &&
+                        (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                         e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED)
+                    ) {
+                        throw e
+                    }
                     Log.w("SettingsRepository", "Failed to register snapshot listener for Phase A draining: ${e.message}")
                     null
                 }
 
                 try {
                     while (isActive) {
-                        val channelResult = completionChannel.tryReceive()
-                        if (channelResult.getOrNull() == true) {
-                            return@withTimeout
+                        val channelResult = completionChannel.tryReceive().getOrNull()
+                        if (channelResult != null) {
+                            if (channelResult.isSuccess && channelResult.getOrNull() == true) {
+                                return@withTimeout
+                            } else if (channelResult.isFailure) {
+                                val cause = channelResult.exceptionOrNull()
+                                if (cause is CancellationException) throw cause
+                                throw cause ?: IllegalStateException("Phase A monitoring failed")
+                            }
                         }
 
                         val snapshot = try {
                             docRef.get().await()
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (e: FirebaseFirestoreException) {
+                            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                                e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
+                            ) {
+                                throw e
+                            }
+                            Log.w("SettingsRepository", "Phase A draining poll get failed: ${e.message}")
+                            null
                         } catch (e: Exception) {
                             Log.w("SettingsRepository", "Phase A draining poll get failed: ${e.message}")
                             null

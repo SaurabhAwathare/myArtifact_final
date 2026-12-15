@@ -1,5 +1,6 @@
 package com.saurabh.artifact
 
+import com.saurabh.artifact.BuildConfig
 import android.os.Build
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -156,7 +157,7 @@ class MainViewModel @Inject constructor(
     val isSecureFlagRequired = combine(
         isStealthModeEnabled,
         _isCurrentScreenSensitive
-    ) { stealth, sensitive -> stealth || sensitive }
+    ) { _, _ -> false }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val _navigationEvent = Channel<Any>(capacity = Channel.BUFFERED)
