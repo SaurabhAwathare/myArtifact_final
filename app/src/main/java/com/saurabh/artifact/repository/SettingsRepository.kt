@@ -411,50 +411,32 @@ class SettingsRepository @Inject constructor(
 
         try {
             withTimeout(timeoutMs) {
-                val completionChannel = Channel<Result<Boolean>>(Channel.CONFLATED)
+                val completionChannel = Channel<Boolean>(Channel.CONFLATED)
 
                 val listenerRegistration = try {
                     docRef.addSnapshotListener { snapshot, error ->
                         if (error != null) {
-                            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                                error.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
-                            ) {
-                                completionChannel.trySend(Result.failure(error))
-                            } else {
-                                Log.w("SettingsRepository", "Phase A draining snapshot listener warning: ${error.message}")
-                            }
+                            Log.w("SettingsRepository", "Phase A draining snapshot listener error: ${error.message}")
                             return@addSnapshotListener
                         }
                         if (snapshot != null && snapshot.exists()) {
                             if (isPhaseACompletionPredicateSatisfied(snapshot)) {
-                                completionChannel.trySend(Result.success(true))
+                                completionChannel.trySend(true)
                             }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (e is FirebaseFirestoreException &&
-                        (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                         e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED)
-                    ) {
-                        throw e
-                    }
                     Log.w("SettingsRepository", "Failed to register snapshot listener for Phase A draining: ${e.message}")
                     null
                 }
 
                 try {
                     while (isActive) {
-                        val channelResult = completionChannel.tryReceive().getOrNull()
-                        if (channelResult != null) {
-                            if (channelResult.isSuccess && channelResult.getOrNull() == true) {
-                                return@withTimeout
-                            } else if (channelResult.isFailure) {
-                                val cause = channelResult.exceptionOrNull()
-                                if (cause is CancellationException) throw cause
-                                throw cause ?: IllegalStateException("Phase A monitoring failed")
-                            }
+                        val isCompletedFromListener = completionChannel.tryReceive().getOrNull()
+                        if (isCompletedFromListener == true) {
+                            return@withTimeout
                         }
 
                         val snapshot = try {

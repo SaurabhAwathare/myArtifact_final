@@ -1051,6 +1051,20 @@ export async function executePhaseBFullAccountDeletionPipeline(
   const data = snap.data() || {};
   let currentState = data.phaseBState || "READY";
 
+  if (options.ignoreExecutionGate !== true) {
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B", uid);
+    if (!gateCheck.permitted) {
+      logger.info(`[PHASE_B_PIPELINE] Execution gate denied Phase B pipeline execution for UID=${uid}: ${gateCheck.reason}`);
+      return {
+        uid,
+        success: false,
+        phaseBState: currentState,
+        reason: `EXECUTION_GATE_DENIED_${gateCheck.reason}`,
+      };
+    }
+  }
+
   // Verify Phase A completion gate
   if (data.status !== "COMPLETED" || data.drainingCompleted !== true || (data.outstandingOperationsCount || 0) > 0) {
     return { uid, success: false, phaseBState: currentState, reason: "PHASE_A_NOT_COMPLETED" };
@@ -1160,6 +1174,22 @@ export async function executePhaseBAccountDeletion(
 
   if (typeof options.executorFn !== "function" && options.useDefaultEngine === true) {
     return executePhaseBFullAccountDeletionPipeline(db, uid, options);
+  }
+
+  if (options.ignoreExecutionGate !== true) {
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B", uid);
+    if (!gateCheck.permitted) {
+      logger.info(`[PHASE_B] Execution gate denied Phase B account deletion for UID=${uid}: ${gateCheck.reason}`);
+      const deletionReqSnap = await db.doc(`deletion_requests/${uid}`).get();
+      const existingPhaseBState = deletionReqSnap.exists ? (deletionReqSnap.data()?.phaseBState || "READY") : "NOT_READY";
+      return {
+        uid,
+        success: false,
+        phaseBState: existingPhaseBState,
+        reason: `EXECUTION_GATE_DENIED_${gateCheck.reason}`,
+      };
+    }
   }
 
   const deletionReqRef = db.doc(`deletion_requests/${uid}`);
@@ -1298,7 +1328,7 @@ export async function sweepPhaseBAccountDeletion(
   if (options.ignoreExecutionGate !== true) {
     const gateConfig = await getAccountDeletionExecutionGateConfig(db);
     const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B");
-    if (!gateCheck.permitted && !gateConfig.canaryMode) {
+    if (!gateCheck.permitted) {
       logger.info(`[PHASE_B_SWEEP] Execution gate disabled (${gateCheck.reason}). Skipping Phase B permanent deletion sweep.`);
       return [];
     }
