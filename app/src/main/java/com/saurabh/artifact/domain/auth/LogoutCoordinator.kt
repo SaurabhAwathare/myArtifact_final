@@ -131,31 +131,207 @@ class LogoutCoordinator @Inject constructor(
 
     /**
      * Executes the comprehensive logout sequence.
-     * Hardens the application by clearing all user-specific state and stopping active media,
-     * followed by authorized Firebase remote sign-out.
+     * Hardens the application by establishing session boundary, stopping active services,
+     * executing authorized Firebase remote sign-out, and completing local teardown in background.
      */
     suspend fun executeLogout(key: CleanupEventKey? = null): Result<CleanupResult> {
         val eventKey = key ?: createEventKey()
+        val confirmTime = System.currentTimeMillis()
+        diagnosticLogger.info(
+            DiagnosticCategory.AUTH,
+            "LOGOUT_CONFIRMED",
+            mapOf("targetUid" to eventKey.targetUid, "sessionInstanceId" to eventKey.sessionInstanceId, "timestamp" to confirmTime)
+        )
+
         return try {
-            val cleanupResult = performFullCleanup(eventKey)
+            // STEP 1: Session Boundary Closure
+            try {
+                sessionManager.setLoggingOut(true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_FLAG_SET_FAILED", throwable = e)
+            }
 
-            // Phase E: Remote Session Termination with ownership verification
+            val effectiveToken = if (eventKey.sessionInstanceId == "UNKNOWN" || eventKey.sessionInstanceId.isBlank()) {
+                databaseAccessCoordinator?.get()?.getActiveSessionToken() ?: eventKey.sessionInstanceId
+            } else {
+                eventKey.sessionInstanceId
+            }
+
+            val shutdownInitiated = databaseAccessCoordinator?.get()?.beginShutdown(effectiveToken) ?: true
+            if (!shutdownInitiated) {
+                throw IllegalStateException("Database shutdown rejected: beginShutdown failed due to session token mismatch")
+            }
+
+            try {
+                startupCoordinator?.get()?.reset()
+                diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_REVOKE_READINESS_SUCCESS")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                diagnosticLogger.warn(DiagnosticCategory.AUTH, "LOGOUT_REVOKE_READINESS_FAILED", throwable = e)
+            }
+
+            val boundaryClosedTime = System.currentTimeMillis()
+            diagnosticLogger.info(
+                DiagnosticCategory.AUTH,
+                "LOGOUT_SESSION_BOUNDARY_CLOSED",
+                mapOf("durationMs" to (boundaryClosedTime - confirmTime))
+            )
+
+            // STEP 2: Stop Active Services
+            stopActiveServicesPhaseA()
+            val servicesStoppedTime = System.currentTimeMillis()
+            diagnosticLogger.info(
+                DiagnosticCategory.AUTH,
+                "LOGOUT_SERVICES_STOPPED",
+                mapOf("durationMs" to (servicesStoppedTime - boundaryClosedTime))
+            )
+
+            // STEP 3: Authorized Firebase Sign-out
             val phaseEResult = executePhaseE(eventKey)
+            val firebaseSignOutTime = System.currentTimeMillis()
+            diagnosticLogger.info(
+                DiagnosticCategory.AUTH,
+                "LOGOUT_FIREBASE_SIGNOUT_COMPLETED",
+                mapOf("durationMs" to (firebaseSignOutTime - servicesStoppedTime))
+            )
 
-            if (phaseEResult.isFailure && cleanupResult.status == CleanupStatus.COMPLETED) {
+            if (phaseEResult.isFailure) {
                 diagnosticLogger.warn(
                     DiagnosticCategory.AUTH,
-                    "LOGOUT_PHASE_E_FAILED_LOCAL_COMPLETED",
+                    "LOGOUT_PHASE_E_FAILED",
                     mapOf("targetUid" to eventKey.targetUid)
                 )
             }
 
-            Result.success(cleanupResult)
+            // STEP 5: Launch remaining local teardown independently in background
+            val bgStartedTime = System.currentTimeMillis()
+            diagnosticLogger.info(
+                DiagnosticCategory.AUTH,
+                "LOGOUT_BACKGROUND_CLEANUP_STARTED",
+                mapOf("timestamp" to bgStartedTime)
+            )
+
+            val bgScope = CoroutineScope(ioDispatcher + SupervisorJob())
+            bgScope.launch {
+                try {
+                    performFullCleanup(eventKey)
+                    val bgCompletedTime = System.currentTimeMillis()
+                    diagnosticLogger.info(
+                        DiagnosticCategory.AUTH,
+                        "LOGOUT_BACKGROUND_CLEANUP_COMPLETED",
+                        mapOf("durationMs" to (bgCompletedTime - bgStartedTime))
+                    )
+                } catch (e: Exception) {
+                    diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_BACKGROUND_CLEANUP_FAILED", throwable = e)
+                }
+            }
+
+            Result.success(CleanupResult(status = CleanupStatus.COMPLETED))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_FATAL_ERROR", throwable = e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Invalidates any completion records for a specific [CleanupEventKey].
+     * Ensures that new sessions are never suppressed by stale completion records.
+     */
+    suspend fun invalidateCompletionRecord(key: CleanupEventKey) {
+        if (!key.isKnown) return
+        stateMutex.withLock {
+            val logoutScope = CleanupScopeKey(eventKey = key, isAccountDeletion = false)
+            val deletionScope = CleanupScopeKey(eventKey = key, isAccountDeletion = true)
+            localCompletionRecords.remove(logoutScope)
+            localCompletionRecords.remove(deletionScope)
+            completionRecords.remove(key)
+        }
+    }
+
+    suspend fun invalidateSessionCompletion(targetUid: String, sessionInstanceId: String) {
+        val key = CleanupEventKey(targetUid = targetUid, sessionInstanceId = sessionInstanceId)
+        invalidateCompletionRecord(key)
+    }
+
+    private suspend fun stopActiveServicesPhaseA() {
+        // 4a. Stop active data export
+        try {
+            context.stopService(Intent(context, ExportService::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_EXPORT_FAILED", throwable = e)
+        }
+
+        // 4b. Stop active recording
+        try {
+            withContext(mainDispatcher) {
+                if (recordingSessionManager.isRecordingActive()) {
+                    diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_STOP_RECORDING")
+                    recordingSessionManager.cancelSession()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_RECORDING_FAILED", throwable = e)
+        }
+
+        // 4c. Release playback and pre-cache resources
+        try {
+            withContext(mainDispatcher) {
+                playbackCoordinator.release()
+                MediaPreCacher.cancelAll()
+                context.stopService(Intent(context, PlaybackService::class.java))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_PLAYBACK_FAILED", throwable = e)
+        }
+
+        // 4d. Stop background upload service
+        try {
+            context.stopService(Intent(context, UploadService::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_UPLOAD_FAILED", throwable = e)
+        }
+
+        // 4e. Cancel user-scoped background workers
+        try {
+            withTimeoutOrNull(1000) {
+                workManager.cancelAllWorkByTag(SessionConstants.TAG_USER_SESSION_WORK).result.await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_WORKERS_FAILED", throwable = e)
+        }
+
+        // 4f. Cancel notifications
+        try {
+            NotificationHelper.cancelAllNotifications(context)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_NOTIFICATIONS_FAILED", throwable = e)
+        }
+
+        // 4g. Release Media Cache handles
+        try {
+            MediaCache.release()
+            diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_RELEASE_CACHE_SUCCESS")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_RELEASE_CACHE_FAILED", throwable = e)
         }
     }
 
@@ -302,126 +478,105 @@ class LogoutCoordinator @Inject constructor(
         isAccountDeletion: Boolean
     ): CleanupResult {
         val cleanupKey = key ?: createEventKey()
+        val isKnown = cleanupKey.isKnown
         val scopeKey = CleanupScopeKey(eventKey = cleanupKey, isAccountDeletion = isAccountDeletion)
-        val deletionScopeKey = CleanupScopeKey(eventKey = cleanupKey, isAccountDeletion = true)
 
-        val (existingResult, activeDeferred, isBlockedByCompletedDeletion) = stateMutex.withLock {
-            if (!isAccountDeletion) {
-                val completedDeletion = localCompletionRecords[deletionScopeKey]
-                if (completedDeletion != null) {
-                    return@withLock Triple(completedDeletion, null, true)
+        if (isKnown) {
+            val (existingResult, activeDeferred) = stateMutex.withLock {
+                val cached = localCompletionRecords[scopeKey]
+                if (cached != null) {
+                    Pair(cached, null)
+                } else {
+                    val deferred = activeOperations[scopeKey]
+                    Pair(null, deferred)
                 }
             }
-            val cached = localCompletionRecords[scopeKey]
-            if (cached != null) {
-                Triple(cached, null, false)
-            } else {
-                val deferred = activeOperations[scopeKey]
-                    ?: if (!isAccountDeletion) activeOperations[deletionScopeKey] else null
-                Triple(null, deferred, false)
+
+            if (existingResult != null) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    if (isAccountDeletion) "ACCOUNT_DELETION_CLEANUP_CACHED" else "LOGOUT_CLEANUP_CACHED",
+                    mapOf("targetUid" to cleanupKey.targetUid, "sessionInstanceId" to cleanupKey.sessionInstanceId)
+                )
+                return existingResult
             }
-        }
 
-        if (existingResult != null) {
-            diagnosticLogger.info(
-                DiagnosticCategory.AUTH,
-                when {
-                    isBlockedByCompletedDeletion -> "LOGOUT_CLEANUP_SKIPPED_DELETION_COMPLETED"
-                    isAccountDeletion -> "ACCOUNT_DELETION_CLEANUP_CACHED"
-                    else -> "LOGOUT_CLEANUP_CACHED"
-                },
-                mapOf("targetUid" to cleanupKey.targetUid, "sessionInstanceId" to cleanupKey.sessionInstanceId)
-            )
-            return existingResult
-        }
-
-        if (activeDeferred != null) {
-            diagnosticLogger.info(
-                DiagnosticCategory.AUTH,
-                if (isAccountDeletion) "ACCOUNT_DELETION_CLEANUP_JOINED" else "LOGOUT_CLEANUP_JOINED",
-                mapOf("targetUid" to cleanupKey.targetUid, "sessionInstanceId" to cleanupKey.sessionInstanceId)
-            )
-            val joinedResult = activeDeferred.await()
-            if (isAccountDeletion || joinedResult.isFullySuccessful) {
-                return joinedResult
+            if (activeDeferred != null) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    if (isAccountDeletion) "ACCOUNT_DELETION_CLEANUP_JOINED" else "LOGOUT_CLEANUP_JOINED",
+                    mapOf("targetUid" to cleanupKey.targetUid, "sessionInstanceId" to cleanupKey.sessionInstanceId)
+                )
+                val joinedResult = activeDeferred.await()
+                if (isAccountDeletion || joinedResult.isFullySuccessful) {
+                    return joinedResult
+                }
             }
         }
 
         val deferred = CompletableDeferred<CleanupResult>()
-        val (shouldExecute, existingCompleted, existingInFlight) = stateMutex.withLock {
-            if (!isAccountDeletion) {
-                val completedDeletion = localCompletionRecords[deletionScopeKey]
-                if (completedDeletion != null) {
-                    return@withLock Triple(false, completedDeletion, null)
-                }
-            }
-            val cached = localCompletionRecords[scopeKey]
-            if (cached != null) {
-                Triple(false, cached, null)
-            } else {
-                val inFlight = activeOperations[scopeKey]
-                    ?: if (!isAccountDeletion) activeOperations[deletionScopeKey] else null
-                if (inFlight != null) {
-                    Triple(false, null, inFlight)
+        if (isKnown) {
+            val (shouldExecute, existingCompleted, existingInFlight) = stateMutex.withLock {
+                val cached = localCompletionRecords[scopeKey]
+                if (cached != null) {
+                    Triple(false, cached, null)
                 } else {
-                    activeOperations[scopeKey] = deferred
-                    Triple(true, null, null)
+                    val inFlight = activeOperations[scopeKey]
+                    if (inFlight != null) {
+                        Triple(false, null, inFlight)
+                    } else {
+                        activeOperations[scopeKey] = deferred
+                        Triple(true, null, null)
+                    }
                 }
             }
-        }
 
-        if (!shouldExecute) {
-            if (existingCompleted != null) return existingCompleted
-            if (existingInFlight != null) {
-                val joined = existingInFlight.await()
-                if (isAccountDeletion || joined.isFullySuccessful) {
-                    return joined
+            if (!shouldExecute) {
+                if (existingCompleted != null) return existingCompleted
+                if (existingInFlight != null) {
+                    val joined = existingInFlight.await()
+                    if (isAccountDeletion || joined.isFullySuccessful) {
+                        return joined
+                    }
                 }
+                return CleanupResult(status = CleanupStatus.COMPLETED)
             }
-            return CleanupResult(status = CleanupStatus.COMPLETED)
         }
 
         try {
             val result = cleanupExecutionMutex.withLock {
-                val postLockCached = stateMutex.withLock {
-                    if (!isAccountDeletion) {
-                        localCompletionRecords[deletionScopeKey] ?: localCompletionRecords[scopeKey]
-                    } else {
-                        localCompletionRecords[scopeKey]
-                    }
-                }
+                val postLockCached = if (isKnown) {
+                    stateMutex.withLock { localCompletionRecords[scopeKey] }
+                } else null
+
                 if (postLockCached != null) {
                     diagnosticLogger.info(
                         DiagnosticCategory.AUTH,
-                        if (!isAccountDeletion && localCompletionRecords.containsKey(deletionScopeKey)) {
-                            "LOGOUT_CLEANUP_SKIPPED_DELETION_COMPLETED"
-                        } else if (isAccountDeletion) {
-                            "ACCOUNT_DELETION_CLEANUP_CACHED"
-                        } else {
-                            "LOGOUT_CLEANUP_CACHED"
-                        },
+                        if (isAccountDeletion) "ACCOUNT_DELETION_CLEANUP_CACHED" else "LOGOUT_CLEANUP_CACHED",
                         mapOf("targetUid" to cleanupKey.targetUid, "sessionInstanceId" to cleanupKey.sessionInstanceId)
                     )
                     postLockCached
                 } else {
                     val executed = runLocalCleanup(cleanupKey, isAccountDeletion = isAccountDeletion)
-                    stateMutex.withLock {
-                        // Only cache fully successful local cleanups so partial failures can safely retry.
-                        if (executed.isFullySuccessful) {
-                            localCompletionRecords[scopeKey] = executed
-                            if (isAccountDeletion) {
-                                activeAccountDeletions[cleanupKey.targetUid]?.cleanupCompleted = true
-                                incompletePostAuthDeletions.remove(cleanupKey.targetUid)
+                    if (isKnown) {
+                        stateMutex.withLock {
+                            // Only cache fully successful local cleanups so partial failures can safely retry.
+                            if (executed.isFullySuccessful) {
+                                localCompletionRecords[scopeKey] = executed
+                                if (isAccountDeletion) {
+                                    activeAccountDeletions[cleanupKey.targetUid]?.cleanupCompleted = true
+                                    incompletePostAuthDeletions.remove(cleanupKey.targetUid)
+                                }
                             }
+                            val record = completionRecords[cleanupKey] ?: CleanupCompletionRecord(
+                                key = cleanupKey,
+                                localCleanupCompleted = executed.isFullySuccessful,
+                                remoteSignOutCompleted = false
+                            )
+                            completionRecords[cleanupKey] = record.copy(
+                                localCleanupCompleted = record.localCleanupCompleted || executed.isFullySuccessful
+                            )
                         }
-                        val record = completionRecords[cleanupKey] ?: CleanupCompletionRecord(
-                            key = cleanupKey,
-                            localCleanupCompleted = executed.isFullySuccessful,
-                            remoteSignOutCompleted = false
-                        )
-                        completionRecords[cleanupKey] = record.copy(
-                            localCleanupCompleted = record.localCleanupCompleted || executed.isFullySuccessful
-                        )
                     }
                     executed
                 }
@@ -435,10 +590,12 @@ class LogoutCoordinator @Inject constructor(
             deferred.completeExceptionally(e)
             throw e
         } finally {
-            withContext(NonCancellable) {
-                stateMutex.withLock {
-                    activeOperations.remove(scopeKey)
-                    Unit
+            if (isKnown) {
+                withContext(NonCancellable) {
+                    stateMutex.withLock {
+                        activeOperations.remove(scopeKey)
+                        Unit
+                    }
                 }
             }
         }

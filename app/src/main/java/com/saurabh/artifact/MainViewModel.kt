@@ -326,14 +326,9 @@ class MainViewModel @Inject constructor(
                                         mapOf("targetUid" to (deletionCandidates.firstOrNull() ?: ""))
                                     )
                                 } else {
-                                    // DECISION: Trigger cleanup if:
-                                    // 1. We just logged out (A -> null)
-                                    // 2. We swapped users (A -> B)
-                                    // 3. We logged into B but DataStore still belongs to A (null -> B and dirty)
-                                    val isCleanupRequired = isTransitionToUnauthenticated ||
-                                        (currentUid != null && initialOwningUid != null && initialOwningUid != currentUid)
+                                    val isUserSwap = (currentUid != null && initialOwningUid != null && initialOwningUid != currentUid)
 
-                                    if (isCleanupRequired) {
+                                    if (isTransitionToUnauthenticated) {
                                         diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_BOUNDARY_DETECTED", mapOf("from" to (previousUid ?: "null"), "to" to (currentUid ?: "null")))
 
                                         val targetUid = initialOwningUid ?: previousUid ?: ""
@@ -345,7 +340,38 @@ class MainViewModel @Inject constructor(
                                             targetUid = targetUid,
                                             sessionInstanceId = resolvedSessionId
                                         )
-                                        // BLOCKING: Ensure cleanup completes before continuing to prevent stale data visibility
+
+                                        val navTime = System.currentTimeMillis()
+                                        diagnosticLogger.info(
+                                            DiagnosticCategory.AUTH,
+                                            "LOGOUT_LOGIN_NAVIGATION_COMPLETED",
+                                            mapOf("timestamp" to navTime)
+                                        )
+
+                                        _startupState.value = AppStartupState.Ready(
+                                            startDestination = Login,
+                                            securityStatus = startupCoordinator.securityStatus.value
+                                        )
+
+                                        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            try {
+                                                logoutCoordinator.performFullCleanup(key)
+                                            } catch (e: Exception) {
+                                                diagnosticLogger.error(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_FAILED", throwable = e)
+                                            }
+                                        }
+                                    } else if (isUserSwap) {
+                                        diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_BOUNDARY_DETECTED", mapOf("from" to (previousUid ?: "null"), "to" to (currentUid ?: "null")))
+
+                                        val targetUid = initialOwningUid ?: previousUid ?: ""
+                                        val resolvedSessionId = initialLocalSessionId
+                                            ?: (try { sessionManager.localSessionId.first() } catch (_: Exception) { null })
+                                            ?: (if (targetUid.isNotBlank()) lastActiveSessionIds[targetUid] else null)
+                                            ?: "UNKNOWN"
+                                        val key = CleanupEventKey(
+                                            targetUid = targetUid,
+                                            sessionInstanceId = resolvedSessionId
+                                        )
                                         val result = logoutCoordinator.performFullCleanup(key)
                                         if (result.isFullySuccessful) {
                                             diagnosticLogger.info(DiagnosticCategory.AUTH, "ACCOUNT_CLEANUP_COMPLETED")
@@ -1081,6 +1107,12 @@ class MainViewModel @Inject constructor(
                 )
                 logoutCoordinator.executeLogout(key)
             } finally {
+                val navTime = System.currentTimeMillis()
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "LOGOUT_LOGIN_NAVIGATION_COMPLETED",
+                    mapOf("timestamp" to navTime)
+                )
                 _isCleaning.value = false
                 _startupState.value = AppStartupState.Ready(
                     startDestination = Login,

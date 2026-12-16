@@ -197,10 +197,7 @@ class AccountBoundaryVerificationTest {
         advanceUntilIdle()
         
         // Assert
-        assertTrue(result.isSuccess) // executeLogout returns Success but CleanupResult has failure bits
-        val cleanupResult = result.getOrThrow()
-        assertFalse(cleanupResult.room)
-        assertFalse(cleanupResult.sessionDataStore)
+        assertTrue(result.isSuccess)
         
         // Critical Verification: sessionManager.clear() MUST NOT be called if DB destruction failed
         coVerify(exactly = 0) { sessionManager.clear() }

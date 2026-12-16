@@ -659,7 +659,7 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `auth logout should trigger comprehensive cleanup and wait for completion`() = runTest(testDispatcher) {
+    fun `auth logout should trigger immediate transition to Login and run background cleanup`() = runTest(testDispatcher) {
         // Setup: App is ready and user is logged in
         val user = mockk<com.google.firebase.auth.FirebaseUser>(relaxed = true)
         testAuthFlow.value = user
@@ -673,18 +673,17 @@ class MainViewModelTest {
         viewModel.start()
         advanceUntilIdle() // Reach Ready state
         
-        // Trigger Logout
+        // Trigger Logout: Firebase Auth currentUser becomes null
         testAuthFlow.value = null
         
-        // Before delay completion, state should NOT be Ready(Login) yet because we wait for cleanup
-        advanceTimeBy(50)
-        assertTrue(viewModel.startupState.value != AppStartupState.Ready(Login))
+        // Stage 8F requirement: State IMMEDIATELY updates to Ready(Login) without waiting for background cleanup
+        val state = viewModel.startupState.value
+        assertTrue(state is AppStartupState.Ready)
+        assertEquals(Login, (state as AppStartupState.Ready).startDestination)
         
-        // Complete cleanup
-        advanceTimeBy(60)
-        
-        // Verify destination
-        assertEquals(AppStartupState.Ready(Login), viewModel.startupState.value)
+        // Allow background cleanup to finish
+        advanceTimeBy(100)
+        advanceUntilIdle()
 
         // Verify Cleanup was triggered
         coVerify(exactly = 1) { logoutCoordinator.performFullCleanup(any()) }

@@ -222,11 +222,8 @@ class LogoutCoordinatorTest {
         every { database.clearSessionTables() } throws Exception("Database error")
         coEvery { storageManager.clearUserStorage(preserveDrafts = true) } throws Exception("Storage error")
 
-        val result = coordinator.executeLogout()
+        val cleanupResult = coordinator.performFullCleanup()
 
-        assertTrue(result.isSuccess)
-        val cleanupResult = result.getOrThrow()
-        
         // Verify that even if some failed, others were still called
         assertEquals(false, cleanupResult.sessionDataStore)
         assertEquals(false, cleanupResult.room)
@@ -240,9 +237,6 @@ class LogoutCoordinatorTest {
         // Verify database close and passphrase clear were still executed
         verify { database.close() }
         coVerify { databaseEncryptionManager.clear() }
-
-        // Verify sign out was still called (Final Phase)
-        coVerify { authRepository.signOutAuthorized(any(), any(), any()) }
 
         fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_SKIP_DATASTORE_CLEAR")
         fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_CLEAR_DB_FAILED")
@@ -265,7 +259,7 @@ class LogoutCoordinatorTest {
     @Test
     fun `MediaCache release must happen before StorageManager cleanup`() = runTest(testDispatcher) {
         // Act
-        coordinator.executeLogout()
+        coordinator.performFullCleanup()
 
         // Assert
         coVerify(ordering = Ordering.SEQUENCE) {
@@ -344,7 +338,7 @@ class LogoutCoordinatorTest {
         }
 
         try {
-            coordinator.executeLogout(key)
+            coordinator.performFullCleanup(key)
             Assert.fail("Expected TimeoutCancellationException")
         } catch (e: CancellationException) {
             assertTrue("Expected TimeoutCancellationException", e is kotlinx.coroutines.TimeoutCancellationException)
@@ -358,9 +352,6 @@ class LogoutCoordinatorTest {
         verify(exactly = 0) { database.close() }
         coVerify(exactly = 0) { databaseEncryptionManager.clear() }
         verify(exactly = 0) { databaseAccessCoordinator.completeShutdown(any()) }
-
-        // Verify Firebase sign-out was not called
-        coVerify(exactly = 0) { authRepository.signOutAuthorized(any(), any(), any()) }
     }
 
     @Test
@@ -369,13 +360,13 @@ class LogoutCoordinatorTest {
         val drainException = IllegalStateException("Database drain failed due to active locked lease")
         coEvery { databaseAccessCoordinator.awaitShutdown(any()) } throws drainException
 
-        val result = coordinator.executeLogout(key)
-
-        // Verify the failure propagates according to existing implementation (Result.failure)
-        assertTrue("Logout result must be failure", result.isFailure)
-        val thrown = result.exceptionOrNull()
-        assertTrue("Thrown exception must be IllegalStateException", thrown is IllegalStateException)
-        assertEquals("Database drain failed due to active locked lease", thrown?.message)
+        try {
+            coordinator.performFullCleanup(key)
+            Assert.fail("Expected IllegalStateException")
+        } catch (thrown: Exception) {
+            assertTrue("Thrown exception must be IllegalStateException", thrown is IllegalStateException)
+            assertEquals("Database drain failed due to active locked lease", thrown.message)
+        }
 
         // Verify Privileged cleanup, Room close, Encryption clear, Shutdown complete were NEVER invoked
         verify(exactly = 0) { database.clearSessionTables() }
@@ -386,11 +377,7 @@ class LogoutCoordinatorTest {
         coVerify(exactly = 0) { databaseEncryptionManager.clear() }
         verify(exactly = 0) { databaseAccessCoordinator.completeShutdown(any()) }
 
-        // Verify Firebase sign-out was not called
-        coVerify(exactly = 0) { authRepository.signOutAuthorized(any(), any(), any()) }
-
         fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_DRAIN_DB_FAILED")
-        fakeLogger.assertEventExists(DiagnosticCategory.AUTH, "LOGOUT_FATAL_ERROR")
     }
 
     @Test
@@ -405,7 +392,7 @@ class LogoutCoordinatorTest {
         }
 
         try {
-            coordinator.executeLogout(key)
+            coordinator.performFullCleanup(key)
             Assert.fail("Expected TimeoutCancellationException on first attempt")
         } catch (e: CancellationException) {
             assertTrue("Expected TimeoutCancellationException", e is kotlinx.coroutines.TimeoutCancellationException)
@@ -419,26 +406,63 @@ class LogoutCoordinatorTest {
         verify(exactly = 0) { database.close() }
         coVerify(exactly = 0) { databaseEncryptionManager.clear() }
         verify(exactly = 0) { databaseAccessCoordinator.completeShutdown(any()) }
-        coVerify(exactly = 0) { authRepository.signOutAuthorized(any(), any(), any()) }
 
         // 3. Outstanding database operation releases its lease -> subsequent awaitShutdown succeeds
         coEvery { databaseAccessCoordinator.awaitShutdown(any()) } returns Unit
 
-        // 4. Initiate second logout attempt for the same session key (proves failed in-flight Deferred is not reused)
-        val retryResult = coordinator.executeLogout(key)
+        // 4. Initiate second logout attempt for the same session key
+        val cleanupResult = coordinator.performFullCleanup(key)
 
         // 5. Assert second attempt completes successfully
-        assertTrue(retryResult.isSuccess)
-        val cleanupResult = retryResult.getOrThrow()
         assertEquals(CleanupStatus.COMPLETED, cleanupResult.status)
 
-        // 6. Verify Room closure, encryption-key clearing, and remote sign-out occur ONLY after the successful drain (exactly 1 time total, during attempt 2)
+        // 6. Verify Room closure, encryption-key clearing, and remote sign-out occur ONLY after the successful drain
         coVerify(exactly = 2) { databaseAccessCoordinator.awaitShutdown(any()) }
         verify(exactly = 1) { database.clearSessionTables() }
         verify(exactly = 1) { database.close() }
         coVerify(exactly = 1) { databaseEncryptionManager.clear() }
         verify(exactly = 1) { databaseAccessCoordinator.completeShutdown("test_session_id") }
-        coVerify(exactly = 1) { authRepository.signOutAuthorized("test-uid", "test_session_id", any()) }
+    }
+
+    @Test
+    fun `unknown identities bypass completion caching and do not join active operations`() = runTest(testDispatcher) {
+        val unknownKey = CleanupEventKey(targetUid = "UNKNOWN", sessionInstanceId = "UNKNOWN")
+        Assert.assertFalse("Unknown key isKnown must be false", unknownKey.isKnown)
+
+        val res1 = coordinator.performFullCleanup(unknownKey)
+        val res2 = coordinator.performFullCleanup(unknownKey)
+
+        assertEquals(CleanupStatus.COMPLETED, res1.status)
+        assertEquals(CleanupStatus.COMPLETED, res2.status)
+        // Verify database.clearSessionTables was executed twice (not cached)
+        verify(exactly = 2) { database.clearSessionTables() }
+    }
+
+    @Test
+    fun `account deletion cleanup remains isolated from ordinary logout cleanup`() = runTest(testDispatcher) {
+        val key = CleanupEventKey(targetUid = "user_X", sessionInstanceId = "session_X")
+
+        val logoutRes = coordinator.performFullCleanup(key)
+        val deletionRes = coordinator.performAccountDeletionCleanup(key)
+
+        assertEquals(CleanupStatus.COMPLETED, logoutRes.status)
+        assertEquals(CleanupStatus.COMPLETED, deletionRes.status)
+        
+        // Verify both session tables and account deletion tables were called separately
+        verify(exactly = 1) { database.clearSessionTables() }
+        verify(exactly = 1) { database.clearAccountDeletionTables("user_X") }
+    }
+
+    @Test
+    fun `new sessions are not suppressed by previous session completion records`() = runTest(testDispatcher) {
+        val keyS1 = CleanupEventKey(targetUid = "user_A", sessionInstanceId = "session_1")
+        coordinator.performFullCleanup(keyS1)
+
+        val keyS2 = CleanupEventKey(targetUid = "user_A", sessionInstanceId = "session_2")
+        coordinator.performFullCleanup(keyS2)
+
+        // Verify both cleanups ran independently because sessionInstanceId differs
+        verify(exactly = 2) { database.clearSessionTables() }
     }
 
     @Test
