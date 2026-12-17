@@ -26,6 +26,7 @@ import com.saurabh.artifact.repository.UserRepository
 import com.saurabh.artifact.util.OnboardingManager
 import com.saurabh.artifact.util.SecureString
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -90,6 +91,16 @@ data class StudioSessionState(
     val durationMs: Long = 0L,
     val playbackProgress: Float = 0f,
     val coveragePercent: Float = 0f,
+    val amplitudeData: List<Float> = emptyList(),
+
+    // Redaction Mode State
+    val isRedactionActive: Boolean = false,
+    val redactionStartProgress: Float = 0.2f,
+    val redactionEndProgress: Float = 0.5f,
+    val isRedacting: Boolean = false,
+    val redactionError: String? = null,
+    val hasRedactionBackup: Boolean = false,
+    val isRedactionEligible: Boolean = false,
     
     // Publication State (Local UI)
     val isPublishing: Boolean = false,
@@ -124,7 +135,8 @@ class PublishingStudioViewModel @Inject constructor(
     private val artifactRepository: ArtifactRepository,
     private val userRepository: UserRepository,
     private val onboardingManager: OnboardingManager,
-    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager(),
+    private val draftRepository: com.saurabh.artifact.repository.DraftRepository? = null
 ) : ViewModel() {
 
     private val _draftId = MutableStateFlow<String?>(null)
@@ -138,6 +150,7 @@ class PublishingStudioViewModel @Inject constructor(
 
     // Local-only UI state
     private val _uiState = MutableStateFlow(StudioUiState())
+    private val _redactionUiState = MutableStateFlow(RedactionUiState())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val sessionState: StateFlow<StudioSessionState> = combine(
@@ -220,8 +233,16 @@ class PublishingStudioViewModel @Inject constructor(
             val localContextFlow = combine(
                 _titleInput,
                 _uiState,
+                _redactionUiState,
                 episodePreviewFlow
-            ) { title, ui, preview -> Triple(title, ui, preview) }
+            ) { title, ui, redactionUi, preview ->
+                object {
+                    val titleBuffer = title
+                    val uiState = ui
+                    val redaction = redactionUi
+                    val episodePreview = preview
+                }
+            }
 
             val persistentStateFlow = combine(
                 draftFlow,
@@ -230,10 +251,17 @@ class PublishingStudioViewModel @Inject constructor(
                 isRecoverySetupFlow,
                 localContextFlow
             ) { draft, reviewAndPlayback, isRecovering, isRecoverySetup, localContext ->
-                val (titleBuffer, ui, episodePreview) = localContext
+                val titleBuffer = localContext.titleBuffer
+                val ui = localContext.uiState
+                val redactionUi = localContext.redaction
+                val episodePreview = localContext.episodePreview
+
                 val effectiveEmotions = if (draft.emotions.isNotEmpty()) draft.emotions else if (draft.emotion != null) listOf(draft.emotion) else emptyList()
                 val actualPosition = if (draft.lifecycle == ArtifactLifecycle.REVIEW_REQUIRED) reviewAndPlayback.positionMs else 0L
                 val progress = if (draft.durationMs > 0) (actualPosition.toFloat() / draft.durationMs).coerceIn(0f, 1f) else 0f
+
+                val hasBackup = draft.rawPcmPath?.let { File("${it}.bak").exists() } == true
+                val isEligible = draft.rawPcmPath != null && draft.mimeType == "audio/wav" && File(draft.rawPcmPath).exists()
 
                 StudioSessionState(
                     draftId = draft.id,
@@ -252,6 +280,14 @@ class PublishingStudioViewModel @Inject constructor(
                     durationMs = draft.durationMs,
                     playbackProgress = progress,
                     coveragePercent = if (draft.lifecycle == ArtifactLifecycle.REVIEW_REQUIRED) reviewAndPlayback.review.coveragePercent else draft.reviewProgress,
+                    amplitudeData = draft.amplitudeData,
+                    isRedactionActive = redactionUi.isRedactionActive,
+                    redactionStartProgress = redactionUi.redactionStartProgress,
+                    redactionEndProgress = redactionUi.redactionEndProgress,
+                    isRedacting = redactionUi.isRedacting,
+                    redactionError = redactionUi.redactionError,
+                    hasRedactionBackup = hasBackup,
+                    isRedactionEligible = isEligible,
                     isPublishing = ui.isPublishing,
                     isSubmitted = ui.isSubmitted,
                     isSuccess = draft.lifecycle == ArtifactLifecycle.PUBLISHED && (draft.status.publication is SyncStatus.Synced || draft.remoteArtifactId != null),
@@ -672,12 +708,122 @@ class PublishingStudioViewModel @Inject constructor(
         playbackCoordinator.setPlaybackSpeed(speed)
     }
 
+    fun enterRedactionMode() {
+        playbackCoordinator.stop()
+        _redactionUiState.update { 
+            it.copy(
+                isRedactionActive = true,
+                redactionStartProgress = 0.2f,
+                redactionEndProgress = 0.5f,
+                redactionError = null
+            )
+        }
+    }
+
+    fun exitRedactionMode() {
+        _redactionUiState.update { it.copy(isRedactionActive = false, redactionError = null) }
+    }
+
+    fun updateRedactionRange(start: Float, end: Float) {
+        _redactionUiState.update { 
+            it.copy(
+                redactionStartProgress = start.coerceIn(0f, 1f),
+                redactionEndProgress = end.coerceIn(start, 1f)
+            )
+        }
+    }
+
+    fun applyMuteRedaction() {
+        val currentDraftId = _draftId.value ?: return
+        val durationMs = sessionState.value.durationMs
+        val startProg = _redactionUiState.value.redactionStartProgress
+        val endProg = _redactionUiState.value.redactionEndProgress
+
+        if (durationMs <= 0 || startProg >= endProg || _redactionUiState.value.isRedacting) return
+
+        val startMs = (durationMs * startProg.toDouble()).toLong()
+        val endMs = (durationMs * endProg.toDouble()).toLong()
+
+        viewModelScope.launch {
+            _redactionUiState.update { it.copy(isRedacting = true, redactionError = null) }
+            playbackCoordinator.stop()
+
+            val repo = draftRepository ?: run {
+                _redactionUiState.update { it.copy(isRedacting = false, redactionError = "Repository unavailable") }
+                return@launch
+            }
+
+            val result = repo.applyMuteRedaction(currentDraftId, startMs, endMs)
+
+            result.onSuccess {
+                _redactionUiState.update { 
+                    it.copy(
+                        isRedacting = false,
+                        isRedactionActive = false,
+                        redactionError = null
+                    )
+                }
+                seekTo(0f)
+            }.onFailure { e ->
+                _redactionUiState.update { 
+                    it.copy(
+                        isRedacting = false,
+                        redactionError = e.message ?: "Failed to apply mute redaction."
+                    )
+                }
+            }
+        }
+    }
+
+    fun undoRedaction() {
+        val currentDraftId = _draftId.value ?: return
+        if (_redactionUiState.value.isRedacting) return
+
+        viewModelScope.launch {
+            _redactionUiState.update { it.copy(isRedacting = true, redactionError = null) }
+            playbackCoordinator.stop()
+
+            val repo = draftRepository ?: run {
+                _redactionUiState.update { it.copy(isRedacting = false, redactionError = "Repository unavailable") }
+                return@launch
+            }
+
+            val result = repo.undoRedaction(currentDraftId)
+
+            result.onSuccess {
+                _redactionUiState.update { 
+                    it.copy(
+                        isRedacting = false,
+                        isRedactionActive = false,
+                        redactionError = null
+                    )
+                }
+                seekTo(0f)
+            }.onFailure { e ->
+                _redactionUiState.update { 
+                    it.copy(
+                        isRedacting = false,
+                        redactionError = e.message ?: "Failed to undo redaction."
+                    )
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
         diagnosticLogger.info(DiagnosticCategory.STUDIO, "VM_DESTROYED", mapOf("instanceId" to this.hashCode()))
         super.onCleared()
         playbackCoordinator.requestStop(PlaybackType.DRAFT_PREVIEW)
     }
 }
+
+data class RedactionUiState(
+    val isRedactionActive: Boolean = false,
+    val redactionStartProgress: Float = 0.2f,
+    val redactionEndProgress: Float = 0.5f,
+    val isRedacting: Boolean = false,
+    val redactionError: String? = null
+)
 
 data class StudioUiState(
     val isPublishing: Boolean = false,

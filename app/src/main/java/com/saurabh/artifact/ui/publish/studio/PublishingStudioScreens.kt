@@ -45,6 +45,7 @@ import com.saurabh.artifact.ui.components.EmotionSelector
 import com.saurabh.artifact.ui.components.moderation.PrivacyNudgeDialog
 import com.saurabh.artifact.ui.player.components.PlaybackControls
 import com.saurabh.artifact.ui.player.components.PlaybackSpeedSelector
+import com.saurabh.artifact.ui.player.components.WaveformScrubber
 import com.saurabh.artifact.ui.theme.ArtifactTheme
 import com.saurabh.artifact.ui.theme.CardShape
 import com.saurabh.artifact.ui.theme.ModalShape
@@ -798,6 +799,179 @@ fun StudioReviewStep(
                             stateDescription = "$currentPositionText of $totalDurationText"
                         }
                 )
+            }
+        }
+
+        // Section B.2: Edit Artifact / Audio Redaction Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CardShape,
+            colors = CardDefaults.cardColors(containerColor = ArtifactTheme.colors.surfaceHearth),
+            border = BorderStroke(1.dp, Obsidian700)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Spacing.Large),
+                verticalArrangement = Arrangement.spacedBy(Spacing.Medium)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Small)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCut,
+                            contentDescription = null,
+                            tint = ArtifactTheme.colors.goldAura,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Edit Artifact",
+                            style = ArtifactTheme.typography.titleSmall,
+                            color = ArtifactTheme.colors.onSurfaceMain,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (state.hasRedactionBackup && !state.isRedactionActive) {
+                        TextButton(
+                            onClick = { viewModel.undoRedaction() },
+                            enabled = !state.isRedacting
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Undo,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = ArtifactTheme.colors.goldAura
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Undo Changes",
+                                style = ArtifactTheme.typography.labelMedium,
+                                color = ArtifactTheme.colors.goldAura
+                            )
+                        }
+                    }
+                }
+
+                if (state.isRedactionActive) {
+                    Text(
+                        text = "Drag the start and end handles on the waveform to select a segment, then tap Mute Selection.",
+                        style = ArtifactTheme.typography.bodySmall,
+                        color = ArtifactTheme.colors.onSurfaceMuted
+                    )
+
+                    // Interactive Waveform with Dual Selection Handles
+                    WaveformScrubber(
+                        amplitudes = if (state.amplitudeData.isNotEmpty()) state.amplitudeData else List(100) { 0.2f },
+                        progress = state.playbackProgress,
+                        isPaused = !state.isPlaying,
+                        onSeek = { viewModel.seekTo(it) },
+                        isRedactionActive = true,
+                        selectionStartProgress = state.redactionStartProgress,
+                        selectionEndProgress = state.redactionEndProgress,
+                        onSelectionRangeChange = { start, end -> viewModel.updateRedactionRange(start, end) }
+                    )
+
+                    // Timestamp Badges
+                    val startMs = (state.durationMs * state.redactionStartProgress).toLong()
+                    val endMs = (state.durationMs * state.redactionEndProgress).toLong()
+                    val rangeDurationMs = (endMs - startMs).coerceAtLeast(0L)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${TimeUtils.formatDurationMillis(startMs, config)} - ${TimeUtils.formatDurationMillis(endMs, config)}",
+                            style = ArtifactTheme.typography.labelLarge,
+                            color = ArtifactTheme.colors.goldAura,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "(${TimeUtils.formatDurationMillis(rangeDurationMs, config)} selected)",
+                            style = ArtifactTheme.typography.labelSmall,
+                            color = ArtifactTheme.colors.onSurfaceMuted
+                        )
+                    }
+
+                    if (state.redactionError != null) {
+                        Text(
+                            text = state.redactionError,
+                            style = ArtifactTheme.typography.labelSmall,
+                            color = Color(0xFFFF5252)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.exitRedactionMode() },
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Obsidian700),
+                            shape = RoundedCornerShape(12.dp),
+                            enabled = !state.isRedacting
+                        ) {
+                            Text("Cancel", color = ArtifactTheme.colors.onSurfaceMuted)
+                        }
+
+                        Button(
+                            onClick = { viewModel.applyMuteRedaction() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ArtifactTheme.colors.goldAura,
+                                contentColor = Obsidian950
+                            ),
+                            enabled = !state.isRedacting && state.durationMs > 0
+                        ) {
+                            if (state.isRedacting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = Obsidian950,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Mute Selection", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Correct accidental disclosure of private information before publishing.",
+                        style = ArtifactTheme.typography.bodySmall,
+                        color = ArtifactTheme.colors.onSurfaceMuted
+                    )
+
+                    OutlinedButton(
+                        onClick = { viewModel.enterRedactionMode() },
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, ArtifactTheme.colors.goldAura.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        enabled = state.isRedactionEligible && !state.isRedacting
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCut,
+                            contentDescription = null,
+                            tint = ArtifactTheme.colors.goldAura,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Edit Artifact",
+                            color = ArtifactTheme.colors.goldAura,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
 

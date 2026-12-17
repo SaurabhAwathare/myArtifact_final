@@ -85,7 +85,8 @@ class PlayerViewModel @Inject constructor(
 
     // Consolidated metadata from UseCase - Live and Atomic
     private val metadata: StateFlow<PlayerMetadata> = getPlayerContextUseCase.execute(
-        artifactFlow = playbackCoordinator.currentArtifact
+        artifactFlow = playbackCoordinator.currentArtifact,
+        isExpandedFlow = _isExpanded
     ).retryWhen { cause, _ ->
         reportError(cause.message ?: "Metadata synchronization error", DiagnosticCategory.PLAYER, cause)
         playbackCoordinator.currentArtifact.drop(1).map { true }.firstOrNull() ?: false

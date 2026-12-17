@@ -26,9 +26,10 @@ import androidx.compose.ui.unit.dp
 import com.saurabh.artifact.ui.components.AmbientWaveform
 import com.saurabh.artifact.ui.components.WaveformContext
 import com.saurabh.artifact.ui.theme.GoldAura400
+import kotlin.math.abs
 
 /**
- * WaveformScrubber - A cinematic, interactive waveform for seeking.
+ * WaveformScrubber - A cinematic, interactive waveform for seeking and audio redaction selection.
  * Intelligently adapts its height to available viewport constraints.
  */
 @android.annotation.SuppressLint("ConfigurationScreenWidthHeight")
@@ -41,10 +42,17 @@ fun WaveformScrubber(
     modifier: Modifier = Modifier,
     onScrubbing: (Float) -> Unit = {},
     waveformHeight: Dp? = null,
+    isRedactionActive: Boolean = false,
+    selectionStartProgress: Float = 0f,
+    selectionEndProgress: Float = 0.5f,
+    onSelectionRangeChange: ((start: Float, end: Float) -> Unit)? = null
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(progress) }
     val currentProgress = if (isDragging) dragProgress else progress
+
+    // Track active handle being dragged during redaction range selection (0 = start, 1 = end)
+    var activeHandleIndex by remember { mutableIntStateOf(-1) }
 
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val density = LocalDensity.current
@@ -59,6 +67,8 @@ fun WaveformScrubber(
         }
     }
 
+    val minRangeGap = 0.02f
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -69,8 +79,12 @@ fun WaveformScrubber(
                     range = 0f..1f,
                     steps = 0
                 )
-                contentDescription = "Audio playback position"
-                stateDescription = "${(currentProgress * 100).toInt()}%"
+                contentDescription = if (isRedactionActive) "Audio redaction selection waveform" else "Audio playback position"
+                stateDescription = if (isRedactionActive) {
+                    "${(selectionStartProgress * 100).toInt()}% to ${(selectionEndProgress * 100).toInt()}%"
+                } else {
+                    "${(currentProgress * 100).toInt()}%"
+                }
                 setProgress { targetProgress ->
                     val coerced = targetProgress.coerceIn(0f, 1f)
                     if (coerced != currentProgress) {
@@ -81,60 +95,138 @@ fun WaveformScrubber(
                     }
                 }
             }
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val newProgress = (offset.x / size.width).coerceIn(0f, 1f)
-                    onScrubbing(newProgress)
-                    onSeek(newProgress)
+            .pointerInput(isRedactionActive, selectionStartProgress, selectionEndProgress) {
+                if (isRedactionActive && onSelectionRangeChange != null) {
+                    detectTapGestures { offset ->
+                        val tapFraction = (offset.x / size.width).coerceIn(0f, 1f)
+                        val distToStart = abs(tapFraction - selectionStartProgress)
+                        val distToEnd = abs(tapFraction - selectionEndProgress)
+
+                        if (distToStart <= distToEnd) {
+                            val newStart = tapFraction.coerceAtMost(selectionEndProgress - minRangeGap)
+                            onSelectionRangeChange(newStart, selectionEndProgress)
+                        } else {
+                            val newEnd = tapFraction.coerceAtLeast(selectionStartProgress + minRangeGap)
+                            onSelectionRangeChange(selectionStartProgress, newEnd)
+                        }
+                    }
+                } else {
+                    detectTapGestures { offset ->
+                        val newProgress = (offset.x / size.width).coerceIn(0f, 1f)
+                        onScrubbing(newProgress)
+                        onSeek(newProgress)
+                    }
                 }
             }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { 
-                        isDragging = true 
-                        dragProgress = progress
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        onSeek(dragProgress)
-                    },
-                    onDragCancel = { 
-                        isDragging = false 
-                        onScrubbing(progress) // Reset to actual position if needed, or just let it snap back
-                        onSeek(progress)
-                    },
-                    onDrag = { change, _ ->
-                        dragProgress = (change.position.x / size.width).coerceIn(0f, 1f)
-                        onScrubbing(dragProgress)
-                        change.consume()
-                    }
-                )
+            .pointerInput(isRedactionActive, selectionStartProgress, selectionEndProgress) {
+                if (isRedactionActive && onSelectionRangeChange != null) {
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            val dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
+                            val distToStart = abs(dragFraction - selectionStartProgress)
+                            val distToEnd = abs(dragFraction - selectionEndProgress)
+                            activeHandleIndex = if (distToStart <= distToEnd) 0 else 1
+                        },
+                        onDragEnd = { activeHandleIndex = -1 },
+                        onDragCancel = { activeHandleIndex = -1 },
+                        onDrag = { change, _ ->
+                            val dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                            if (activeHandleIndex == 0) {
+                                val newStart = dragFraction.coerceIn(0f, selectionEndProgress - minRangeGap)
+                                onSelectionRangeChange(newStart, selectionEndProgress)
+                            } else if (activeHandleIndex == 1) {
+                                val newEnd = dragFraction.coerceIn(selectionStartProgress + minRangeGap, 1f)
+                                onSelectionRangeChange(selectionStartProgress, newEnd)
+                            }
+                            change.consume()
+                        }
+                    )
+                } else {
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            dragProgress = progress
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            onSeek(dragProgress)
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            onScrubbing(progress)
+                            onSeek(progress)
+                        },
+                        onDrag = { change, _ ->
+                            dragProgress = (change.position.x / size.width).coerceIn(0f, 1f)
+                            onScrubbing(dragProgress)
+                            change.consume()
+                        }
+                    )
+                }
             }
             .drawWithContent {
                 drawContent()
                 
-                // Draw Playhead
-                val currentProgress = if (isDragging) dragProgress else progress
-                val playheadX = currentProgress * size.width
-                
-                drawRect(
-                    color = Color.White,
-                    topLeft = Offset(playheadX - 1.dp.toPx(), 0f),
-                    size = Size(2.dp.toPx(), size.height)
-                )
-                
-                drawCircle(
-                    color = GoldAura400,
-                    radius = 6.dp.toPx(),
-                    center = Offset(playheadX, size.height / 2f)
-                )
+                // Redaction Selection Overlay
+                if (isRedactionActive) {
+                    val startX = selectionStartProgress * size.width
+                    val endX = selectionEndProgress * size.width
+
+                    // Draw shaded selection area
+                    drawRect(
+                        color = GoldAura400.copy(alpha = 0.25f),
+                        topLeft = Offset(startX, 0f),
+                        size = Size(endX - startX, size.height)
+                    )
+
+                    // Draw Start Handle
+                    drawRect(
+                        color = GoldAura400,
+                        topLeft = Offset(startX - 1.5.dp.toPx(), 0f),
+                        size = Size(3.dp.toPx(), size.height)
+                    )
+                    drawCircle(
+                        color = GoldAura400,
+                        radius = 7.dp.toPx(),
+                        center = Offset(startX, size.height / 2f)
+                    )
+
+                    // Draw End Handle
+                    val endHandleColor = Color(0xFFFFB74D) // Warm Amber
+                    drawRect(
+                        color = endHandleColor,
+                        topLeft = Offset(endX - 1.5.dp.toPx(), 0f),
+                        size = Size(3.dp.toPx(), size.height)
+                    )
+                    drawCircle(
+                        color = endHandleColor,
+                        radius = 7.dp.toPx(),
+                        center = Offset(endX, size.height / 2f)
+                    )
+                } else {
+                    // Draw Standard Playhead
+                    val currentProgress = if (isDragging) dragProgress else progress
+                    val playheadX = currentProgress * size.width
+
+                    drawRect(
+                        color = Color.White,
+                        topLeft = Offset(playheadX - 1.dp.toPx(), 0f),
+                        size = Size(2.dp.toPx(), size.height)
+                    )
+
+                    drawCircle(
+                        color = GoldAura400,
+                        radius = 6.dp.toPx(),
+                        center = Offset(playheadX, size.height / 2f)
+                    )
+                }
             }
     ) {
         AmbientWaveform(
             amplitudes = amplitudes,
             progress = if (isDragging) dragProgress else progress,
             isPaused = isPaused,
-            isStatic = isDragging, // Disable animations during scrub for precision
+            isStatic = isDragging || isRedactionActive, // Disable animations during scrub/redaction for precision
             context = WaveformContext.Player,
             waveformHeight = resolvedHeight,
             modifier = Modifier

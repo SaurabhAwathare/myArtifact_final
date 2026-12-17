@@ -39,6 +39,7 @@ class MainViewModelSafetySyncTest {
     private val maintenanceRepository = mockk<com.saurabh.artifact.repository.MaintenanceRepository>(relaxed = true)
     private val sessionManager = mockk<com.saurabh.artifact.data.local.UserSessionManager>(relaxed = true)
     private val userProfileManager = mockk<UserProfileManager>(relaxed = true)
+    private val visibilityFilter = mockk<com.saurabh.artifact.domain.ArtifactVisibilityFilter>(relaxed = true)
     private val observeStealthModeUseCase = mockk<ObserveStealthModeUseCase>(relaxed = true)
     private val startupCoordinator = mockk<StartupCoordinator>(relaxed = true)
     private val savedStateHandle = SavedStateHandle()
@@ -69,6 +70,8 @@ class MainViewModelSafetySyncTest {
         every { sessionManager.owningUid } returns owningUidFlow
         every { sessionManager.isLoggingOut } returns flowOf(false)
         every { sessionManager.localSessionId } returns MutableStateFlow("test_session_id")
+        every { visibilityFilter.syncIgnoredUsersFromRemote(any(), any()) } returns flowOf(Unit)
+        every { visibilityFilter.syncReportsFromRemote(any(), any()) } returns flowOf(Unit)
         coEvery { maintenanceRepository.getPendingDeletionUid() } returns null
         coEvery { logoutCoordinator.performFullCleanup(any()) } returns CleanupResult(status = CleanupStatus.COMPLETED)
         every { startupCoordinator.stage } returns MutableStateFlow(StartupStage.STABLE)
@@ -237,6 +240,22 @@ class MainViewModelSafetySyncTest {
         verify(exactly = 1) { userProfileManager.initializeSafetySync("user123") }
     }
 
+    @Test
+    fun `Process Restoration - logged in user triggers remote sync collectors`() = runTest {
+        savedStateHandle["startup_completed"] = true
+        savedStateHandle["resolved_destination_id"] = "HOME"
+        savedStateHandle["resolved_uid"] = "user_restored"
+
+        val user = mockk<com.google.firebase.auth.FirebaseUser> { every { uid } returns "user_restored" }
+        testAuthFlow.value = user
+
+        val viewModel = createViewModel()
+        viewModel.start()
+
+        verify(atLeast = 1) { visibilityFilter.syncIgnoredUsersFromRemote("user_restored", any()) }
+        verify(atLeast = 1) { visibilityFilter.syncReportsFromRemote("user_restored", any()) }
+    }
+
     private fun createViewModel() = MainViewModel(
         authRepository,
         getInitialDestinationUseCase,
@@ -245,7 +264,7 @@ class MainViewModelSafetySyncTest {
         maintenanceRepository,
         sessionManager,
         userProfileManager,
-        mockk(relaxed = true),
+        visibilityFilter,
         observeStealthModeUseCase,
         startupCoordinator,
         savedStateHandle,

@@ -517,11 +517,13 @@ class PlaybackSessionManager @Inject constructor(
         diagnosticLogger.debug(DiagnosticCategory.PLAYER, "PRE_CACHE_ENQUEUED", mapOf(LogKeys.ARTIFACT_ID to artifact.id))
     }
 
-    private fun createMediaItem(artifact: Artifact): MediaItem {
-        val creatorProfile = runBlocking {
-            userRepository.get().getCachedProfile(artifact.userId)
-                ?: userRepository.get().getCachedProfile(artifact.author.anonymousId)
-        }
+    private suspend fun createMediaItem(
+        artifact: Artifact,
+        preResolvedProfile: com.saurabh.artifact.model.User? = null
+    ): MediaItem {
+        val creatorProfile = preResolvedProfile
+            ?: userRepository.get().getCachedProfile(artifact.userId)
+            ?: userRepository.get().getCachedProfile(artifact.author.anonymousId)
         val resolved = ResolvedCreatorIdentity.resolve(artifact, creatorProfile)
 
         val uri = artifact.audioUrl.toUri()

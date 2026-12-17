@@ -31,43 +31,52 @@ class GetPlayerContextUseCase @Inject constructor(
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun execute(
-        artifactFlow: Flow<Artifact?>
+        artifactFlow: Flow<Artifact?>,
+        isExpandedFlow: Flow<Boolean> = flowOf(true)
     ): Flow<PlayerMetadata> {
-        return artifactFlow
-            .scan(TransitionState()) { state, artifact ->
-                val wasJustPublished = (state.artifact != null && artifact != null) &&
-                        (state.artifact.id == artifact.id) &&
-                        (state.artifact.isDraft && !artifact.isDraft)
-                
-                if (wasJustPublished) {
-                    diagnosticLogger.info(
-                        DiagnosticCategory.SYNC,
-                        "PLAYER_TRANSITION_PUBLISHED",
-                        mapOf(LogKeys.ARTIFACT_ID to artifact.id)
-                    )
-                }
-                
-                TransitionState(artifact, wasJustPublished)
+        return combine(
+            artifactFlow,
+            isExpandedFlow.distinctUntilChanged()
+        ) { artifact, isExpanded ->
+            artifact to isExpanded
+        }
+        .scan(TransitionState()) { state, (artifact, isExpanded) ->
+            val wasJustPublished = (state.artifact != null && artifact != null) &&
+                    (state.artifact.id == artifact.id) &&
+                    (state.artifact.isDraft && !artifact.isDraft)
+            
+            if (wasJustPublished) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.SYNC,
+                    "PLAYER_TRANSITION_PUBLISHED",
+                    mapOf(LogKeys.ARTIFACT_ID to artifact.id)
+                )
             }
-            .flatMapLatest { transitionState ->
-                val artifact = transitionState.artifact
-                if (artifact == null) {
-                    flowOf(PlayerMetadata())
-                } else {
-                    observeMetadata(artifact, transitionState.wasJustPublished)
-                }
+            
+            TransitionState(artifact, wasJustPublished, isExpanded)
+        }
+        .flatMapLatest { transitionState ->
+            val artifact = transitionState.artifact
+            val isExpanded = transitionState.isExpanded
+            if (artifact == null) {
+                flowOf(PlayerMetadata())
+            } else if (artifact.isDraft) {
+                observeDraftMetadata(artifact)
+            } else if (isExpanded) {
+                diagnosticLogger.debug(
+                    DiagnosticCategory.FIRESTORE,
+                    "PLAYER_CONTEXT_OBSERVE_FULLSCREEN",
+                    mapOf(LogKeys.ARTIFACT_ID to artifact.id)
+                )
+                observePublishedMetadata(artifact, transitionState.wasJustPublished)
+            } else {
+                diagnosticLogger.debug(
+                    DiagnosticCategory.FIRESTORE,
+                    "PLAYER_CONTEXT_OBSERVE_MINIMIZED",
+                    mapOf(LogKeys.ARTIFACT_ID to artifact.id)
+                )
+                observeMinimizedPublishedMetadata(artifact)
             }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun observeMetadata(
-        artifact: Artifact,
-        wasJustPublished: Boolean
-    ): Flow<PlayerMetadata> {
-        return if (artifact.isDraft) {
-            observeDraftMetadata(artifact)
-        } else {
-            observePublishedMetadata(artifact, wasJustPublished)
         }
     }
 
@@ -307,6 +316,70 @@ class GetPlayerContextUseCase @Inject constructor(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeMinimizedPublishedMetadata(
+        artifact: Artifact
+    ): Flow<PlayerMetadata> {
+        val userIdentityFlow = combine(
+            authRepository.currentUser.map { it?.uid }.distinctUntilChanged(),
+            authRepository.userData.map { it?.anonymousId }.distinctUntilChanged()
+        ) { uid, anonymousId ->
+            UserIdentity(uid = uid, anonymousId = anonymousId)
+        }
+
+        val pendingInteractionsFlow = userIdentityFlow.flatMapLatest { identity ->
+            val uid = identity.uid
+            if (uid != null) {
+                pendingInteractionDao.get().observePendingForArtifact(artifact.id, uid)
+            } else {
+                flowOf(emptyList())
+            }
+        }
+
+        val isSavedFlow = combine(savedArtifactManager.savedIds, pendingInteractionsFlow) { savedIds, pending ->
+            val pendingAdd = pending.any { 
+                it.interactionType == InteractionType.SAVE && 
+                it.action == InteractionAction.ADD 
+            }
+            val pendingRemove = pending.any { 
+                it.interactionType == InteractionType.SAVE && 
+                it.action == InteractionAction.REMOVE 
+            }
+            
+            when {
+                pendingAdd -> true
+                pendingRemove -> false
+                else -> savedIds.contains(artifact.id)
+            }
+        }
+
+        val saveSyncStatusFlow = pendingInteractionsFlow.map { pending ->
+            if (pending.any { it.interactionType == InteractionType.SAVE }) InteractionSyncStatus.PENDING else InteractionSyncStatus.SYNCED
+        }
+
+        return combine(
+            isSavedFlow,
+            saveSyncStatusFlow
+        ) { isSaved, saveSyncStatus ->
+            PlayerMetadata(
+                artifactId = artifact.id,
+                resonanceCount = artifact.reactionCount.toInt(),
+                resonanceSummary = "",
+                canShowResonators = false,
+                isResonated = false,
+                resonanceSyncStatus = InteractionSyncStatus.SYNCED,
+                selectedReactionType = ReactionType.I_HEAR_YOU,
+                isResonating = false,
+                followSyncStatus = InteractionSyncStatus.SYNCED,
+                isSaved = isSaved,
+                saveSyncStatus = saveSyncStatus,
+                qualifiedPlayCount = artifact.qualifiedPlayCount,
+                commentCount = artifact.commentCount,
+                savedCount = artifact.savedCount
+            )
+        }
+    }
+
     private data class UserIdentity(
         val uid: String? = null,
         val anonymousId: String? = null
@@ -320,7 +393,8 @@ class GetPlayerContextUseCase @Inject constructor(
 
     private data class TransitionState(
         val artifact: Artifact? = null,
-        val wasJustPublished: Boolean = false
+        val wasJustPublished: Boolean = false,
+        val isExpanded: Boolean = true
     )
 
     private class TransientPublishingException : Exception("Transient publishing permission denial")

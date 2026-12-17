@@ -42,6 +42,7 @@ import com.google.firebase.functions.FirebaseFunctionsException
 import com.saurabh.artifact.audio.PlaybackService
 import com.saurabh.artifact.security.AppCheckHealthResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.withLock
 import com.saurabh.artifact.audio.RecordingService
 import com.saurabh.artifact.data.local.RecordingStatus
 import com.saurabh.artifact.model.AppError
@@ -172,6 +173,20 @@ class MainViewModel @Inject constructor(
     @Volatile
     private var lastActiveUid: String? = null
 
+    private var remoteSyncJob: Job? = null
+    private var activeSyncSessionKey: String? = null
+    private val syncMutex = kotlinx.coroutines.sync.Mutex()
+
+    private fun cancelRemoteSync() {
+        viewModelScope.launch {
+            syncMutex.withLock {
+                remoteSyncJob?.cancel()
+                remoteSyncJob = null
+                activeSyncSessionKey = null
+            }
+        }
+    }
+
     init {
         // Restore pending events from SavedState
         restorePendingEventsFromSavedState()
@@ -204,6 +219,7 @@ class MainViewModel @Inject constructor(
                 }
             } else if (shouldStop) {
                 userProfileManager.stopSafetySync()
+                cancelRemoteSync()
             }
         }
         .launchIn(viewModelScope)
@@ -409,6 +425,7 @@ class MainViewModel @Inject constructor(
                 when (sessionState) {
                     is SessionState.Revoked -> {
                         diagnosticLogger.warn(DiagnosticCategory.AUTH, "SESSION_REVOKED_EMITTED")
+                        cancelRemoteSync()
                         _isCleaning.value = true
                         var shouldTransitionToLogin = true
                         var isCancelled = false
@@ -1279,16 +1296,36 @@ class MainViewModel @Inject constructor(
         StartupMetrics.onAuthReady()
         viewModelScope.launch {
             val uid = authRepository.currentUserId
-            if (!uid.isNullOrBlank()) {
-                // Phase 6.10.1: Reactive Sync for Cross-Device Consistency
-                launch { visibilityFilter.syncIgnoredUsersFromRemote(uid, this).collect() }
-                launch { visibilityFilter.syncReportsFromRemote(uid, this).collect() }
+            if (uid.isNullOrBlank()) return@launch
 
-                // Drain pending interaction queue on authenticated startup
-                context?.let { ctx ->
-                    InteractionSyncWorker.enqueue(ctx)
-                    QualifiedPlaySyncWorker.enqueue(ctx)
+            val sessionId = try {
+                sessionManager.localSessionId.first() ?: "DEFAULT_SESSION"
+            } catch (_: Exception) {
+                "DEFAULT_SESSION"
+            }
+            val sessionKey = "$uid:$sessionId"
+
+            syncMutex.withLock {
+                if (remoteSyncJob?.isActive == true && activeSyncSessionKey == sessionKey) {
+                    return@withLock
                 }
+
+                remoteSyncJob?.cancel()
+                activeSyncSessionKey = sessionKey
+
+                remoteSyncJob = viewModelScope.launch {
+                    val currentUid = authRepository.currentUserId
+                    if (currentUid.isBlank()) return@launch
+
+                    launch { visibilityFilter.syncIgnoredUsersFromRemote(currentUid, this).collect() }
+                    launch { visibilityFilter.syncReportsFromRemote(currentUid, this).collect() }
+                }
+            }
+
+            // Drain pending interaction queue on authenticated startup (outside remoteSyncJob)
+            context?.let { ctx ->
+                InteractionSyncWorker.enqueue(ctx)
+                QualifiedPlaySyncWorker.enqueue(ctx)
             }
         }
     }

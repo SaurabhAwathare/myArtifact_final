@@ -7,6 +7,11 @@ import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.LogKeys
 import com.saurabh.artifact.model.*
+import com.saurabh.artifact.audio.AudioRedactor
+import com.saurabh.artifact.util.WorkNames
+import com.saurabh.artifact.util.WaveformProcessor
+import com.saurabh.artifact.util.SecureString
+import androidx.work.WorkManager
 import dagger.Lazy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -26,7 +31,10 @@ class DraftRepository @Inject constructor(
     private val databaseHolder: Lazy<AppDatabaseHolder>,
     private val draftToArtifactMapper: DraftToArtifactMapper,
     private val userRepository: UserRepository,
-    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+    private val audioRedactor: AudioRedactor = AudioRedactor(),
+    private val publishingOrchestrator: Lazy<com.saurabh.artifact.domain.PublishingOrchestrator>? = null,
+    private val workManager: Lazy<WorkManager>? = null
 ) {
     constructor(
         draftDao: Lazy<DraftDao>,
@@ -35,6 +43,9 @@ class DraftRepository @Inject constructor(
         draftToArtifactMapper: DraftToArtifactMapper,
         userRepository: UserRepository,
         databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        audioRedactor: AudioRedactor = AudioRedactor(),
+        publishingOrchestrator: Lazy<com.saurabh.artifact.domain.PublishingOrchestrator>? = null,
+        workManager: Lazy<WorkManager>? = null,
         _deprecatedMarker: Unit = Unit
     ) : this(
         draftDao = draftDao,
@@ -42,7 +53,10 @@ class DraftRepository @Inject constructor(
         databaseHolder = Lazy { AppDatabaseHolder.forTesting(draftsDatabase.get()) },
         draftToArtifactMapper = draftToArtifactMapper,
         userRepository = userRepository,
-        databaseAccessCoordinator = databaseAccessCoordinator
+        databaseAccessCoordinator = databaseAccessCoordinator,
+        audioRedactor = audioRedactor,
+        publishingOrchestrator = publishingOrchestrator,
+        workManager = workManager
     )
 
     private suspend fun <T> runInTransaction(block: suspend () -> T): T {
@@ -343,6 +357,209 @@ class DraftRepository @Inject constructor(
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(AppError.from(e))
+        }
+    }
+
+    /**
+     * Applies a mute redaction to [draftId] over time range [startMs, endMs].
+     * Preserves unredacted backup PCM file, zeroes PCM samples in the window,
+     * invalidates publishing tokens/snapshots, masks transcript segments,
+     * resets listening coverage, and re-triggers transcoding pipeline.
+     */
+    suspend fun applyMuteRedaction(
+        draftId: String,
+        startMs: Long,
+        endMs: Long
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val userId = userRepository.getCurrentUserId()
+                ?: return@withContext Result.failure(AppError.Unauthenticated())
+
+            val draft = draftDao.get().getDraftById(draftId, userId)
+                ?: return@withContext Result.failure(AppError.NotFound("Draft", draftId))
+
+            // 1. Validate PCM Format Eligibility
+            val rawPcmPath = draft.rawPcmPath
+            if (rawPcmPath == null || draft.mimeType != "audio/wav") {
+                return@withContext Result.failure(AppError.InvalidInput("Redaction is only supported for WAV PCM recordings"))
+            }
+
+            val rawPcmFile = File(rawPcmPath)
+            if (!rawPcmFile.exists() || rawPcmFile.length() == 0L) {
+                return@withContext Result.failure(AppError.InvalidInput("PCM audio recording file is missing or empty"))
+            }
+
+            // 2. Concurrency & Active Publishing Safeguards (CRITICAL REQUIREMENT)
+            workManager?.get()?.let { wm ->
+                try {
+                    wm.cancelUniqueWork(WorkNames.forProcessing(draftId))
+                    wm.cancelUniqueWork(WorkNames.forPublishing(draftId))
+                } catch (e: Exception) {
+                    ArtifactLogger.w(DiagnosticCategory.WORKMANAGER, "CANCEL_WORK_BEFORE_REDACTION_FAILED", mapOf("draftId" to draftId), e)
+                }
+            }
+
+            // Acquire DB ownership check to ensure active publishing worker is blocked
+            val taskDao = uploadTaskDao.get()
+            val existingTask = taskDao.getTaskByDraftId(draftId)
+            if (existingTask != null && (existingTask.owner == UploadOwner.WORKER || existingTask.owner == UploadOwner.SERVICE)) {
+                return@withContext Result.failure(IllegalStateException("Cannot redact audio while active publishing is in progress"))
+            }
+
+            // 3. Mute PCM sample window using AudioRedactor
+            val backupFile = File(rawPcmFile.parentFile ?: rawPcmFile.absoluteFile.parentFile, "${rawPcmFile.name}.bak")
+            val muteResult = audioRedactor.muteRange(rawPcmFile, backupFile, startMs, endMs)
+            if (muteResult.isFailure) {
+                return@withContext Result.failure(muteResult.exceptionOrNull() ?: Exception("Mute redaction failed"))
+            }
+
+            // 4. Waveform Re-Extraction
+            val updatedAmplitudes = WaveformProcessor.extractFromPcm(rawPcmFile, targetSize = 100)
+
+            // 5. Transcript Masking
+            val updatedTranscriptJson = redactTranscriptSegments(draft.transcriptSegmentsJson, startMs, endMs)
+
+            // 6. Delete outdated encrypted audio file
+            if (draft.localAudioPath.isNotEmpty() && draft.localAudioPath != rawPcmPath) {
+                val encryptedFile = File(draft.localAudioPath)
+                if (encryptedFile.exists()) {
+                    try {
+                        encryptedFile.delete()
+                    } catch (e: Exception) {
+                        ArtifactLogger.w(DiagnosticCategory.DATABASE, "DELETE_OLD_ENCRYPTED_M4A_FAILED", mapOf("draftId" to draftId), e)
+                    }
+                }
+            }
+
+            // 7. Atomic DB Invalidation & Review Reset
+            draftDao.get().updateRedactionResult(
+                id = draftId,
+                userId = userId,
+                amplitudeData = updatedAmplitudes,
+                transcriptJson = updatedTranscriptJson
+            )
+
+            // 8. Re-Enqueue Processing Chain to generate new encrypted M4A and checksum
+            publishingOrchestrator?.get()?.startProcessing(draftId)
+
+            ArtifactLogger.i(
+                DiagnosticCategory.DATABASE,
+                "MUTE_REDACTION_APPLIED_SUCCESS",
+                mapOf("draftId" to draftId, "startMs" to startMs, "endMs" to endMs)
+            )
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            ArtifactLogger.e(DiagnosticCategory.DATABASE, "MUTE_REDACTION_FAILED", mapOf("draftId" to draftId), e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Restores unredacted original audio from backup for [draftId].
+     */
+    suspend fun undoRedaction(draftId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val userId = userRepository.getCurrentUserId()
+                ?: return@withContext Result.failure(AppError.Unauthenticated())
+
+            val draft = draftDao.get().getDraftById(draftId, userId)
+                ?: return@withContext Result.failure(AppError.NotFound("Draft", draftId))
+
+            val rawPcmPath = draft.rawPcmPath
+                ?: return@withContext Result.failure(AppError.InvalidInput("PCM audio recording file missing"))
+
+            val rawPcmFile = File(rawPcmPath)
+            val backupFile = File(rawPcmFile.parentFile ?: rawPcmFile.absoluteFile.parentFile, "${rawPcmFile.name}.bak")
+
+            if (!backupFile.exists()) {
+                return@withContext Result.failure(AppError.InvalidInput("No redaction backup available to restore"))
+            }
+
+            // 1. Cancel WorkManager jobs
+            workManager?.get()?.let { wm ->
+                try {
+                    wm.cancelUniqueWork(WorkNames.forProcessing(draftId))
+                    wm.cancelUniqueWork(WorkNames.forPublishing(draftId))
+                } catch (_: Exception) {}
+            }
+
+            // 2. Restore backup via AudioRedactor
+            val restoreResult = audioRedactor.restoreBackup(rawPcmFile, backupFile)
+            if (restoreResult.isFailure) {
+                return@withContext Result.failure(restoreResult.exceptionOrNull() ?: Exception("Failed to restore backup"))
+            }
+
+            // 3. Re-Extract Waveform
+            val restoredAmplitudes = WaveformProcessor.extractFromPcm(rawPcmFile, targetSize = 100)
+
+            // 4. Delete encrypted audio M4A
+            if (draft.localAudioPath.isNotEmpty() && draft.localAudioPath != rawPcmPath) {
+                val encryptedFile = File(draft.localAudioPath)
+                if (encryptedFile.exists()) {
+                    try { encryptedFile.delete() } catch (_: Exception) {}
+                }
+            }
+
+            // 5. Invalidate DB Snapshots & Reset Review
+            draftDao.get().updateRedactionResult(
+                id = draftId,
+                userId = userId,
+                amplitudeData = restoredAmplitudes,
+                transcriptJson = draft.transcriptSegmentsJson
+            )
+
+            // 6. Re-Enqueue Processing Chain
+            publishingOrchestrator?.get()?.startProcessing(draftId)
+
+            ArtifactLogger.i(DiagnosticCategory.DATABASE, "UNDO_REDACTION_SUCCESS", mapOf("draftId" to draftId))
+            Result.success(Unit)
+        } catch (e: Exception) {
+            ArtifactLogger.e(DiagnosticCategory.DATABASE, "UNDO_REDACTION_FAILED", mapOf("draftId" to draftId), e)
+            Result.failure(e)
+        }
+    }
+
+    private fun redactTranscriptSegments(
+        transcriptJson: SecureString?,
+        startMs: Long,
+        endMs: Long
+    ): SecureString? {
+        if (transcriptJson == null) return null
+        val rawJson = transcriptJson.toUnsecureString()
+        if (rawJson.isBlank()) return transcriptJson
+
+        return try {
+            val segments = kotlinx.serialization.json.Json.decodeFromString<List<TranscriptSegment>>(rawJson)
+            val updatedSegments = segments.map { segment ->
+                val overlaps = segment.startMs < endMs && segment.endMs > startMs
+                if (!overlaps) {
+                    segment
+                } else {
+                    val updatedWords = segment.words.map { word ->
+                        val wordOverlaps = word.startMs < endMs && word.endMs > startMs
+                        if (wordOverlaps) {
+                            word.copy(word = "[Redacted]")
+                        } else {
+                            word
+                        }
+                    }
+                    val isFullyContained = segment.startMs >= startMs && segment.endMs <= endMs
+                    val updatedText = if (isFullyContained) {
+                        "[Redacted]"
+                    } else if (updatedWords.isNotEmpty()) {
+                        updatedWords.joinToString(" ") { it.word }
+                    } else {
+                        "[Redacted]"
+                    }
+                    segment.copy(text = updatedText, words = updatedWords)
+                }
+            }
+            val encoded = kotlinx.serialization.json.Json.encodeToString(updatedSegments)
+            SecureString.fromString(encoded)
+        } catch (e: Exception) {
+            android.util.Log.w("DraftRepository", "Transcript redaction parsing failed", e)
+            transcriptJson
         }
     }
 }

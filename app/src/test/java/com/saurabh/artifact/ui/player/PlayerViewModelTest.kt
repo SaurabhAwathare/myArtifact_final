@@ -58,7 +58,7 @@ class PlayerViewModelTest {
         Dispatchers.setMain(testDispatcher)
         
         // Mock required flows
-        every { getPlayerContextUseCase.execute(any()) } returns flowOf(PlayerMetadata())
+        every { getPlayerContextUseCase.execute(any(), any()) } returns flowOf(PlayerMetadata())
         every { playbackCoordinator.isPlaying } returns MutableStateFlow(false)
         every { playbackCoordinator.isBuffering } returns MutableStateFlow(false)
         every { playbackCoordinator.currentPosition } returns flowOf(0.seconds)
@@ -101,7 +101,7 @@ class PlayerViewModelTest {
         val metadataFlow = MutableStateFlow(PlayerMetadata(artifactId = "art1"))
         
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
         
         // Re-create ViewModel to pick up the mocked flows properly during init
         val newViewModel = PlayerViewModel(
@@ -136,7 +136,7 @@ class PlayerViewModelTest {
         val metadataFlow = MutableStateFlow(PlayerMetadata(artifactId = "art_owner"))
         
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
         
         val ownerViewModel = PlayerViewModel(
             savedStateHandle, playbackCoordinator, authRepository, { reactionUseCase }, 
@@ -468,7 +468,7 @@ class PlayerViewModelTest {
         val metadataFlow = MutableStateFlow(PlayerMetadata(artifactId = "art_qual_vm", qualifiedPlayCount = 10L))
 
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
 
         val vm = PlayerViewModel(
             savedStateHandle, playbackCoordinator, authRepository, { reactionUseCase },
@@ -490,7 +490,7 @@ class PlayerViewModelTest {
         val metadataFlow = MutableStateFlow(PlayerMetadata(artifactId = "art_live_vm", qualifiedPlayCount = 3L))
 
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
 
         val vm = PlayerViewModel(
             savedStateHandle, playbackCoordinator, authRepository, { reactionUseCase },
@@ -519,7 +519,7 @@ class PlayerViewModelTest {
         val metadataFlow = MutableStateFlow(PlayerMetadata(artifactId = "art_1", qualifiedPlayCount = 99L))
 
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
 
         val vm = PlayerViewModel(
             savedStateHandle, playbackCoordinator, authRepository, { reactionUseCase },
@@ -555,7 +555,7 @@ class PlayerViewModelTest {
         val metadataFlow = MutableStateFlow(PlayerMetadata())
 
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
 
         val vm = PlayerViewModel(
             savedStateHandle, playbackCoordinator, authRepository, { reactionUseCase },
@@ -577,7 +577,7 @@ class PlayerViewModelTest {
         val currentArtifactFlow = MutableStateFlow<Artifact?>(badArtifact)
 
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } answers {
+        every { getPlayerContextUseCase.execute(any(), any()) } answers {
             kotlinx.coroutines.flow.flow {
                 val current = currentArtifactFlow.value
                 if (current?.id == "art_bad") {
@@ -633,7 +633,7 @@ class PlayerViewModelTest {
         )
 
         every { playbackCoordinator.currentArtifact } returns currentArtifactFlow
-        every { getPlayerContextUseCase.execute(any()) } returns metadataFlow
+        every { getPlayerContextUseCase.execute(any(), any()) } returns metadataFlow
         every { playbackCoordinator.currentProgress } returns progressFlow
 
         val vm = PlayerViewModel(

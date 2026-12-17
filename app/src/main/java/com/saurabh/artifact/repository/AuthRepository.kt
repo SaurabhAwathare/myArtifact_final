@@ -15,6 +15,7 @@ import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.model.User
+import com.saurabh.artifact.security.PreloadResult
 import com.saurabh.artifact.startup.StartupCoordinator
 import com.saurabh.artifact.startup.StartupComponent
 import com.saurabh.artifact.startup.StartupSessionAdmissionException
@@ -110,6 +111,7 @@ class AuthRepository @Inject constructor(
     private val firebaseFunctions: FirebaseFunctions? = null,
     private val userSessionManager: UserSessionManager? = null,
     private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+    private val databaseEncryptionManager: com.saurabh.artifact.security.DatabaseEncryptionManager? = null,
     private val deviceSigner: DeviceSigner = DeviceSigner()
 ) {
     val authMutex = Mutex()
@@ -213,6 +215,12 @@ class AuthRepository @Inject constructor(
                     authInitializationJob?.cancel()
                     val targetUid = user.uid
                     authInitializationJob = repositoryScope.launch {
+                        // 1. Validate Firebase UID & Check whether logout is in progress
+                        if (targetUid.isBlank()) {
+                            ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_STATE_CHANGED_IGNORED_BLANK_UID")
+                            return@launch
+                        }
+
                         val isLoggingOut = try {
                             userSessionManager?.isLoggingOut?.first() ?: false
                         } catch (e: CancellationException) {
@@ -224,6 +232,7 @@ class AuthRepository @Inject constructor(
                             ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_STATE_CHANGED_IGNORED_LOGGING_OUT")
                             return@launch
                         }
+
                         val coordinator = databaseAccessCoordinator?.get()
                         val currentActiveUser = coordinator?.getActiveUserId()
                         val currentActiveToken = coordinator?.getActiveSessionToken()
@@ -238,14 +247,100 @@ class AuthRepository @Inject constructor(
                         if (currentActiveUser == null || currentActiveUser == "ANONYMOUS" || currentActiveUser != targetUid) {
                             val sessionId = storedSessionId ?: java.util.UUID.randomUUID().toString()
 
+                            // Check again before expensive preload
+                            val isStillLoggingOut = try {
+                                userSessionManager?.isLoggingOut?.first() ?: false
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (isStillLoggingOut) {
+                                ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_PRELOAD_ABORTED_LOGOUT_IN_PROGRESS")
+                                return@launch
+                            }
+
+                            // 2. Preload database encryption & verify readiness
+                            val encManager = databaseEncryptionManager
+                            if (encManager != null) {
+                                val preloadResult = encManager.preload()
+                                startupCoordinator.recordPreloadResult(preloadResult)
+                                when (preloadResult) {
+                                    is PreloadResult.RecoveryRequired,
+                                    is PreloadResult.UnwrappedDatabaseRestored -> {
+                                        ArtifactLogger.w(
+                                            DiagnosticCategory.AUTH,
+                                            "AUTH_PRELOAD_RECOVERY_REQUIRED_ABORTING_SESSION_OPEN",
+                                            mapOf("result" to preloadResult.javaClass.simpleName)
+                                        )
+                                        return@launch
+                                    }
+                                    is PreloadResult.FatalFailure -> {
+                                        ArtifactLogger.e(
+                                            DiagnosticCategory.AUTH,
+                                            "AUTH_PRELOAD_FATAL_FAILURE_ABORTING_SESSION_OPEN",
+                                            throwable = preloadResult.throwable
+                                        )
+                                        return@launch
+                                    }
+                                    is PreloadResult.Success,
+                                    is PreloadResult.InitialSetup -> {
+                                        // Preload successful - safe to continue
+                                    }
+                                }
+
+                                // 3. Verify session ownership and active logout state before unlock
+                                val isLogoutDuringPreload = try {
+                                    userSessionManager?.isLoggingOut?.first() ?: false
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    false
+                                }
+                                if (isLogoutDuringPreload) {
+                                    ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_UNLOCK_ABORTED_LOGOUT_IN_PROGRESS")
+                                    return@launch
+                                }
+
+                                val isIdentityStillActive = synchronized(listenerLock) {
+                                    firebaseAuth.currentUser?.uid == targetUid && activeAuthUid == targetUid
+                                }
+                                if (!isIdentityStillActive) {
+                                    ArtifactLogger.w(DiagnosticCategory.AUTH, "AUTH_UNLOCK_ABORTED_STALE_IDENTITY")
+                                    return@launch
+                                }
+
+                                // 4. Unlock encryption and verify
+                                encManager.unlockForSession()
+                                if (encManager.isLocked()) {
+                                    ArtifactLogger.e(DiagnosticCategory.AUTH, "AUTH_ENCRYPTION_UNLOCK_FAILED_STILL_LOCKED")
+                                    return@launch
+                                }
+                            }
+
+                            // 5. Open DatabaseAccessCoordinator session
                             val sessionOpened = coordinator?.openSession(sessionId, targetUid) ?: false
                             if (!sessionOpened) {
                                 ArtifactLogger.w(
                                     DiagnosticCategory.AUTH,
                                     "AUTH_SESSION_OPEN_REJECTED_ABORTING_INITIALIZATION"
                                 )
+                                // Roll back encryption if this job still owns the active identity
+                                val isStillOwner = synchronized(listenerLock) {
+                                    activeAuthUid == targetUid
+                                }
+                                if (isStillOwner && encManager != null) {
+                                    try {
+                                        encManager.clear()
+                                    } catch (_: Exception) {}
+                                }
                                 return@launch
                             }
+
+                            // 6. Restore required StartupCoordinator readiness
+                            startupCoordinator.emitReadiness(StartupComponent.DATABASE)
+                            startupCoordinator.emitReadiness(StartupComponent.CORE)
+
                             userSessionManager?.syncFromRemote(User(id = targetUid, anonymousId = targetUid, anonymousName = "User_${targetUid.take(4)}"))
                         } else if (!storedSessionId.isNullOrEmpty() && currentActiveToken != null && currentActiveToken != storedSessionId) {
                             coordinator?.promoteSessionToken(
@@ -254,6 +349,7 @@ class AuthRepository @Inject constructor(
                                 newAuthoritativeToken = storedSessionId
                             )
                         }
+
                         var coreReady = false
                         while (true) {
                             try {

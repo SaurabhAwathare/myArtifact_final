@@ -46,7 +46,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 @AndroidEntryPoint
 class PlaybackService : MediaSessionService() {
@@ -107,13 +106,15 @@ class PlaybackService : MediaSessionService() {
         
         val dataSourceFactory = SmartDataSourceFactory(attributionContext)
         
-        // Optimized buffering for network resilience
+        // Optimized buffering for low-latency playback startup
+        // Note: Lower initial buffering (500ms) reduces playback startup delay significantly,
+        // but may increase rebuffering probability on severely degraded networks.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 30_000, // Min buffer 30s
                 60_000, // Max buffer 60s
-                2_500,  // Buffer for playback 2.5s
-                5_000,   // Buffer for playback after rebuffer 5s
+                500,    // Buffer for playback 500ms (0.5s)
+                1_000,  // Buffer for playback after rebuffer 1,000ms (1.0s)
             )
             .build()
 
@@ -359,11 +360,13 @@ class PlaybackService : MediaSessionService() {
         triggerNotificationUpdate()
     }
 
-    private fun createMediaItem(artifact: com.saurabh.artifact.model.Artifact): MediaItem {
-        val creatorProfile = runBlocking {
-            userRepository.get().getCachedProfile(artifact.userId)
-                ?: userRepository.get().getCachedProfile(artifact.author.anonymousId)
-        }
+    private suspend fun createMediaItem(
+        artifact: com.saurabh.artifact.model.Artifact,
+        preResolvedProfile: com.saurabh.artifact.model.User? = null
+    ): MediaItem {
+        val creatorProfile = preResolvedProfile
+            ?: userRepository.get().getCachedProfile(artifact.userId)
+            ?: userRepository.get().getCachedProfile(artifact.author.anonymousId)
         val resolved = ResolvedCreatorIdentity.resolve(artifact, creatorProfile)
 
         val uri = artifact.audioUrl.toUri()

@@ -904,4 +904,52 @@ class GetPlayerContextUseCaseTest {
 
         job.cancel()
     }
+
+    @Test
+    fun `should defer Firestore snapshot observations when player is minimized and activate when expanded`() = runTest {
+        val artifactId = "art_minimized_test"
+        val publishedArtifact = Artifact(
+            id = artifactId,
+            status = ArtifactStatus.ACTIVE,
+            audioUrl = "https://example.com/audio.mp3",
+            reactionCount = 10L,
+            qualifiedPlayCount = 100L,
+            commentCount = 5L,
+            savedCount = 3L
+        )
+
+        val artifactFlow = MutableStateFlow<Artifact?>(publishedArtifact)
+        val isExpandedFlow = MutableStateFlow(false)
+
+        val emissions = mutableListOf<PlayerMetadata>()
+        val job = useCase.execute(artifactFlow, isExpandedFlow).onEach { emissions.add(it) }.launchIn(this)
+        runCurrent()
+
+        // 1. While minimized (isExpanded = false), verify basic metadata emitted and 0 Firestore observations made
+        val minMetadata = emissions.last()
+        assertEquals(artifactId, minMetadata.artifactId)
+        assertEquals(10, minMetadata.resonanceCount)
+        assertEquals(100L, minMetadata.qualifiedPlayCount)
+        verify(exactly = 0) { artifactRepository.observeArtifact(artifactId) }
+        verify(exactly = 0) { reactionRepository.getReactionCounts(artifactId) }
+        verify(exactly = 0) { reactionRepository.getArtifactReactions(artifactId, any()) }
+
+        // 2. Expand player (isExpanded = true)
+        isExpandedFlow.value = true
+        runCurrent()
+
+        // Verify Firestore observations are now activated
+        verify(atLeast = 1) { artifactRepository.observeArtifact(artifactId) }
+        verify(atLeast = 1) { reactionRepository.getReactionCounts(artifactId) }
+
+        // 3. Minimize player again (isExpanded = false)
+        isExpandedFlow.value = false
+        runCurrent()
+
+        // Verify mini metadata is restored safely
+        val restoredMin = emissions.last()
+        assertEquals(artifactId, restoredMin.artifactId)
+
+        job.cancel()
+    }
 }

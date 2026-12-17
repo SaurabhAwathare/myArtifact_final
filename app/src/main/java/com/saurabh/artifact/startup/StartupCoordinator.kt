@@ -148,6 +148,14 @@ class StartupCoordinator @Inject constructor(
     val isRescueModeActive: Boolean get() = _isRescueModeActive
 
     /**
+     * Records the preload result from post-logout re-authentication or session initialization
+     * without re-running full application startup.
+     */
+    fun recordPreloadResult(result: PreloadResult) {
+        _preloadResult.value = result
+    }
+
+    /**
      * Signals that a technical component is ready.
      */
     fun emitReadiness(component: StartupComponent) {

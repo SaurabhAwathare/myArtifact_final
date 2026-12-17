@@ -643,4 +643,223 @@ class AuthRepositoryTest {
         // Same job instance should remain active without being replaced or duplicated
         org.junit.Assert.assertSame(firstJob, repo.authInitializationJob)
     }
+
+    @Test
+    fun `Stage 8G7 - successful authentication after logout unlocks encryption before opening database session`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true) { every { uid } returns "user_8g7_success" }
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true) {
+            every { addAuthStateListener(capture(listenerSlot)) } just Runs
+            every { currentUser } returns mockUser
+        }
+
+        val mockStartupCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        val mockDem = mockk<com.saurabh.artifact.security.DatabaseEncryptionManager>(relaxed = true)
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+
+        coEvery { mockDem.preload() } returns com.saurabh.artifact.security.PreloadResult.Success
+        every { mockDem.isLocked() } returns false
+        every { mockDac.getActiveUserId() } returns null
+        every { mockDac.openSession(any(), "user_8g7_success") } returns true
+
+        val order = mutableListOf<String>()
+        coEvery { mockDem.preload() } coAnswers {
+            order.add("preload")
+            com.saurabh.artifact.security.PreloadResult.Success
+        }
+        every { mockDem.unlockForSession() } answers {
+            order.add("unlock")
+        }
+        every { mockDac.openSession(any(), "user_8g7_success") } answers {
+            order.add("openSession")
+            true
+        }
+        every { mockStartupCoordinator.emitReadiness(com.saurabh.artifact.startup.StartupComponent.DATABASE) } answers {
+            order.add("emitDatabase")
+        }
+        every { mockStartupCoordinator.emitReadiness(com.saurabh.artifact.startup.StartupComponent.CORE) } answers {
+            order.add("emitCore")
+        }
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockStartupCoordinator,
+            databaseAccessCoordinator = { mockDac },
+            databaseEncryptionManager = mockDem
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        repo.authInitializationJob?.join()
+        testScheduler.runCurrent()
+
+        coVerify(exactly = 1) { mockDem.preload() }
+        verify(exactly = 1) { mockDem.unlockForSession() }
+        verify(exactly = 1) { mockDac.openSession(any(), "user_8g7_success") }
+        verify(exactly = 1) { mockStartupCoordinator.emitReadiness(com.saurabh.artifact.startup.StartupComponent.DATABASE) }
+        verify(exactly = 1) { mockStartupCoordinator.emitReadiness(com.saurabh.artifact.startup.StartupComponent.CORE) }
+
+        // Assert strictly ordered execution: preload -> unlock -> openSession -> emitReadiness
+        org.junit.Assert.assertEquals(
+            listOf("preload", "unlock", "openSession", "emitDatabase", "emitCore"),
+            order
+        )
+    }
+
+    @Test
+    fun `Stage 8G7 - PreloadResult RecoveryRequired never opens session or unlocks`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true) { every { uid } returns "user_8g7_recovery" }
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true) {
+            every { addAuthStateListener(capture(listenerSlot)) } just Runs
+            every { currentUser } returns mockUser
+        }
+
+        val mockStartupCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        val mockDem = mockk<com.saurabh.artifact.security.DatabaseEncryptionManager>(relaxed = true)
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+
+        coEvery { mockDem.preload() } returns com.saurabh.artifact.security.PreloadResult.RecoveryRequired
+        every { mockDac.getActiveUserId() } returns null
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockStartupCoordinator,
+            databaseAccessCoordinator = { mockDac },
+            databaseEncryptionManager = mockDem
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        repo.authInitializationJob?.join()
+        testScheduler.runCurrent()
+
+        coVerify(exactly = 1) { mockDem.preload() }
+        verify(exactly = 1) { mockStartupCoordinator.recordPreloadResult(com.saurabh.artifact.security.PreloadResult.RecoveryRequired) }
+        verify(exactly = 0) { mockDem.unlockForSession() }
+        verify(exactly = 0) { mockDac.openSession(any(), any()) }
+        verify(exactly = 0) { mockStartupCoordinator.emitReadiness(any()) }
+    }
+
+    @Test
+    fun `Stage 8G7 - PreloadResult FatalFailure never opens session or unlocks`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true) { every { uid } returns "user_8g7_fatal" }
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true) {
+            every { addAuthStateListener(capture(listenerSlot)) } just Runs
+            every { currentUser } returns mockUser
+        }
+
+        val mockStartupCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        val mockDem = mockk<com.saurabh.artifact.security.DatabaseEncryptionManager>(relaxed = true)
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+
+        val fatalEx = IllegalStateException("Corrupted master key")
+        coEvery { mockDem.preload() } returns com.saurabh.artifact.security.PreloadResult.FatalFailure(fatalEx)
+        every { mockDac.getActiveUserId() } returns null
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockStartupCoordinator,
+            databaseAccessCoordinator = { mockDac },
+            databaseEncryptionManager = mockDem
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        repo.authInitializationJob?.join()
+        testScheduler.runCurrent()
+
+        coVerify(exactly = 1) { mockDem.preload() }
+        verify(exactly = 0) { mockDem.unlockForSession() }
+        verify(exactly = 0) { mockDac.openSession(any(), any()) }
+        verify(exactly = 0) { mockStartupCoordinator.emitReadiness(any()) }
+    }
+
+    @Test
+    fun `Stage 8G7 - rejected session admission safely rolls back encryption`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true) { every { uid } returns "user_8g7_rejected" }
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true) {
+            every { addAuthStateListener(capture(listenerSlot)) } just Runs
+            every { currentUser } returns mockUser
+        }
+
+        val mockStartupCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        val mockDem = mockk<com.saurabh.artifact.security.DatabaseEncryptionManager>(relaxed = true)
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+
+        coEvery { mockDem.preload() } returns com.saurabh.artifact.security.PreloadResult.Success
+        every { mockDem.isLocked() } returns false
+        every { mockDac.getActiveUserId() } returns null
+        every { mockDac.openSession(any(), "user_8g7_rejected") } returns false
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockStartupCoordinator,
+            databaseAccessCoordinator = { mockDac },
+            databaseEncryptionManager = mockDem
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        repo.authInitializationJob?.join()
+        testScheduler.runCurrent()
+
+        coVerify(exactly = 1) { mockDem.preload() }
+        verify(exactly = 1) { mockDem.unlockForSession() }
+        verify(exactly = 1) { mockDac.openSession(any(), "user_8g7_rejected") }
+        // Verify rollback happened when admission was rejected
+        coVerify(exactly = 1) { mockDem.clear() }
+        verify(exactly = 0) { mockStartupCoordinator.emitReadiness(any()) }
+    }
+
+    @Test
+    fun `Stage 8G7 - logout during preload aborts without unlocking or opening session`() = kotlinx.coroutines.test.runTest {
+        val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+        val mockUser = mockk<FirebaseUser>(relaxed = true) { every { uid } returns "user_8g7_logout_race" }
+        val mockAuth = mockk<FirebaseAuth>(relaxed = true) {
+            every { addAuthStateListener(capture(listenerSlot)) } just Runs
+            every { currentUser } returns mockUser
+        }
+
+        val mockStartupCoordinator = mockk<StartupCoordinator>(relaxed = true)
+        val mockDem = mockk<com.saurabh.artifact.security.DatabaseEncryptionManager>(relaxed = true)
+        val mockDac = mockk<com.saurabh.artifact.security.DatabaseAccessCoordinator>(relaxed = true)
+        val mockSessionMgr = mockk<com.saurabh.artifact.data.local.UserSessionManager>(relaxed = true)
+
+        val logoutFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+        every { mockSessionMgr.isLoggingOut } returns logoutFlow
+        every { mockDac.getActiveUserId() } returns null
+
+        coEvery { mockDem.preload() } coAnswers {
+            // Logout occurs while preload was in progress
+            logoutFlow.value = true
+            com.saurabh.artifact.security.PreloadResult.Success
+        }
+
+        val repo = AuthRepository(
+            firebaseAuth = mockAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = mockStartupCoordinator,
+            databaseAccessCoordinator = { mockDac },
+            databaseEncryptionManager = mockDem,
+            userSessionManager = mockSessionMgr
+        )
+
+        listenerSlot.captured.onAuthStateChanged(mockAuth)
+        repo.authInitializationJob?.join()
+        testScheduler.runCurrent()
+
+        coVerify(exactly = 1) { mockDem.preload() }
+        // Verify neither unlock nor openSession was reached because logout was detected after preload
+        verify(exactly = 0) { mockDem.unlockForSession() }
+        verify(exactly = 0) { mockDac.openSession(any(), any()) }
+        verify(exactly = 0) { mockStartupCoordinator.emitReadiness(any()) }
+    }
 }

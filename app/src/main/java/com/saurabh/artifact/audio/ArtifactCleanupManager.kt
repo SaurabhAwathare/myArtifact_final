@@ -136,6 +136,11 @@ class ArtifactCleanupManager @Inject constructor(
                                     ArtifactLogger.d(DiagnosticCategory.STORAGE, "TEMP_FILE_CLEANUP_SUCCESS", mapOf("file_name" to file.name, "parent" to dir.name))
                                 }
                             }
+                        } else if ((file.name.startsWith("redacted_") && file.name.endsWith(".wav")) || file.name.endsWith(".bak")) {
+                            val isStale = (now - file.lastModified()) > 30 * 60 * 1000L
+                            if (isStale) {
+                                file.delete()
+                            }
                         }
                     }
                 }

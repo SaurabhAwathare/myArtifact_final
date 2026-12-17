@@ -148,11 +148,43 @@ class RecordingViewModel @Inject constructor(
                     }
                 }
 
-                // Immediate Local Availability: Select local prompt immediately without waiting for remote network request
-                selectPromptAfterHydration(currentUid)
+            val hydrationResult = try {
+                promptManager.ensureHydrated(currentUid)
+            } catch (e: Exception) {
+                PromptHydrationState.Failed(e)
+            }
+            val isEstablished = promptManager.isHydrationEstablished(currentUid)
 
-                // Non-blocking background hydration with race protection
-                launchBackgroundHydration(currentUid)
+            when (hydrationResult) {
+                is PromptHydrationState.Hydrated -> {
+                    _uiState.update { it.copy(showPromptRetry = false) }
+                    selectPromptAfterHydration(currentUid)
+                }
+                is PromptHydrationState.Failed -> {
+                    if (hydrationResult.isAuthOrSecurity) {
+                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                        userSessionManager.setActivePromptId(null)
+                    } else if (isEstablished) {
+                        _uiState.update { it.copy(showPromptRetry = false) }
+                        selectPromptAfterHydration(currentUid)
+                    } else {
+                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                        userSessionManager.setActivePromptId(null)
+                    }
+                }
+                is PromptHydrationState.OfflineUnavailable,
+                is PromptHydrationState.TimedOut,
+                PromptHydrationState.NotStarted,
+                PromptHydrationState.Hydrating -> {
+                    if (isEstablished) {
+                        _uiState.update { it.copy(showPromptRetry = false) }
+                        selectPromptAfterHydration(currentUid)
+                    } else {
+                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                        userSessionManager.setActivePromptId(null)
+                    }
+                }
+            }
             } finally {
                 _uiState.update { it.copy(isPromptLoading = false) }
             }
@@ -163,7 +195,12 @@ class RecordingViewModel @Inject constructor(
         hydrationJob?.cancel()
         hydrationJob = viewModelScope.launch {
             try {
-                promptManager.ensureHydrated(currentUid)
+                val hydrationState = promptManager.ensureHydrated(currentUid)
+                if (hydrationState is PromptHydrationState.Failed && hydrationState.isAuthOrSecurity) {
+                    _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                    userSessionManager.setActivePromptId(null)
+                    return@launch
+                }
 
                 // Safeguard 1: Race Protection.
                 // Do not overwrite a prompt that the Creator has already received, selected, or started using.
@@ -219,41 +256,40 @@ class RecordingViewModel @Inject constructor(
                     }
                 }
 
-                // Immediate local selection
-                selectPromptAfterHydration(currentUid)
+                val hydrationResult = try {
+                    promptManager.ensureHydrated(currentUid, forceRefresh = true)
+                } catch (e: Exception) {
+                    PromptHydrationState.Failed(e)
+                }
+                val isEstablished = promptManager.isHydrationEstablished(currentUid)
 
-                val hydrationResult = promptManager.ensureHydrated(currentUid, forceRefresh = true)
-                val isHydrationEstablished = promptManager.isHydrationEstablished(currentUid)
-
-                if (_uiState.value.currentPrompt == null) {
-                    when (hydrationResult) {
-                        is PromptHydrationState.Hydrated -> {
+                when (hydrationResult) {
+                    is PromptHydrationState.Hydrated -> {
+                        _uiState.update { it.copy(showPromptRetry = false) }
+                        selectPromptAfterHydration(currentUid)
+                    }
+                    is PromptHydrationState.Failed -> {
+                        if (hydrationResult.isAuthOrSecurity) {
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                            userSessionManager.setActivePromptId(null)
+                        } else if (isEstablished) {
                             _uiState.update { it.copy(showPromptRetry = false) }
                             selectPromptAfterHydration(currentUid)
+                        } else {
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                            userSessionManager.setActivePromptId(null)
                         }
-                        is PromptHydrationState.Failed -> {
-                            if (hydrationResult.isAuthOrSecurity) {
-                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                                userSessionManager.setActivePromptId(null)
-                            } else if (isHydrationEstablished) {
-                                _uiState.update { it.copy(showPromptRetry = false) }
-                                selectPromptAfterHydration(currentUid)
-                            } else {
-                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                                userSessionManager.setActivePromptId(null)
-                            }
-                        }
-                        is PromptHydrationState.OfflineUnavailable,
-                        is PromptHydrationState.TimedOut,
-                        PromptHydrationState.NotStarted,
-                        PromptHydrationState.Hydrating -> {
-                            if (isHydrationEstablished) {
-                                _uiState.update { it.copy(showPromptRetry = false) }
-                                selectPromptAfterHydration(currentUid)
-                            } else {
-                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                                userSessionManager.setActivePromptId(null)
-                            }
+                    }
+                    is PromptHydrationState.OfflineUnavailable,
+                    is PromptHydrationState.TimedOut,
+                    PromptHydrationState.NotStarted,
+                    PromptHydrationState.Hydrating -> {
+                        if (isEstablished) {
+                            _uiState.update { it.copy(showPromptRetry = false) }
+                            selectPromptAfterHydration(currentUid)
+                        } else {
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                            userSessionManager.setActivePromptId(null)
                         }
                     }
                 }

@@ -148,7 +148,7 @@ fun GlobalOverlayHost(
             }
 
             // 2. BOTTOM STACK (Floating Overlays)
-            if (stage >= StartupStage.RITUAL && showOverlays && (uiState.playerMode != PlayerMode.FULLSCREEN)) {
+            if ((stage >= StartupStage.RITUAL || uiState.playerMode == PlayerMode.MINI) && showOverlays && (uiState.playerMode != PlayerMode.FULLSCREEN)) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -161,15 +161,17 @@ fun GlobalOverlayHost(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Mini Recorder
-                    MiniRecorder(
-                        status = recordingState.status,
-                        durationSeconds = recordingState.durationSeconds,
-                        onClick = {
-                            navController.navigate(InstantRecord()) {
-                                launchSingleTop = true
+                    if (stage >= StartupStage.RITUAL) {
+                        MiniRecorder(
+                            status = recordingState.status,
+                            durationSeconds = recordingState.durationSeconds,
+                            onClick = {
+                                navController.navigate(InstantRecord()) {
+                                    launchSingleTop = true
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
 
                     // Mini Player
                     androidx.compose.animation.AnimatedVisibility(
