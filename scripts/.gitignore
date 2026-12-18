@@ -5,3 +5,4 @@ node_modules/
 *.backup
 .env
 service-account*.json
+*sa_key*.json
