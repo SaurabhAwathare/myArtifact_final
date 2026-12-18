@@ -93,8 +93,9 @@ class ArtifactPublishingRepository @Inject constructor(
 
         var currentSessionUri = workingDraft.uploadSessionUri
 
-        val originalFile = File(workingDraft.localAudioPath)
-        if (!originalFile.exists()) return@withContext Result.failure(java.io.FileNotFoundException("File missing: ${workingDraft.localAudioPath}"))
+        val selectedAudioPath = workingDraft.frozenAudioPath ?: workingDraft.localAudioPath
+        val originalFile = File(selectedAudioPath)
+        if (!originalFile.exists()) return@withContext Result.failure(java.io.FileNotFoundException("File missing: $selectedAudioPath"))
 
         if (originalFile.length() == 0L) {
             return@withContext Result.failure(Exception("File is empty, aborting upload"))
