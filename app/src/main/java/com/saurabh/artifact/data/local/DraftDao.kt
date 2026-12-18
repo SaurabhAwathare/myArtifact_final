@@ -154,9 +154,13 @@ interface DraftDao {
     @Query("UPDATE artifact_drafts SET localAudioPath = :localAudioPath, mimeType = :mimeType, checksum = :checksum, isEncrypted = :isEncrypted, updatedAt = :timestamp WHERE id = :id AND userId = :userId")
     suspend fun updateTranscodingResult(id: String, userId: String, localAudioPath: String, mimeType: String, checksum: String?, isEncrypted: Boolean, timestamp: Long = System.currentTimeMillis())
 
-    /** User-scoped: Invalidates publishing snapshot, updates amplitudeData and transcript, and resets review state after redaction. */
-    @Query("UPDATE artifact_drafts SET amplitudeData = :amplitudeData, transcriptSegmentsJson = :transcriptJson, reviewCompleted = 0, reviewProgress = 0, approvalCompleted = 0, approvalToken = NULL, frozenAudioPath = NULL, frozenTranscriptJson = NULL, checksum = NULL, publishApprovalTimestamp = NULL, isEncrypted = 0, lifecycle = 'REVIEW_REQUIRED', updatedAt = :timestamp WHERE id = :id AND userId = :userId")
-    suspend fun updateRedactionResult(id: String, userId: String, amplitudeData: List<Float>, transcriptJson: SecureString?, timestamp: Long = System.currentTimeMillis())
+    /** User-scoped: Invalidates publishing snapshot, updates amplitudeData, active and backup transcript, and resets review state after redaction. */
+    @Query("UPDATE artifact_drafts SET amplitudeData = :amplitudeData, transcriptSegmentsJson = :transcriptJson, unredactedTranscriptJson = :unredactedTranscriptJson, reviewCompleted = 0, reviewProgress = 0, approvalCompleted = 0, approvalToken = NULL, frozenAudioPath = NULL, frozenTranscriptJson = NULL, checksum = NULL, publishApprovalTimestamp = NULL, isEncrypted = 0, lifecycle = 'REVIEW_REQUIRED', updatedAt = :timestamp WHERE id = :id AND userId = :userId")
+    suspend fun updateRedactionResult(id: String, userId: String, amplitudeData: List<Float>, transcriptJson: SecureString?, unredactedTranscriptJson: SecureString?, timestamp: Long = System.currentTimeMillis())
+
+    /** User-scoped: Clears the unredacted transcript backup after explicit discard or publishing. */
+    @Query("UPDATE artifact_drafts SET unredactedTranscriptJson = NULL WHERE id = :id AND userId = :userId")
+    suspend fun clearRedactionBackup(id: String, userId: String)
 
     /** User-scoped: Internal update for amplitude data with ownership enforcement. */
     @Query("UPDATE artifact_drafts SET amplitudeData = :amplitudeData, updatedAt = :timestamp WHERE id = :id AND userId = :userId")

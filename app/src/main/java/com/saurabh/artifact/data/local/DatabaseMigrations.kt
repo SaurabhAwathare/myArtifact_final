@@ -397,6 +397,18 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Migration 86 -> 87: Redaction Transcript Backup Persistence.
+     * Adds 'unredactedTranscriptJson' TEXT column to 'artifact_drafts' table
+     * so original unredacted transcript survives mute operations and restores
+     * complete transcript text and word tokens upon Undo Changes.
+     */
+    val MIGRATION_86_87 = object : Migration(86, 87) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `artifact_drafts` ADD COLUMN `unredactedTranscriptJson` TEXT DEFAULT NULL")
+        }
+    }
+
     val ALL_MIGRATIONS = arrayOf<Migration>(
         MIGRATION_60_61,
         MIGRATION_61_62,
@@ -416,6 +428,7 @@ object DatabaseMigrations {
         MIGRATION_82_83,
         MIGRATION_83_84,
         MIGRATION_84_85,
-        MIGRATION_85_86
+        MIGRATION_85_86,
+        MIGRATION_86_87
     )
 }

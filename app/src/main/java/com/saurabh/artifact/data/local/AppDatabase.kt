@@ -22,7 +22,7 @@ import androidx.room.TypeConverters
         PendingQualifiedPlayEntity::class,
         SuppressedArtifactEntity::class,
     ],
-    version = 86,
+    version = 87,
     autoMigrations = [
         AutoMigration(from = 64, to = 65),
         AutoMigration(from = 65, to = 66),
@@ -30,7 +30,8 @@ import androidx.room.TypeConverters
         AutoMigration(from = 67, to = 68),
         AutoMigration(from = 70, to = 71),
         AutoMigration(from = 71, to = 72),
-        AutoMigration(from = 72, to = 73)
+        AutoMigration(from = 72, to = 73),
+        AutoMigration(from = 86, to = 87)
     ],
     exportSchema = true,
 )

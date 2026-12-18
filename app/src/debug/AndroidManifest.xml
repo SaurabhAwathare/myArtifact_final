@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application android:usesCleartextTraffic="true">
+        <activity
+            android:name=".HiltTestActivity"
+            android:exported="true" />
         <!-- Debug-only Audit Receiver for ADB-triggered state testing -->
         <receiver
             android:name=".domain.auth.AuditBroadcastReceiver"

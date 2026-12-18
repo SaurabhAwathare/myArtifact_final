@@ -417,6 +417,8 @@ class DraftRepository @Inject constructor(
             val updatedAmplitudes = WaveformProcessor.extractFromPcm(rawPcmFile, targetSize = 100)
 
             // 5. Transcript Masking
+            // Preserve original unredacted transcript on FIRST redaction; do not overwrite on subsequent mute operations
+            val originalTranscriptJson = draft.unredactedTranscriptJson ?: draft.transcriptSegmentsJson
             val updatedTranscriptJson = redactTranscriptSegments(draft.transcriptSegmentsJson, startMs, endMs)
 
             // 6. Delete outdated encrypted audio file
@@ -436,7 +438,8 @@ class DraftRepository @Inject constructor(
                 id = draftId,
                 userId = userId,
                 amplitudeData = updatedAmplitudes,
-                transcriptJson = updatedTranscriptJson
+                transcriptJson = updatedTranscriptJson,
+                unredactedTranscriptJson = originalTranscriptJson
             )
 
             // 8. Re-Enqueue Processing Chain to generate new encrypted M4A and checksum
@@ -456,7 +459,7 @@ class DraftRepository @Inject constructor(
     }
 
     /**
-     * Restores unredacted original audio from backup for [draftId].
+     * Restores unredacted original audio and transcript from backup for [draftId].
      */
     suspend fun undoRedaction(draftId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -501,12 +504,15 @@ class DraftRepository @Inject constructor(
                 }
             }
 
-            // 5. Invalidate DB Snapshots & Reset Review
+            // 5. Invalidate DB Snapshots, Restore Original Transcript & Reset Review
+            val restoredTranscriptJson = draft.unredactedTranscriptJson ?: draft.transcriptSegmentsJson
+
             draftDao.get().updateRedactionResult(
                 id = draftId,
                 userId = userId,
                 amplitudeData = restoredAmplitudes,
-                transcriptJson = draft.transcriptSegmentsJson
+                transcriptJson = restoredTranscriptJson,
+                unredactedTranscriptJson = null
             )
 
             // 6. Re-Enqueue Processing Chain

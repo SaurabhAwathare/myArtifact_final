@@ -1149,5 +1149,48 @@ class DatabaseMigrationTest {
             roomDb.close()
         }
     }
+
+    /**
+     * Migration 86 -> 87: Redaction Transcript Backup Persistence.
+     * Verifies that existing artifact_drafts rows survive migration with unredactedTranscriptJson defaulting to NULL,
+     * and Room schema validation succeeds.
+     */
+    @Test
+    @Throws(IOException::class)
+    fun migrate86To87_isolated() {
+        helper.createDatabase(TEST_DB, 86).apply {
+            execSQL(
+                """
+                INSERT INTO artifact_drafts (
+                    id, userId, localAudioPath, isPublic, isListened, tags, 
+                    durationMs, createdAt, updatedAt, status, lifecycle, 
+                    uploadedBytes, totalBytes, uploadAttemptCount, isEncrypted, 
+                    reviewProgress, transcriptionState, lastCheckpointTimestamp, 
+                    durableBytes, isCorrupted, version, mimeType, amplitudeData,
+                    reviewCompleted, titleCompleted, emotionCompleted, approvalCompleted,
+                    lastRecoveryAttemptAt, isDismissed, cleanupRetryCount, uploadFormatVersion
+                ) VALUES (
+                    'draft_v86', 'user_v86', '/path/audio.wav', 1, 0, '[]', 
+                    10000, 1700000000000, 1700000000000, 'LocalOnly', 'RECORDING', 
+                    0, 0, 0, 0, 
+                    0.0, 'IDLE', 1700000000000, 
+                    0, 0, 1, 'audio/wav', '[]',
+                    0, 0, 0, 0,
+                    0, 0, 0, 1
+                )
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 87, true, DatabaseMigrations.MIGRATION_86_87)
+
+        val draftCursor = db.query("SELECT * FROM artifact_drafts WHERE id = 'draft_v86'")
+        assert(draftCursor.moveToFirst())
+        assertEquals("draft_v86", draftCursor.getString(draftCursor.getColumnIndexOrThrow("id")))
+        assert(draftCursor.isNull(draftCursor.getColumnIndexOrThrow("unredactedTranscriptJson")))
+        draftCursor.close()
+        db.close()
+    }
 }
 

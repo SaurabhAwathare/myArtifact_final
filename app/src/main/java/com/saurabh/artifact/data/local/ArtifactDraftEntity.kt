@@ -82,6 +82,7 @@ data class ArtifactDraftEntity(
 
     // Final Ritual Data
     val transcriptSegmentsJson: SecureString? = null,
+    val unredactedTranscriptJson: SecureString? = null,
     val sensitiveEntitiesJson: SecureString? = null,
 
     // Publishing Studio Completion Flags
