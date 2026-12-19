@@ -154,7 +154,8 @@ fun AmbientWaveform(
 
                     processedAmplitudes.forEachIndexed { index, amp ->
                         val x = index * cycleWidth + driftOffset
-                        val rawHeight = amp * size.height * 0.8f
+                        val isMuted = amp <= 0.005f
+                        val rawHeight = if (isMuted) 3.dp.toPx() else (amp * size.height * 0.8f).coerceAtLeast(3.dp.toPx())
                         
                         // If recording and it's the last bar, use the live amplitude
                         val height = if (context == WaveformContext.Recording && index == processedAmplitudes.size - 1) {
@@ -163,7 +164,7 @@ fun AmbientWaveform(
                             } else {
                                 (animatedLiveAmplitude * size.height * 0.8f).coerceAtLeast(4.dp.toPx())
                             }
-                        } else if (isPaused) {
+                        } else if (isPaused && !isMuted) {
                             rawHeight * breathingScale
                         } else {
                             rawHeight
@@ -172,14 +173,14 @@ fun AmbientWaveform(
                         val barProgress = index.toFloat() / (processedAmplitudes.size - 1)
                         val isActive = if (context == WaveformContext.Recording) true else barProgress <= animatedProgress
                         
-                        val color = if (isActive) {
-                            activeColor
-                        } else {
-                            inactiveColor.copy(alpha = 0.3f)
+                        val color = when {
+                            isMuted -> Color(0xFF8E8E93).copy(alpha = 0.45f) // Flat neutral baseline for muted audio
+                            isActive -> activeColor                          // Warm Gold for active played bars
+                            else -> inactiveColor.copy(alpha = 0.55f)        // High-contrast Warm Gold for unplayed bars
                         }
 
-                        // Draw subtle glow shadow for active bars
-                        if (isActive && !isStatic) {
+                        // Draw subtle glow shadow for active non-muted bars
+                        if (isActive && !isStatic && !isMuted) {
                             val alphaMult = if (context == WaveformContext.Recording) {
                                 // Fade out older bars in recording
                                 (index.toFloat() / processedAmplitudes.size).coerceIn(0.2f, 1f)

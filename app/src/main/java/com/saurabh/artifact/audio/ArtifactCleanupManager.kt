@@ -85,8 +85,8 @@ class ArtifactCleanupManager @Inject constructor(
     /**
      * Cleans up any stale temporary decrypted files in the cache directory and upload temp.
      */
-    fun cleanStaleTempFiles(cacheDir: File) {
-        managerScope.launch {
+    fun cleanStaleTempFiles(cacheDir: File): Job {
+        return managerScope.launch {
             try {
                 // Fetch all active tasks once to avoid repeated DB hits in the loop
                 val activeTasks = uploadTaskDao.get().getAllTasks().associateBy { it.draftId }

@@ -45,7 +45,8 @@ fun WaveformScrubber(
     isRedactionActive: Boolean = false,
     selectionStartProgress: Float = 0f,
     selectionEndProgress: Float = 0.5f,
-    onSelectionRangeChange: ((start: Float, end: Float) -> Unit)? = null
+    onSelectionRangeChange: ((start: Float, end: Float) -> Unit)? = null,
+    durationMs: Long = 0L
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(progress) }
@@ -67,7 +68,11 @@ fun WaveformScrubber(
         }
     }
 
-    val minRangeGap = 0.02f
+    val currentPositionMs = (currentProgress * durationMs).toLong().coerceAtLeast(0L)
+    val currentPositionText = com.saurabh.artifact.util.TimeUtils.formatDurationMillis(currentPositionMs, configuration)
+    val totalDurationText = com.saurabh.artifact.util.TimeUtils.formatDurationMillis(durationMs.coerceAtLeast(0L), configuration)
+
+    val minRangeGap = 0.005f // Allow flexible selection down to 0.5% duration
 
     Box(
         modifier = modifier
@@ -83,7 +88,7 @@ fun WaveformScrubber(
                 stateDescription = if (isRedactionActive) {
                     "${(selectionStartProgress * 100).toInt()}% to ${(selectionEndProgress * 100).toInt()}%"
                 } else {
-                    "${(currentProgress * 100).toInt()}%"
+                    "$currentPositionText of $totalDurationText"
                 }
                 setProgress { targetProgress ->
                     val coerced = targetProgress.coerceIn(0f, 1f)
@@ -103,10 +108,10 @@ fun WaveformScrubber(
                         val distToEnd = abs(tapFraction - selectionEndProgress)
 
                         if (distToStart <= distToEnd) {
-                            val newStart = tapFraction.coerceAtMost(selectionEndProgress - minRangeGap)
+                            val newStart = tapFraction.coerceIn(0f, selectionEndProgress - minRangeGap)
                             onSelectionRangeChange(newStart, selectionEndProgress)
                         } else {
-                            val newEnd = tapFraction.coerceAtLeast(selectionStartProgress + minRangeGap)
+                            val newEnd = tapFraction.coerceIn(selectionStartProgress + minRangeGap, 1f)
                             onSelectionRangeChange(selectionStartProgress, newEnd)
                         }
                     }
@@ -122,10 +127,19 @@ fun WaveformScrubber(
                 if (isRedactionActive && onSelectionRangeChange != null) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            val dragFraction = (offset.x / size.width).coerceIn(0f, 1f)
-                            val distToStart = abs(dragFraction - selectionStartProgress)
-                            val distToEnd = abs(dragFraction - selectionEndProgress)
-                            activeHandleIndex = if (distToStart <= distToEnd) 0 else 1
+                            val startPx = selectionStartProgress * size.width
+                            val endPx = selectionEndProgress * size.width
+                            val hitThresholdPx = 36.dp.toPx() // Generous 36dp touch target
+
+                            val distToStart = abs(offset.x - startPx)
+                            val distToEnd = abs(offset.x - endPx)
+
+                            activeHandleIndex = when {
+                                distToStart <= hitThresholdPx && distToStart <= distToEnd -> 0
+                                distToEnd <= hitThresholdPx -> 1
+                                distToStart <= distToEnd -> 0
+                                else -> 1
+                            }
                         },
                         onDragEnd = { activeHandleIndex = -1 },
                         onDragCancel = { activeHandleIndex = -1 },
@@ -172,26 +186,47 @@ fun WaveformScrubber(
                     val startX = selectionStartProgress * size.width
                     val endX = selectionEndProgress * size.width
 
-                    // Draw shaded selection area
+                    // Draw shaded selection area with top/bottom accent lines
                     drawRect(
-                        color = GoldAura400.copy(alpha = 0.25f),
+                        color = GoldAura400.copy(alpha = 0.35f),
                         topLeft = Offset(startX, 0f),
                         size = Size(endX - startX, size.height)
                     )
+                    drawRect(
+                        color = GoldAura400,
+                        topLeft = Offset(startX, 0f),
+                        size = Size(endX - startX, 2.dp.toPx())
+                    )
+                    drawRect(
+                        color = GoldAura400,
+                        topLeft = Offset(startX, size.height - 2.dp.toPx()),
+                        size = Size(endX - startX, 2.dp.toPx())
+                    )
 
-                    // Draw Start Handle
+                    // Draw Start Handle (Bright Gold Pill with dark core and outer glow)
+                    val handleRadius = 11.dp.toPx()
                     drawRect(
                         color = GoldAura400,
                         topLeft = Offset(startX - 1.5.dp.toPx(), 0f),
                         size = Size(3.dp.toPx(), size.height)
                     )
                     drawCircle(
+                        color = GoldAura400.copy(alpha = 0.3f),
+                        radius = handleRadius + 4.dp.toPx(),
+                        center = Offset(startX, size.height / 2f)
+                    )
+                    drawCircle(
                         color = GoldAura400,
-                        radius = 7.dp.toPx(),
+                        radius = handleRadius,
+                        center = Offset(startX, size.height / 2f)
+                    )
+                    drawCircle(
+                        color = Color(0xFF0F0F11),
+                        radius = 4.dp.toPx(),
                         center = Offset(startX, size.height / 2f)
                     )
 
-                    // Draw End Handle
+                    // Draw End Handle (Bright Warm Amber Pill with dark core and outer glow)
                     val endHandleColor = Color(0xFFFFB74D) // Warm Amber
                     drawRect(
                         color = endHandleColor,
@@ -199,8 +234,18 @@ fun WaveformScrubber(
                         size = Size(3.dp.toPx(), size.height)
                     )
                     drawCircle(
+                        color = endHandleColor.copy(alpha = 0.3f),
+                        radius = handleRadius + 4.dp.toPx(),
+                        center = Offset(endX, size.height / 2f)
+                    )
+                    drawCircle(
                         color = endHandleColor,
-                        radius = 7.dp.toPx(),
+                        radius = handleRadius,
+                        center = Offset(endX, size.height / 2f)
+                    )
+                    drawCircle(
+                        color = Color(0xFF0F0F11),
+                        radius = 4.dp.toPx(),
                         center = Offset(endX, size.height / 2f)
                     )
                 } else {

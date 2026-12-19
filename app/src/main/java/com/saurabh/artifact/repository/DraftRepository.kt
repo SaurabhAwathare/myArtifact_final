@@ -380,7 +380,8 @@ class DraftRepository @Inject constructor(
 
             // 1. Validate PCM Format Eligibility
             val rawPcmPath = draft.rawPcmPath
-            if (rawPcmPath == null || draft.mimeType != "audio/wav") {
+            val isWavPcm = rawPcmPath != null && (draft.mimeType == "audio/wav" || rawPcmPath.endsWith(".wav", ignoreCase = true))
+            if (!isWavPcm) {
                 return@withContext Result.failure(AppError.InvalidInput("Redaction is only supported for WAV PCM recordings"))
             }
 
@@ -406,6 +407,18 @@ class DraftRepository @Inject constructor(
                 return@withContext Result.failure(IllegalStateException("Cannot redact audio while active publishing is in progress"))
             }
 
+            // 2.5 Invalidate existing approval snapshot in DB BEFORE mutating audio on disk
+            val originalTranscriptJson = draft.unredactedTranscriptJson ?: draft.transcriptSegmentsJson
+            if (draft.approvalToken != null || draft.frozenAudioPath != null || draft.lifecycle == ArtifactLifecycle.READY_TO_PUBLISH) {
+                draftDao.get().updateRedactionResult(
+                    id = draftId,
+                    userId = userId,
+                    amplitudeData = draft.amplitudeData,
+                    transcriptJson = draft.transcriptSegmentsJson,
+                    unredactedTranscriptJson = originalTranscriptJson
+                )
+            }
+
             // 3. Mute PCM sample window using AudioRedactor
             val backupFile = File(rawPcmFile.parentFile ?: rawPcmFile.absoluteFile.parentFile, "${rawPcmFile.name}.bak")
             val muteResult = audioRedactor.muteRange(rawPcmFile, backupFile, startMs, endMs)
@@ -418,7 +431,6 @@ class DraftRepository @Inject constructor(
 
             // 5. Transcript Masking
             // Preserve original unredacted transcript on FIRST redaction; do not overwrite on subsequent mute operations
-            val originalTranscriptJson = draft.unredactedTranscriptJson ?: draft.transcriptSegmentsJson
             val updatedTranscriptJson = redactTranscriptSegments(draft.transcriptSegmentsJson, startMs, endMs)
 
             // 6. Delete outdated encrypted audio file

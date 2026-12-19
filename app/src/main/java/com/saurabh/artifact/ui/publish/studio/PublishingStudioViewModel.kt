@@ -261,7 +261,7 @@ class PublishingStudioViewModel @Inject constructor(
                 val progress = if (draft.durationMs > 0) (actualPosition.toFloat() / draft.durationMs).coerceIn(0f, 1f) else 0f
 
                 val hasBackup = draft.rawPcmPath?.let { File("${it}.bak").exists() } == true
-                val isEligible = draft.rawPcmPath != null && draft.mimeType == "audio/wav" && File(draft.rawPcmPath).exists()
+                val isEligible = draft.rawPcmPath != null && (draft.mimeType == "audio/wav" || draft.rawPcmPath.endsWith(".wav", ignoreCase = true)) && File(draft.rawPcmPath).exists()
 
                 StudioSessionState(
                     draftId = draft.id,
