@@ -432,6 +432,10 @@ interface DraftDao {
         _markReviewCompleteInternal(id, userId, draft.status, ArtifactLifecycle.METADATA_REQUIRED)
     }
 
+    /** User-scoped: Mark workflow review step completed without altering isListened or reviewProgress telemetry. */
+    @Query("UPDATE artifact_drafts SET reviewCompleted = 1, updatedAt = :timestamp WHERE id = :id AND userId = :userId")
+    suspend fun markReviewStepCompleted(id: String, userId: String, timestamp: Long = System.currentTimeMillis())
+
     /** User-scoped: Dismiss draft with ownership enforcement. */
     @Query("UPDATE artifact_drafts SET isDismissed = 1, updatedAt = :timestamp WHERE id = :id AND userId = :userId")
     suspend fun dismissDraft(id: String, userId: String, timestamp: Long = System.currentTimeMillis())

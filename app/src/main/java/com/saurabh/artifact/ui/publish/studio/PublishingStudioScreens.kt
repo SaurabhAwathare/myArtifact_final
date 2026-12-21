@@ -417,7 +417,7 @@ fun StudioBottomBar(
                         .fillMaxWidth()
                         .height(56.dp),
                     shape = CardShape,
-                    enabled = !state.isPublishing && state.reviewCompleted && state.titleCompleted && state.emotionCompleted,
+                    enabled = !state.isPublishing && state.titleCompleted && state.emotionCompleted,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ArtifactTheme.colors.goldAura,
                         contentColor = Obsidian950,
@@ -455,7 +455,7 @@ fun StudioBottomBar(
                         .height(56.dp),
                     shape = CardShape,
                     enabled = when (state.currentStep) {
-                        StudioStep.REVIEW -> state.reviewCompleted
+                        StudioStep.REVIEW -> true
                         StudioStep.DETAILS -> state.titleCompleted && state.emotionCompleted
                         StudioStep.PROCESSING,
                         StudioStep.PUBLISHING,
@@ -578,11 +578,11 @@ fun StudioReviewStep(
                         Icon(
                             imageVector = Icons.Rounded.Headphones,
                             contentDescription = null,
-                            tint = ArtifactTheme.colors.goldAura,
+                            tint = ArtifactTheme.colors.waveformActive,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "Listening Coverage",
+                            text = "Playback Progress",
                             style = ArtifactTheme.typography.titleSmall,
                             color = ArtifactTheme.colors.onSurfaceMain,
                             fontWeight = FontWeight.SemiBold
@@ -591,12 +591,12 @@ fun StudioReviewStep(
                     Text(
                         text = "${(state.coveragePercent * 100).toInt()}%",
                         style = ArtifactTheme.typography.titleLarge,
-                        color = if (state.coveragePercent >= 0.95f) TrustMoss else ArtifactTheme.colors.goldAura,
+                        color = if (state.coveragePercent >= 0.95f) TrustMoss else ArtifactTheme.colors.onSurfaceMain,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                // Coverage Bar with 95% requirement indicator
+                // Coverage Bar
                 val clampedCoverage = state.coveragePercent.coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
@@ -619,13 +619,13 @@ fun StudioReviewStep(
                             .clip(CircleShape)
                             .background(
                                 if (state.coveragePercent >= 0.95f) TrustMoss
-                                else ArtifactTheme.colors.goldAura
+                                else ArtifactTheme.colors.waveformActive
                             )
                     )
                 }
 
                 // Requirements feedback
-                if (state.reviewCompleted) {
+                if (state.coveragePercent >= 0.95f || state.reviewCompleted) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = TrustMoss.copy(alpha = 0.15f),
@@ -644,7 +644,7 @@ fun StudioReviewStep(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Review requirement met (95% reviewed).",
+                                text = "Review completed.",
                                 style = ArtifactTheme.typography.bodySmall,
                                 color = ArtifactTheme.colors.onSurfaceMain,
                                 fontWeight = FontWeight.Medium
@@ -653,7 +653,7 @@ fun StudioReviewStep(
                     }
                 } else {
                     Text(
-                        text = "Listen to at least 95% of your recording before publishing.",
+                        text = "Review and edit your recording, or tap Next to continue to Details.",
                         style = ArtifactTheme.typography.labelSmall,
                         color = ArtifactTheme.colors.onSurfaceMuted
                     )
@@ -718,6 +718,77 @@ fun StudioReviewStep(
                     }
                 }
 
+                // Zoom Control Bar (1x, 2x, 4x, 8x Zoom Levels)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Zoom Level",
+                        style = ArtifactTheme.typography.labelSmall,
+                        color = ArtifactTheme.colors.onSurfaceMuted
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.ExtraSmall),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.zoomOut() },
+                            enabled = state.zoomLevel > 1f,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ZoomOut,
+                                contentDescription = "Zoom Out",
+                                tint = if (state.zoomLevel > 1f) ArtifactTheme.colors.goldAura else Obsidian700,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Obsidian950,
+                            border = BorderStroke(1.dp, Obsidian700)
+                        ) {
+                            Text(
+                                text = "${state.zoomLevel.toInt()}x",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = ArtifactTheme.typography.labelSmall,
+                                color = ArtifactTheme.colors.goldAura,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { viewModel.zoomIn() },
+                            enabled = state.zoomLevel < 8f,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ZoomIn,
+                                contentDescription = "Zoom In",
+                                tint = if (state.zoomLevel < 8f) ArtifactTheme.colors.goldAura else Obsidian700,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        if (state.zoomLevel > 1f) {
+                            TextButton(
+                                onClick = { viewModel.resetZoom() },
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text(
+                                    text = "Overview",
+                                    style = ArtifactTheme.typography.labelSmall,
+                                    color = ArtifactTheme.colors.goldAura
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Interactive Waveform Element (Primary Player + Redaction Range Handles when active)
                 WaveformScrubber(
                     amplitudes = if (state.amplitudeData.isNotEmpty()) state.amplitudeData else List(100) { 0.2f },
@@ -725,6 +796,7 @@ fun StudioReviewStep(
                     isPaused = !state.isPlaying,
                     onSeek = { viewModel.seekTo(it) },
                     durationMs = state.durationMs,
+                    zoomLevel = state.zoomLevel,
                     isRedactionActive = state.isRedactionActive,
                     selectionStartProgress = state.redactionStartProgress,
                     selectionEndProgress = state.redactionEndProgress,
@@ -1151,17 +1223,18 @@ fun StudioApprovalStep(
                         color = ArtifactTheme.colors.onSurfaceMuted
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val isReviewed = state.reviewCompleted || state.coveragePercent >= 0.95f
                         Icon(
-                            imageVector = if (state.reviewCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
+                            imageVector = if (isReviewed) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
                             contentDescription = null,
-                            tint = if (state.reviewCompleted) TrustMoss else ArtifactTheme.colors.goldAura,
+                            tint = if (isReviewed) TrustMoss else ArtifactTheme.colors.onSurfaceMuted,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (state.reviewCompleted) "Verified" else "${(state.coveragePercent * 100).toInt()}% reviewed",
+                            text = if (isReviewed) "Reviewed" else if (state.coveragePercent > 0f) "${(state.coveragePercent * 100).toInt()}% reviewed" else "Optional",
                             style = ArtifactTheme.typography.bodyMedium,
-                            color = if (state.reviewCompleted) TrustMoss else ArtifactTheme.colors.goldAura,
+                            color = if (isReviewed) TrustMoss else ArtifactTheme.colors.onSurfaceMuted,
                             fontWeight = FontWeight.Medium
                         )
                     }

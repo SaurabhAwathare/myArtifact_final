@@ -286,6 +286,21 @@ class RecordingRepository @Inject constructor(
         }
     }
 
+    suspend fun markReviewStepCompleted(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        diagnosticLogger.debug(
+            DiagnosticCategory.DATABASE,
+            "MARK_REVIEW_STEP_COMPLETED",
+            mapOf(LogKeys.DRAFT_ID to id)
+        )
+        try {
+            val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
+            draftDao.get().markReviewStepCompleted(id, userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(AppError.from(e))
+        }
+    }
+
     suspend fun finalizeProcessing(id: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())

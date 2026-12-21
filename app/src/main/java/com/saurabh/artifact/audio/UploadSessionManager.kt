@@ -135,7 +135,7 @@ class PublishStateManager @Inject constructor(
                         }
                     }
 
-                    draft.lifecycle == ArtifactLifecycle.READY_TO_PUBLISH || syncStatus is SyncStatus.Queued ->
+                    (draft.lifecycle == ArtifactLifecycle.READY_TO_PUBLISH && syncStatus !is SyncStatus.LocalOnly) || syncStatus is SyncStatus.Queued ->
                         PublishState.Preparing(draftId = id, title = title, displayStatus = "Waiting to publish...")
                     
                     else -> null

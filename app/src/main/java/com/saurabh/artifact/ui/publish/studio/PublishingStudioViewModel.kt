@@ -101,6 +101,7 @@ data class StudioSessionState(
     val redactionError: String? = null,
     val hasRedactionBackup: Boolean = false,
     val isRedactionEligible: Boolean = false,
+    val zoomLevel: Float = 1f,
     
     // Publication State (Local UI)
     val isPublishing: Boolean = false,
@@ -288,6 +289,7 @@ class PublishingStudioViewModel @Inject constructor(
                     redactionError = redactionUi.redactionError,
                     hasRedactionBackup = hasBackup,
                     isRedactionEligible = isEligible,
+                    zoomLevel = redactionUi.zoomLevel,
                     isPublishing = ui.isPublishing,
                     isSubmitted = ui.isSubmitted,
                     isSuccess = draft.lifecycle == ArtifactLifecycle.PUBLISHED && (draft.status.publication is SyncStatus.Synced || draft.remoteArtifactId != null),
@@ -489,6 +491,9 @@ class PublishingStudioViewModel @Inject constructor(
             if (userId.isEmpty()) return
 
             viewModelScope.launch {
+                if (currentLifecycle == ArtifactLifecycle.REVIEW_REQUIRED) {
+                    recordingRepository.markReviewStepCompleted(draftId)
+                }
                 val result = recordingRepository.updateLifecycle(draftId, nextLifecycle)
                 if (result.isSuccess) {
                     // Once persistent state catches up, we can clear the override
@@ -733,6 +738,34 @@ class PublishingStudioViewModel @Inject constructor(
         }
     }
 
+    fun setZoomLevel(zoom: Float) {
+        _redactionUiState.update { it.copy(zoomLevel = zoom.coerceIn(1f, 8f)) }
+    }
+
+    fun zoomIn() {
+        val current = _redactionUiState.value.zoomLevel
+        val next = when {
+            current < 2f -> 2f
+            current < 4f -> 4f
+            else -> 8f
+        }
+        setZoomLevel(next)
+    }
+
+    fun zoomOut() {
+        val current = _redactionUiState.value.zoomLevel
+        val next = when {
+            current > 4f -> 4f
+            current > 2f -> 2f
+            else -> 1f
+        }
+        setZoomLevel(next)
+    }
+
+    fun resetZoom() {
+        setZoomLevel(1f)
+    }
+
     fun applyMuteRedaction() {
         val currentDraftId = _draftId.value ?: return
         val durationMs = sessionState.value.durationMs
@@ -822,7 +855,8 @@ data class RedactionUiState(
     val redactionStartProgress: Float = 0.2f,
     val redactionEndProgress: Float = 0.5f,
     val isRedacting: Boolean = false,
-    val redactionError: String? = null
+    val redactionError: String? = null,
+    val zoomLevel: Float = 1f
 )
 
 data class StudioUiState(

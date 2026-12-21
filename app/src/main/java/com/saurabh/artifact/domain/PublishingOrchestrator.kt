@@ -160,10 +160,10 @@ class PublishingOrchestrator @Inject constructor(
                 ?: return@withContext Result.failure(Exception("Draft not found after auto-approval"))
         }
         
-        // 0.1 Strict Validation: Review Required
-        if (draft.lifecycle != ArtifactLifecycle.READY_TO_PUBLISH) {
-            Log.e("PublishingOrchestrator", "Attempted to publish unreviewed draft via legacy route.")
-            return@withContext Result.failure(Exception("Review required before publishing."))
+        // 0.1 Strict Validation: Metadata & Approval Required
+        if (draft.lifecycle != ArtifactLifecycle.READY_TO_PUBLISH && draft.lifecycle != ArtifactLifecycle.METADATA_REQUIRED) {
+            Log.e("PublishingOrchestrator", "Attempted to publish draft in invalid lifecycle state: ${draft.lifecycle}")
+            return@withContext Result.failure(Exception("Metadata required before publishing."))
         }
 
         // 2. Transition to READY_TO_PUBLISH + SyncStatus.Queued or SyncStatus.WaitingForNetwork
