@@ -409,7 +409,7 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL_MIGRATIONS = arrayOf<Migration>(
+    val ALL_MIGRATIONS = arrayOf(
         MIGRATION_60_61,
         MIGRATION_61_62,
         MIGRATION_62_63,

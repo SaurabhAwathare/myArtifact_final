@@ -132,8 +132,8 @@ class ProfileViewModel @Inject constructor(
     val savedIds = savedArtifactManager.savedIds
 
     private val profileRoute = runCatching { savedStateHandle.toRoute<Profile>() }.getOrNull()
-    private val _targetUserId = savedStateHandle.getStateFlow<String?>("userId", profileRoute?.userId)
-    private val _targetPersonaId = savedStateHandle.getStateFlow<String?>("personaId", profileRoute?.personaId)
+    private val _targetUserId = savedStateHandle.getStateFlow("userId", profileRoute?.userId)
+    private val _targetPersonaId = savedStateHandle.getStateFlow("personaId", profileRoute?.personaId)
     
     private val _selectedTab = MutableStateFlow(ProfileTab.PUBLISHED)
     private val _logoutState = MutableStateFlow<LogoutState>(LogoutState.Idle)

@@ -499,12 +499,10 @@ class DatabaseEncryptionManager @Inject constructor(
      * Re-encrypts the existing passphrase with the current TINK Master Key.
      * Use this when TINK keys have rotated but the database passphrase itself is fine.
      */
-    fun refreshEncryptionMetadata(): Result<Unit> {
+    suspend fun refreshEncryptionMetadata(): Result<Unit> {
         return try {
             val currentPassphrase = getDatabasePassphrase()
-            runBlocking {
-                saveEncryptedPassphrase(currentPassphrase)
-            }
+            saveEncryptedPassphrase(currentPassphrase)
             diagnosticLogger.info(DiagnosticCategory.SECURITY, "DB_ENCRYPTION_METADATA_REFRESHED")
             Result.success(Unit)
         } catch (e: Exception) {

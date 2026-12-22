@@ -81,7 +81,7 @@ class RecommendationService @Inject constructor(
     }
 
     private fun sortByQuality(artifacts: List<Artifact>, config: RecommendationConfig): List<Artifact> {
-        return artifacts.sortedWith(compareByDescending<Artifact> {
+        return artifacts.sortedWith(compareByDescending {
             // 1. Recency Score (normalized by a week)
             // Range: ~1.0 per week
             val recency = it.createdAt.seconds.toFloat() / (7 * 24 * 3600)

@@ -1296,7 +1296,7 @@ class MainViewModel @Inject constructor(
         StartupMetrics.onAuthReady()
         viewModelScope.launch {
             val uid = authRepository.currentUserId
-            if (uid.isNullOrBlank()) return@launch
+            if (uid.isBlank()) return@launch
 
             val sessionId = try {
                 sessionManager.localSessionId.first() ?: "DEFAULT_SESSION"

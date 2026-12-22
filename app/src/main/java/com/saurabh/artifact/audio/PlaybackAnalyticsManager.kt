@@ -1,8 +1,5 @@
 package com.saurabh.artifact.audio
 
-import android.os.Bundle
-import android.util.Log
-// import com.google.firebase.analytics.FirebaseAnalytics
 import com.saurabh.artifact.model.Artifact
 import com.saurabh.artifact.model.PlayableArtifact
 import javax.inject.Inject

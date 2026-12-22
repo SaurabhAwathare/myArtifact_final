@@ -1,6 +1,5 @@
 package com.saurabh.artifact.repository
 
-import com.google.firebase.auth.FirebaseAuth
 import com.saurabh.artifact.di.ApplicationScope
 import com.saurabh.artifact.data.local.ArtifactEngagement
 import com.saurabh.artifact.data.local.EngagementDao
@@ -21,7 +20,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import java.util.BitSet
 import javax.inject.Inject

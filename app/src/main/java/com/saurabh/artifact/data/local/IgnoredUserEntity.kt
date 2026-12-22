@@ -1,7 +1,6 @@
 package com.saurabh.artifact.data.local
 
 import androidx.room.Entity
-import androidx.room.PrimaryKey
 
 /**
  * Represents a Presence (User) that the current user has chosen to privately ignore.

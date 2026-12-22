@@ -23,6 +23,7 @@ import com.saurabh.artifact.diagnostics.LogKeys
 import com.saurabh.artifact.util.CommentPromptBank
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -148,7 +149,7 @@ class CommentViewModel @Inject constructor(
         }
 
         if (!forceRefresh && id == artifactId && sessionUid == currentUid) {
-            android.util.Log.d("CommentVM", "initialize: skipping (id and session same)")
+            Log.d("CommentVM", "initialize: skipping (id and session same)")
             return
         }
         
@@ -163,7 +164,7 @@ class CommentViewModel @Inject constructor(
     private fun checkOwnershipAndInitialize() {
         viewModelScope.launch {
             isOwner = ownershipAuthority.isCurrentUserOwner(artifactId)
-            android.util.Log.d("COMMENT_TRACE", "Ownership check: artifactId=$artifactId, isOwner=$isOwner")
+            Log.d("COMMENT_TRACE", "Ownership check: artifactId=$artifactId, isOwner=$isOwner")
             
             // Ensure unlock state reflects ownership immediately
             if (isOwner) {
@@ -182,10 +183,10 @@ class CommentViewModel @Inject constructor(
     private fun observeUnlockStatus() {
         if (artifactId.isEmpty()) return
 
-        android.util.Log.d("COMMENT_TRACE", "Cancelling unlock observation for artifactId=$artifactId")
+        Log.d("COMMENT_TRACE", "Cancelling unlock observation for artifactId=$artifactId")
         unlockObservationJob?.cancel()
 
-        android.util.Log.d("COMMENT_TRACE", "Starting unlock observation for artifactId=$artifactId")
+        Log.d("COMMENT_TRACE", "Starting unlock observation for artifactId=$artifactId")
         unlockObservationJob = viewModelScope.launch {
             engagementRepository.observeEngagementEvidence(artifactId)
                 .catch { e ->
@@ -199,12 +200,12 @@ class CommentViewModel @Inject constructor(
                 }
                 .collectLatest { evidence ->
                     val newState = deriveUnlockState(evidence)
-                    android.util.Log.d("COMMENT_TRACE", "Unlock state update: artifactId=$artifactId, newState=$newState")
+                    Log.d("COMMENT_TRACE", "Unlock state update: artifactId=$artifactId, newState=$newState")
                     _uiState.update { it.copy(unlockState = newState) }
 
                     if (newState == CommentUnlockState.VERIFYING) {
                         // Phase 8: Reliability - Implement timeout for backend verification
-                        delay(30_000) // 30 second timeout
+                        delay(30_000.milliseconds) // 30 second timeout
 
                         if (_uiState.value.unlockState == CommentUnlockState.VERIFYING) {
                             diagnosticLogger.warn(
@@ -397,7 +398,7 @@ class CommentViewModel @Inject constructor(
      * Loads the first page of comments.
      */
     fun loadInitialComments() {
-        android.util.Log.d("CommentVM", "loadInitialComments: artifactId=$artifactId, thread=${Thread.currentThread().name}")
+        Log.d("CommentVM", "loadInitialComments: artifactId=$artifactId, thread=${Thread.currentThread().name}")
         if (artifactId.isEmpty()) return
 
         loadJob?.cancel()
@@ -413,7 +414,7 @@ class CommentViewModel @Inject constructor(
                         return@launch
                     }
 
-                    android.util.Log.d("CommentVM", "loadInitialComments success: count=${paginatedComments.comments.size}, artifactId=$artifactId")
+                    Log.d("CommentVM", "loadInitialComments success: count=${paginatedComments.comments.size}, artifactId=$artifactId")
                     lastVisibleCursor = paginatedComments.lastVisible
                     _uiState.update { 
                         it.copy(
@@ -441,7 +442,7 @@ class CommentViewModel @Inject constructor(
      * Loads the next page of comments for pagination.
      */
     fun loadNextPage() {
-        android.util.Log.d("CommentVM", "loadNextPage: artifactId=$artifactId, hasMore=${_uiState.value.hasMorePages}")
+        Log.d("CommentVM", "loadNextPage: artifactId=$artifactId, hasMore=${_uiState.value.hasMorePages}")
         if (artifactId.isEmpty() || 
             !_uiState.value.hasMorePages || 
             _uiState.value.isLoadingNextPage || 
@@ -456,7 +457,7 @@ class CommentViewModel @Inject constructor(
                 .onSuccess { paginatedComments ->
                     if (currentUid != requestUid) return@launch
 
-                    android.util.Log.d("CommentVM", "loadNextPage success: count=${paginatedComments.comments.size}, artifactId=$artifactId")
+                    Log.d("CommentVM", "loadNextPage success: count=${paginatedComments.comments.size}, artifactId=$artifactId")
                     lastVisibleCursor = paginatedComments.lastVisible
                     _uiState.update { 
                         it.copy(
@@ -484,7 +485,7 @@ class CommentViewModel @Inject constructor(
      * Refreshes the comment list from the beginning.
      */
     fun refreshComments() {
-        android.util.Log.d("CommentVM", "refreshComments: artifactId=$artifactId")
+        Log.d("CommentVM", "refreshComments: artifactId=$artifactId")
         if (artifactId.isEmpty()) return
 
         viewModelScope.launch {
@@ -495,7 +496,7 @@ class CommentViewModel @Inject constructor(
                 .onSuccess { paginatedComments ->
                     if (currentUid != requestUid) return@launch
 
-                    android.util.Log.d("CommentVM", "refreshComments success: count=${paginatedComments.comments.size}, artifactId=$artifactId")
+                    Log.d("CommentVM", "refreshComments success: count=${paginatedComments.comments.size}, artifactId=$artifactId")
                     lastVisibleCursor = paginatedComments.lastVisible
                     _uiState.update { 
                         it.copy(
@@ -525,7 +526,7 @@ class CommentViewModel @Inject constructor(
      * @param text The comment text to submit.
      */
     fun submitComment(text: String) {
-        android.util.Log.d("CommentVM", "submitComment: text=$text, artifactId=$artifactId")
+        Log.d("CommentVM", "submitComment: text=$text, artifactId=$artifactId")
         if (artifactId.isEmpty()) return
 
         var admitted = false

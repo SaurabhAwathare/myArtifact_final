@@ -1,6 +1,5 @@
 package com.saurabh.artifact.repository
 
-import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot

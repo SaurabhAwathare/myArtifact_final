@@ -5,7 +5,6 @@ import com.saurabh.artifact.model.DraftManifest
 import com.saurabh.artifact.model.Emotion
 import com.saurabh.artifact.util.EncryptedStorageManager
 import com.saurabh.artifact.util.StorageManager
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import javax.inject.Inject
@@ -19,11 +18,6 @@ class LocalDraftManager @Inject constructor(
     fun createDraftFile(draftId: String, extension: String = "m4a"): File {
         val dir = storageManager.getDraftDirectory(draftId)
         return File(dir, "audio.$extension")
-    }
-
-    fun createTranscriptFile(draftId: String): File {
-        val dir = storageManager.getDraftDirectory(draftId)
-        return File(dir, "transcript.txt")
     }
 
     private fun getManifestFile(draftId: String): File {

@@ -1,7 +1,6 @@
 package com.saurabh.artifact.ui.util
 
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -24,4 +23,4 @@ object BottomOverlayConstants {
  * Used to adjust the positioning of transient feedback (Snackbars) and other 
  * bottom-aligned UI elements like FABs.
  */
-val LocalBottomOverlayOffset = compositionLocalOf<Dp> { 0.dp }
+val LocalBottomOverlayOffset = compositionLocalOf { 0.dp }

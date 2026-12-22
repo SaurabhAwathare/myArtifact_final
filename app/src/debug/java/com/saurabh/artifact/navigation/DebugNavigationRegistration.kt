@@ -4,8 +4,6 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import com.saurabh.artifact.ui.debug.DebugMenuScreen
-import com.saurabh.artifact.navigation.DebugMenu
-import com.saurabh.artifact.navigation.Moderation
 
 /**
  * Registers debug-only routes.

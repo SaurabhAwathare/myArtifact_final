@@ -3,7 +3,6 @@ package com.saurabh.artifact.diagnostics
 import android.util.Log
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.saurabh.artifact.BuildConfig
-import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 

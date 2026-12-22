@@ -3,7 +3,6 @@ package com.saurabh.artifact.repository
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Blob
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.saurabh.artifact.domain.review.EngagementEvidence
 import com.saurabh.artifact.domain.review.EngagementState
 import com.saurabh.artifact.domain.review.UnlockStatus

@@ -40,7 +40,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
@@ -48,6 +47,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -120,7 +120,7 @@ class LogoutCoordinator @Inject constructor(
         
         val sessionId = sessionInstanceId
             ?: try {
-                withTimeoutOrNull(200) { sessionManager.localSessionId.first() }
+                withTimeoutOrNull(200.milliseconds) { sessionManager.localSessionId.first() }
             } catch (_: Exception) {
                 null
             }
@@ -605,7 +605,7 @@ class LogoutCoordinator @Inject constructor(
         val currentFirebaseUid = (authRepository.currentUser.value as? FirebaseUser)?.uid
             ?: authRepository.currentUserId.ifEmpty { null }
         val currentLocalSessionId = try {
-            withTimeoutOrNull(200) { sessionManager.localSessionId.first() }
+            withTimeoutOrNull(200.milliseconds) { sessionManager.localSessionId.first() }
         } catch (_: Exception) {
             null
         }
@@ -696,7 +696,7 @@ class LogoutCoordinator @Inject constructor(
                 sessionInstanceId = key.sessionInstanceId,
                 getLocalSessionId = {
                     try {
-                        withTimeoutOrNull(200) { sessionManager.localSessionId.first() }
+                        withTimeoutOrNull(200.milliseconds) { sessionManager.localSessionId.first() }
                     } catch (_: Exception) {
                         null
                     }
@@ -865,7 +865,7 @@ class LogoutCoordinator @Inject constructor(
 
         // 4e. Cancel user-scoped background workers
         try {
-            withTimeoutOrNull(1000) {
+            withTimeoutOrNull(1000.milliseconds) {
                 workManager.cancelAllWorkByTag(SessionConstants.TAG_USER_SESSION_WORK).result.await()
             }
         } catch (e: CancellationException) {

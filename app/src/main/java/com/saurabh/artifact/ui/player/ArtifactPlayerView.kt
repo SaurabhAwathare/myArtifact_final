@@ -8,7 +8,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SnackbarDuration
@@ -126,11 +125,11 @@ fun ArtifactPlayerView(
         // 1. FULLSCREEN IMMERSIVE PLAYER
         AnimatedVisibility(
             visible = uiState.playerMode == PlayerMode.FULLSCREEN,
-            enter = androidx.compose.animation.slideInVertically(
+            enter = slideInVertically(
                 initialOffsetY = { it }, 
                 animationSpec = tween(MotionTokens.DURATION_LONG)
             ),
-            exit = androidx.compose.animation.slideOutVertically(
+            exit = slideOutVertically(
                 targetOffsetY = { it }, 
                 animationSpec = tween(MotionTokens.DURATION_LONG)
             ),

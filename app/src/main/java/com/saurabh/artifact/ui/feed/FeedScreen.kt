@@ -53,11 +53,9 @@ import com.saurabh.artifact.ui.theme.Spacing
 import com.saurabh.artifact.ui.components.recording.AuraDock
 import com.saurabh.artifact.ui.components.AppSnackbarHost
 import com.saurabh.artifact.data.local.RecordingStatus
-import com.saurabh.artifact.ui.util.LocalBottomOverlayOffset
 import com.saurabh.artifact.startup.StartupStage
 import com.saurabh.artifact.startup.StartupMetrics
 import com.saurabh.artifact.ui.components.PetalChip
-import com.saurabh.artifact.ui.components.QuietTab
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
 import com.saurabh.artifact.ui.components.ArtifactAvatar
 import com.saurabh.artifact.ui.theme.ArtifactTheme
@@ -407,14 +405,13 @@ internal fun FeedContent(
     committedEmotion: String? = null,
     recordingStatus: RecordingStatus = RecordingStatus.IDLE
 ) {
-    val currentArtifacts = artifacts
-    val refreshState = currentArtifacts.loadState.refresh
+    val refreshState = artifacts.loadState.refresh
 
     val isTransitioning = selectedEmotion != committedEmotion
     val isRestorationPending = (refreshState as? LoadState.Error)?.error is com.saurabh.artifact.model.AppError.SuppressionRestorationPendingException
-    val isInitialLoading = (refreshState is LoadState.Loading || isRestorationPending) && currentArtifacts.itemCount == 0
-    val isError = (refreshState is LoadState.Error && !isRestorationPending) && currentArtifacts.itemCount == 0
-    val isEmpty = !isTransitioning && refreshState !is LoadState.Loading && !isRestorationPending && currentArtifacts.itemCount == 0
+    val isInitialLoading = (refreshState is LoadState.Loading || isRestorationPending) && artifacts.itemCount == 0
+    val isError = (refreshState is LoadState.Error && !isRestorationPending) && artifacts.itemCount == 0
+    val isEmpty = !isTransitioning && refreshState !is LoadState.Loading && !isRestorationPending && artifacts.itemCount == 0
     val showOverlay = isInitialLoading || isError || isEmpty
 
     val feedErrorClassification by produceState<FeedErrorClassification?>(
@@ -452,10 +449,10 @@ internal fun FeedContent(
             }
 
             items(
-                count = currentArtifacts.itemCount,
-                key = currentArtifacts.itemKey { it.id }
+                count = artifacts.itemCount,
+                key = artifacts.itemKey { it.id }
             ) { index ->
-                val item = currentArtifacts[index]
+                val item = artifacts[index]
                 when (item) {
                     is FeedDisplayItem.ArtifactItem -> {
                         ArtifactItem(
@@ -474,11 +471,11 @@ internal fun FeedContent(
                 }
             }
 
-            if (currentArtifacts.loadState.append is LoadState.Loading) {
+            if (artifacts.loadState.append is LoadState.Loading) {
                 item(key = "loading_indicator") { LoadingIndicator() }
             }
 
-            if (currentArtifacts.itemCount > 0) {
+            if (artifacts.itemCount > 0) {
                 item(key = "drawn_signal") {
                     val context = LocalContext.current
                     LaunchedEffect(Unit) {
@@ -503,7 +500,7 @@ internal fun FeedContent(
                         FeedErrorState(
                             onRetry = {
                                 viewModel.refreshFeed()
-                                currentArtifacts.retry()
+                                artifacts.retry()
                             },
                             classification = feedErrorClassification,
                             modifier = Modifier.fillMaxSize()

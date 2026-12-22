@@ -14,7 +14,7 @@ import javax.inject.Inject
 data class ProfileData(
     val userProfile: User?,
     val publishedArtifacts: List<Artifact>,
-    val lastArtifactDocument: com.google.firebase.firestore.DocumentSnapshot?,
+    val lastArtifactDocument: DocumentSnapshot?,
     val cloudDrafts: List<Artifact>,
     val localDrafts: List<ArtifactDraftEntity>,
     val isResonating: Boolean,

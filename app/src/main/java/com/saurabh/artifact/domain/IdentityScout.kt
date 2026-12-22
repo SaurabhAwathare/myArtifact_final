@@ -319,14 +319,6 @@ class IdentityScout @Inject constructor(
     }
 
     /**
-     * Detects phonetic similarity using the Metaphone algorithm.
-     * This catches names that sound similar even if spelled differently.
-     */
-    fun isPhoneticallySimilar(a: String, b: String): Boolean {
-        return isWordPhoneticallySimilar(a, b)
-    }
-
-    /**
      * Simplified Metaphone algorithm for phonetic name matching.
      */
     fun metaphone(input: String): String {

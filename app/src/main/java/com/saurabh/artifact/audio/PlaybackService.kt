@@ -50,8 +50,8 @@ import kotlinx.coroutines.launch
 @AndroidEntryPoint
 class PlaybackService : MediaSessionService() {
 
-    @Inject lateinit var playableArtifactRepository: dagger.Lazy<PlayableArtifactRepository>
-    @Inject lateinit var engagementRepository: dagger.Lazy<EngagementRepository>
+    @Inject lateinit var playableArtifactRepository: Lazy<PlayableArtifactRepository>
+    @Inject lateinit var engagementRepository: Lazy<EngagementRepository>
     @Inject lateinit var userRepository: Lazy<UserRepository>
     @Inject lateinit var settingsDataStore: PlaybackSettingsDataStore
     @Inject lateinit var playbackSessionManager: Lazy<PlaybackSessionManager>

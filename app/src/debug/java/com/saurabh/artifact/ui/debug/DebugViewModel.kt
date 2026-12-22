@@ -27,7 +27,7 @@ class DebugViewModel @Inject constructor(
     private val debugRepository: DebugRepository,
     private val profileAuditTool: com.saurabh.artifact.domain.auth.ProfileAuditTool,
     authRepository: AuthRepository,
-    uploadGuard: com.saurabh.artifact.security.UploadGuard
+    uploadGuard: UploadGuard
 ) : ViewModel() {
 
     val uiState: StateFlow<DebugUiState> = combine(

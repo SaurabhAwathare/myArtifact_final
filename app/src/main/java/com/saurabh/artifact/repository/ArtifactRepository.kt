@@ -32,22 +32,12 @@ import com.saurabh.artifact.model.EvidenceRevealResponse
 import com.saurabh.artifact.model.AuthorSnapshot
 import com.saurabh.artifact.model.SigilConfig
 import com.saurabh.artifact.model.Emotion
-import com.saurabh.artifact.model.FeedbackType
-import com.saurabh.artifact.model.ModerationMetadata
-import com.saurabh.artifact.model.ModerationStatus
-import com.saurabh.artifact.model.PromptCategory
-import com.saurabh.artifact.model.ReactionVisibilityMode
 import com.saurabh.artifact.model.ReflectionPrompt
 import com.saurabh.artifact.model.ReportReason
-import com.saurabh.artifact.model.ReportStatus
 import com.saurabh.artifact.model.TranscriptSegment
 import com.saurabh.artifact.model.UserReport
-import com.saurabh.artifact.model.Visibility
 import com.saurabh.artifact.domain.prompt.ReflectionPromptManager
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.LogKeys
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -55,7 +45,6 @@ import com.saurabh.artifact.audio.LocalDraftManager
 import com.saurabh.artifact.util.CoroutineExceptionHandlerUtils
 import com.saurabh.artifact.util.EmotionCategoryMapper
 import com.saurabh.artifact.util.NetworkUtils
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,24 +53,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import java.io.File
-import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.math.pow
-import kotlin.time.Duration.Companion.milliseconds
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.FirebaseFunctionsException
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @Suppress("SameParameterValue")

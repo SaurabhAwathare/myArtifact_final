@@ -33,7 +33,7 @@ class DraftListViewModel @Inject constructor(
     private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
 ) : ViewModel() {
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @OptIn(ExperimentalCoroutinesApi::class)
     val drafts: StateFlow<List<DraftWithUpload>> = authRepository.currentUser
         .flatMapLatest { user ->
             if (user != null) {
@@ -44,7 +44,7 @@ class DraftListViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @OptIn(ExperimentalCoroutinesApi::class)
     val publishingDrafts: StateFlow<List<DraftWithUpload>> = authRepository.currentUser
         .flatMapLatest { user ->
             if (user != null) {

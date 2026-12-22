@@ -206,7 +206,7 @@ class StartupCoordinator @Inject constructor(
                 awaitComponent(component)
             }
             ArtifactLogger.d(DiagnosticCategory.STARTUP, "READINESS_CONFIRMED", mapOf("component" to component.name))
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        } catch (e: TimeoutCancellationException) {
             ArtifactLogger.e(DiagnosticCategory.STARTUP, "READINESS_TIMEOUT", mapOf("component" to component.name))
             // We proceed anyway to avoid permanent splash screen
         }
@@ -435,9 +435,9 @@ class StartupCoordinator @Inject constructor(
                     // PHASE 4: Late Post-UI (Execution outside global timeout safety net)
                     initializePostUI()
                     
-                    val totalDuration = com.saurabh.artifact.util.StartupTracer.getElapsed()
-                    com.saurabh.artifact.diagnostics.ArtifactLogger.i(
-                        com.saurabh.artifact.diagnostics.DiagnosticCategory.STARTUP, 
+                    val totalDuration = StartupTracer.getElapsed()
+                    ArtifactLogger.i(
+                        DiagnosticCategory.STARTUP, 
                         "STARTUP_SUCCESS", 
                         mapOf("totalDuration" to totalDuration)
                     )
@@ -539,7 +539,7 @@ class StartupCoordinator @Inject constructor(
         val hasResumed = AtomicBoolean(false)
         try {
             withTimeout(PROVIDER_INSTALLER_TIMEOUT) {
-                suspendCancellableCoroutine<Unit> { continuation ->
+                suspendCancellableCoroutine { continuation ->
                     ProviderInstaller.installIfNeededAsync(context, object : ProviderInstaller.ProviderInstallListener {
                         override fun onProviderInstalled() {
                             ArtifactLogger.d(DiagnosticCategory.STARTUP, "SECURITY_PROVIDER_READY")

@@ -21,7 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 @Singleton
 class PublishingOrchestrator @Inject constructor(
@@ -116,21 +116,20 @@ class PublishingOrchestrator @Inject constructor(
             Log.i("PublishingOrchestrator", "Audio processing in progress. Awaiting completion before upload...")
             ensureProcessingActive(draftId)
 
-            val processingResult: Result<ArtifactDraftEntity> = withTimeoutOrNull(30000L) {
+            val processingResult: Result<ArtifactDraftEntity> = withTimeoutOrNull(30000.milliseconds) {
                 draftRepository.observeDrafts()
-                    .map { list -> list.find { it.id == draftId } }
-                    .filterNotNull()
+                    .mapNotNull { list -> list.find { it.id == draftId } }
                     .mapNotNull { updated ->
                         when (updated.status.processing) {
                             is ProcessingStatus.Active -> null
-                            is ProcessingStatus.Failed -> Result.failure<ArtifactDraftEntity>(
+                            is ProcessingStatus.Failed -> Result.failure(
                                 Exception("Audio processing failed. Please try again.")
                             )
                             is ProcessingStatus.Idle -> {
                                 if (updated.isEncrypted) {
                                     Result.success(updated)
                                 } else {
-                                    Result.failure<ArtifactDraftEntity>(
+                                    Result.failure(
                                         Exception("Required audio processing/encryption is incomplete or unavailable.")
                                     )
                                 }

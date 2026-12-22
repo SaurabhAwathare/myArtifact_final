@@ -19,7 +19,6 @@ import com.saurabh.artifact.repository.UserRepository
 import com.saurabh.artifact.security.UploadGuard
 import com.saurabh.artifact.data.local.UploadOwner
 import com.saurabh.artifact.domain.prompt.ReflectionPromptManager
-import com.saurabh.artifact.model.AuthorSnapshot
 import com.saurabh.artifact.util.NetworkUtils
 import dagger.Lazy
 import kotlinx.coroutines.CancellationException

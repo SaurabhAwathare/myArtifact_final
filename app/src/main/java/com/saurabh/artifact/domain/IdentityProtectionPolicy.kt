@@ -1,7 +1,6 @@
 package com.saurabh.artifact.domain
 
 import com.google.firebase.Timestamp
-import com.saurabh.artifact.model.User
 import java.util.Calendar
 import javax.inject.Inject
 import javax.inject.Singleton

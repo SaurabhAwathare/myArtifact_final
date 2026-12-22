@@ -12,6 +12,7 @@ import com.saurabh.artifact.data.local.RecordingStatus
 import com.saurabh.artifact.util.StorageManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -56,7 +57,7 @@ class PreRecordingViewModel @Inject constructor(
             val low = available < StorageManager.LOW_STORAGE_THRESHOLD_MB
             val critical = !storageManager.isStorageAvailable()
             emit(StorageCheck(isLow = low, isCritical = critical))
-            delay(5000)
+            delay(5000.milliseconds)
         }
     }
 

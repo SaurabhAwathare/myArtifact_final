@@ -217,15 +217,4 @@ class DraftToArtifactMapper @Inject constructor() {
             "file://$path"
         }
     }
-
-    /**
-     * Clears caches. Should be called when drafts are deleted or the user logs out.
-     */
-    fun invalidateCache(draftId: String) {
-        artifactCache.remove(draftId)
-        // Note: Transcript cache uses content hash, so we might keep some orphan segments 
-        // but it's keyed by draftId too so we can filter if needed.
-        val keysToRemove = transcriptCache.keys().asSequence().filter { it.draftId == draftId }.toList()
-        keysToRemove.forEach { transcriptCache.remove(it) }
-    }
 }

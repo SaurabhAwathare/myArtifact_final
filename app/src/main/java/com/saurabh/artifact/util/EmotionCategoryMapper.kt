@@ -22,14 +22,4 @@ object EmotionCategoryMapper {
             listOf(uiCategory)
         }
     }
-
-    /**
-     * Determines which UI category a specific internal emotion belongs to.
-     */
-    fun getCategoryForEmotion(internalEmotion: String): String {
-        val matchedEmotion = Emotion.entries.find { 
-            it.label.equals(internalEmotion, ignoreCase = true) || it.name.equals(internalEmotion, ignoreCase = true) 
-        }
-        return matchedEmotion?.label ?: internalEmotion
-    }
 }

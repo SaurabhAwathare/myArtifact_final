@@ -100,7 +100,7 @@ sealed class AppError : Exception() {
             is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException -> ReauthenticationRequired()
             is com.google.firebase.auth.FirebaseAuthInvalidUserException -> Unauthenticated("Session invalid: ${e.errorCode}")
             is com.google.firebase.FirebaseNetworkException -> NetworkFailure()
-            is com.google.firebase.firestore.FirebaseFirestoreException -> {
+            is FirebaseFirestoreException -> {
                 when (e.code) {
                     FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
                         val msg = if (BuildConfig.DEBUG) {

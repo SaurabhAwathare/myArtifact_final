@@ -2,7 +2,6 @@ package com.saurabh.artifact.data.remote.model
 
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.Exclude
-import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 import com.saurabh.artifact.model.AuthorSnapshot
 

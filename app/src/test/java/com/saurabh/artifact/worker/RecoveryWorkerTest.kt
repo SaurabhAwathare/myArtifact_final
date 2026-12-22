@@ -111,7 +111,7 @@ class RecoveryWorkerTest {
         val result = worker.doWork()
 
         assert(result is ListenableWorker.Result.Success)
-        verify(exactly = 1) { encryptionManager.refreshEncryptionMetadata() }
+        coVerify(exactly = 1) { encryptionManager.refreshEncryptionMetadata() }
         coVerify(exactly = 1) { startupCoordinator.emitReadiness(StartupComponent.FILESYSTEM_DISCOVERY) }
     }
 

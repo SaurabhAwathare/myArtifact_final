@@ -44,15 +44,7 @@ data class User(
     val identityMetadata: IdentityMetadata = IdentityMetadata(),
     val schemaVersion: Int = 2,
     val avatarConfig: AvatarConfiguration? = null
-) {
-    /**
-     * Derives the user's current dominant emotion based on interaction history.
-     */
-    fun deriveDominantEmotion(privateSettings: UserPrivateSettings? = null): String? {
-        val prefs = privateSettings?.emotionPreferences ?: emptyMap()
-        return prefs.maxByOrNull { it.value }?.key
-    }
-}
+)
 
 /**
  * Metadata tracking identity changes for abuse prevention and privacy protection.

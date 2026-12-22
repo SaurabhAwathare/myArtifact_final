@@ -72,11 +72,11 @@ class ReactionRepository @Inject constructor(
         }
 
         try {
-            val pending = com.saurabh.artifact.data.local.PendingInteractionEntity(
+            val pending = PendingInteractionEntity(
                 userId = userId,
                 artifactId = artifactId,
-                interactionType = com.saurabh.artifact.data.local.InteractionType.REACTION,
-                action = com.saurabh.artifact.data.local.InteractionAction.ADD,
+                interactionType = InteractionType.REACTION,
+                action = InteractionAction.ADD,
                 metadata = type.id
             )
             pendingInteractionDao.get().replacePendingInteraction(pending)
@@ -108,14 +108,14 @@ class ReactionRepository @Inject constructor(
         userId: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val pending = com.saurabh.artifact.data.local.PendingInteractionEntity(
+            val pending = PendingInteractionEntity(
                 userId = userId,
                 artifactId = artifactId,
-                interactionType = com.saurabh.artifact.data.local.InteractionType.REACTION,
-                action = com.saurabh.artifact.data.local.InteractionAction.REMOVE
+                interactionType = InteractionType.REACTION,
+                action = InteractionAction.REMOVE
             )
             pendingInteractionDao.get().replacePendingInteraction(pending)
-            com.saurabh.artifact.worker.InteractionSyncWorker.enqueue(context)
+            InteractionSyncWorker.enqueue(context)
             
             ArtifactLogger.i(
                 DiagnosticCategory.RESONANCE, 
@@ -312,11 +312,11 @@ class ReactionRepository @Inject constructor(
             }
 
             // 1. Record pending interaction for sync atomically
-            val pending = com.saurabh.artifact.data.local.PendingInteractionEntity(
+            val pending = PendingInteractionEntity(
                 userId = userId,
                 artifactId = artifactId,
-                interactionType = com.saurabh.artifact.data.local.InteractionType.REACTION,
-                action = if (willAdd) com.saurabh.artifact.data.local.InteractionAction.ADD else com.saurabh.artifact.data.local.InteractionAction.REMOVE,
+                interactionType = InteractionType.REACTION,
+                action = if (willAdd) InteractionAction.ADD else InteractionAction.REMOVE,
                 metadata = type.id
             )
             

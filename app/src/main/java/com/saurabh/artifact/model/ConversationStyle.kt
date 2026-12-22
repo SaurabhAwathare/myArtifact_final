@@ -21,28 +21,24 @@ import kotlinx.serialization.Serializable
             "🤔",
             EnergyLevel.LOW
         ),
-        @Suppress("unused")
         RANT(
             "Rant",
             "Raw emotional venting and unfiltered expression.",
             "🔥",
             EnergyLevel.HIGH
         ),
-        @Suppress("unused")
         FUNNY(
             "Funny",
             "A humorous or lighthearted experience.",
             "😂",
             EnergyLevel.HIGH
         ),
-        @Suppress("unused")
         CHAOTIC(
             "Chaotic",
             "High energy, rapid shifts, and raw emotional movement.",
             "🌀",
             EnergyLevel.HIGH
         ),
-        @Suppress("unused")
         LATE_NIGHT(
             "Late Night Musings",
             "Calm, quiet monologue, often recorded in solitude.",

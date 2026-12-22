@@ -26,13 +26,10 @@ import com.saurabh.artifact.data.local.UserDao
 import com.saurabh.artifact.data.local.UserLocalEntity
 import android.content.Context
 import com.google.firebase.auth.FirebaseUser
-import com.saurabh.artifact.worker.IdentitySyncWorker
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
-import kotlinx.coroutines.flow.firstOrNull
 import com.saurabh.artifact.diagnostics.LogKeys
-import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.serialization.decodeFromString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -206,8 +203,6 @@ open class UserRepository @Inject constructor(
             val isWithinWindow = identityProtectionPolicy.isWithinWindow(user.identityMetadata.lastIdentityChangeAt)
             val newCount = if (isWithinWindow) user.identityMetadata.identityChangeCount30Days + 1 else 1
 
-            val normalizedCandidateName = normalizedUsername
-            val candidateName = trimmedUsername
             val normalizedOldName = rawOldName.lowercase().trim()
 
             var oldDocExists = false
@@ -226,9 +221,9 @@ open class UserRepository @Inject constructor(
 
             var candDocExists = false
             var candDocStatus = "NON_EXISTENT"
-            if (normalizedCandidateName.isNotBlank()) {
+            if (normalizedUsername.isNotBlank()) {
                 try {
-                    val candDoc = usernamesCollection.document(normalizedCandidateName).get().await()
+                    val candDoc = usernamesCollection.document(normalizedUsername).get().await()
                     candDocExists = candDoc.exists()
                     if (candDocExists) {
                         candDocStatus = candDoc.getString("status") ?: "NO_STATUS"
@@ -243,8 +238,8 @@ open class UserRepository @Inject constructor(
                 "IDENTITY_DIAGNOSTIC_BEFORE_TX",
                 mapOf(
                     "normalizedOldName" to normalizedOldName,
-                    "candidate" to candidateName,
-                    "normalizedCandidateName" to normalizedCandidateName,
+                    "candidate" to trimmedUsername,
+                    "normalizedCandidateName" to normalizedUsername,
                     "oldDocExists" to oldDocExists,
                     "oldDocStatus" to oldDocStatus,
                     "oldNameMatchesProfile" to (user.anonymousName.lowercase().trim() == normalizedOldName),
@@ -964,7 +959,7 @@ open class UserRepository @Inject constructor(
         return AvatarConfiguration.fromMap(raw)
     }
 
-    fun streamPublicProfile(personaId: String): Flow<User?> = callbackFlow<User?> {
+    fun streamPublicProfile(personaId: String): Flow<User?> = callbackFlow {
         if (personaId.isBlank()) {
             trySend(null)
             close()
@@ -997,7 +992,7 @@ open class UserRepository @Inject constructor(
         awaitClose { subscription.remove() }
     }
 
-    fun streamUserProfile(userId: String?): Flow<User?> = callbackFlow<User?> {
+    fun streamUserProfile(userId: String?): Flow<User?> = callbackFlow {
         if (userId.isNullOrBlank()) {
             trySend(null)
             close()

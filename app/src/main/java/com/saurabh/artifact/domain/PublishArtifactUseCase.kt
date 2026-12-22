@@ -5,6 +5,7 @@ import com.saurabh.artifact.repository.RecordingRepository
 import com.saurabh.artifact.domain.review.publishing.PublishingReviewPolicy
 import android.util.Log
 import com.saurabh.artifact.model.AppError
+import com.saurabh.artifact.model.ArtifactLifecycle
 import javax.inject.Inject
 
 class PublishArtifactUseCase @Inject constructor(
@@ -20,18 +21,18 @@ class PublishArtifactUseCase @Inject constructor(
         val draftResult = recordingRepository.getDraft(draftId)
         val draft = draftResult.getOrNull() ?: return Result.failure(AppError.NotFound("Draft", draftId))
 
-        if (draft.lifecycle != com.saurabh.artifact.model.ArtifactLifecycle.READY_TO_PUBLISH) {
+        if (draft.lifecycle != ArtifactLifecycle.READY_TO_PUBLISH) {
             Log.w("PublishValidation", "Draft status: ${draft.lifecycle}, Progress: ${draft.reviewProgress}")
             val requiredPercent = (publishingPolicy.minCoverage * 100).toInt()
-            return Result.failure(com.saurabh.artifact.model.AppError.InvalidInput("$requiredPercent% Review required before publishing"))
+            return Result.failure(AppError.InvalidInput("$requiredPercent% Review required before publishing"))
         }
 
         if (draft.title.isNullOrBlank()) {
-            return Result.failure(com.saurabh.artifact.model.AppError.InvalidInput("Title is required"))
+            return Result.failure(AppError.InvalidInput("Title is required"))
         }
 
         if (draft.title.length > 70) {
-            return Result.failure(com.saurabh.artifact.model.AppError.InvalidInput("Title must not exceed 70 characters"))
+            return Result.failure(AppError.InvalidInput("Title must not exceed 70 characters"))
         }
 
         val effectiveEmotions = if (draft.emotions.isNotEmpty()) draft.emotions else if (draft.emotion != null) listOf(draft.emotion) else emptyList()

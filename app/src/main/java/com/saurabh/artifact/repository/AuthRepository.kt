@@ -15,6 +15,8 @@ import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.model.User
+import com.saurabh.artifact.security.DatabaseAccessCoordinator
+import com.saurabh.artifact.security.DatabaseEncryptionManager
 import com.saurabh.artifact.security.PreloadResult
 import com.saurabh.artifact.startup.StartupCoordinator
 import com.saurabh.artifact.startup.StartupComponent
@@ -38,6 +40,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 import javax.inject.Singleton
 
 import android.os.Build
@@ -110,8 +113,8 @@ class AuthRepository @Inject constructor(
     private val startupCoordinator: StartupCoordinator,
     private val firebaseFunctions: FirebaseFunctions? = null,
     private val userSessionManager: UserSessionManager? = null,
-    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
-    private val databaseEncryptionManager: com.saurabh.artifact.security.DatabaseEncryptionManager? = null,
+    private val databaseAccessCoordinator: dagger.Lazy<DatabaseAccessCoordinator>? = null,
+    private val databaseEncryptionManager: DatabaseEncryptionManager? = null,
     private val deviceSigner: DeviceSigner = DeviceSigner()
 ) {
     val authMutex = Mutex()
@@ -559,7 +562,7 @@ class AuthRepository @Inject constructor(
                             )
                             userDataRetryJob?.cancel()
                             userDataRetryJob = repositoryScope.launch {
-                                delay(backoffMs)
+                                delay(backoffMs.milliseconds)
                                 val shouldRetry = synchronized(listenerLock) {
                                     listenerGen == activeUserDataListenerGeneration.get() &&
                                         firebaseAuth.currentUser?.uid == userId &&
@@ -769,7 +772,7 @@ class AuthRepository @Inject constructor(
                                 )
                                 privateSettingsRetryJob?.cancel()
                                 privateSettingsRetryJob = repositoryScope.launch {
-                                    delay(backoffMs)
+                                    delay(backoffMs.milliseconds)
                                     val shouldRetry = synchronized(listenerLock) {
                                         listenerGen == activePrivateSettingsListenerGeneration.get() &&
                                             firebaseAuth.currentUser?.uid == userId &&
@@ -998,7 +1001,7 @@ class AuthRepository @Inject constructor(
             targetUserId = firebaseAuth.currentUser?.uid
         }
 
-        val state = withTimeoutOrNull(timeoutMs) {
+        val state = withTimeoutOrNull(timeoutMs.milliseconds) {
             _sessionState.first {
                 it !is SessionState.Uninitialized && it !is SessionState.PendingServerVerification
             }
@@ -1777,7 +1780,7 @@ class AuthRepository @Inject constructor(
     suspend fun clearFcmToken() {
         val uid = firebaseAuth.currentUser?.uid ?: return
         try {
-            withTimeoutOrNull(2000L) {
+            withTimeoutOrNull(2000.milliseconds) {
                 coroutineScope {
                     val fcmJob = launch {
                         runCatching {

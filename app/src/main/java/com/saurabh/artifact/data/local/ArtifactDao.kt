@@ -88,7 +88,7 @@ interface ArtifactDao {
     suspend fun getArtifactsByIds(ids: List<String>): List<ArtifactEntity>
 
     @Query("DELETE FROM artifacts WHERE emotion IN (:emotions)")
-    suspend fun deleteArtifactsByEmotions(emotions: List<com.saurabh.artifact.model.Emotion>)
+    suspend fun deleteArtifactsByEmotions(emotions: List<Emotion>)
 
     @Query("DELETE FROM artifacts WHERE id = :artifactId")
     suspend fun deleteById(artifactId: String)

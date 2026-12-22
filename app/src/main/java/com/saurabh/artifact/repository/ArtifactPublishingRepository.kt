@@ -14,13 +14,8 @@ import com.saurabh.artifact.data.local.ArtifactDraftEntity
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.LogKeys
-import com.saurabh.artifact.model.ArtifactConversationMetadata
 import com.saurabh.artifact.model.ArtifactStatus
-import com.saurabh.artifact.model.AuthorSnapshot
-import com.saurabh.artifact.model.ModerationMetadata
-import com.saurabh.artifact.model.ModerationStatus
 import com.saurabh.artifact.model.ReactionVisibilityMode
-import com.saurabh.artifact.model.TranscriptSegment
 import com.saurabh.artifact.model.Visibility
 import com.saurabh.artifact.security.SecurityArchitecture
 import com.saurabh.artifact.util.NetworkUtils

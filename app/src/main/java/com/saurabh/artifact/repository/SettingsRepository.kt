@@ -24,6 +24,7 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
@@ -213,7 +214,7 @@ class SettingsRepository @Inject constructor(
                         } catch (e: Exception) {
                             try { Log.d("SettingsRepository", "Profile not ready yet, retrying... (${e.message})") } catch (_: Throwable) {}
                         }
-                        kotlinx.coroutines.delay(1000)
+                        delay(1000.milliseconds)
                         retryCount++
                     }
 

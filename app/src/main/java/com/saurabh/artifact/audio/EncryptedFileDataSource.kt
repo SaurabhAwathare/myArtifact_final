@@ -11,6 +11,8 @@ import androidx.media3.datasource.DataSpec
 import com.saurabh.artifact.security.SecurityArchitecture
 import java.io.File
 import java.io.IOException
+import java.io.FileNotFoundException
+import java.io.EOFException
 import java.io.InputStream
 
 /**
@@ -30,11 +32,11 @@ class EncryptedFileDataSource(
     @OptIn(UnstableApi::class)
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri
-        val filePath = dataSpec.uri.path ?: throw java.io.IOException("Missing file path in URI")
+        val filePath = dataSpec.uri.path ?: throw IOException("Missing file path in URI")
         val file = File(filePath)
         
         if (!file.exists()) {
-            throw java.io.FileNotFoundException("Encrypted file not found: $filePath")
+            throw FileNotFoundException("Encrypted file not found: $filePath")
         }
 
         transferInitializing(dataSpec)
@@ -57,7 +59,7 @@ class EncryptedFileDataSource(
                     }
                 }
                 if (skipped < dataSpec.position) {
-                    throw java.io.IOException("Could not skip to position ${dataSpec.position}")
+                    throw IOException("Could not skip to position ${dataSpec.position}")
                 }
             }
 
@@ -92,7 +94,7 @@ class EncryptedFileDataSource(
                 mapOf(com.saurabh.artifact.diagnostics.LogKeys.DRAFT_ID to draftId),
                 e
             )
-            throw java.io.IOException("Failed to open encrypted file: ${e.message}", e)
+            throw IOException("Failed to open encrypted file: ${e.message}", e)
         }
     }
 
@@ -108,13 +110,13 @@ class EncryptedFileDataSource(
 
         val bytesRead = try {
             inputStream?.read(buffer, offset, bytesToRead) ?: -1
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             throw e
         }
 
         if (bytesRead == -1) {
             if (bytesRemaining != C.LENGTH_UNSET.toLong() && bytesRemaining != 0L) {
-                throw java.io.EOFException("End of stream reached before reading expected length")
+                throw EOFException("End of stream reached before reading expected length")
             }
             return C.RESULT_END_OF_INPUT
         }
@@ -133,7 +135,7 @@ class EncryptedFileDataSource(
         uri = null
         try {
             inputStream?.close()
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             com.saurabh.artifact.diagnostics.ArtifactLogger.e(
                 com.saurabh.artifact.diagnostics.DiagnosticCategory.SECURITY, 
                 "DECRYPTION_CLOSE_FAILED", 

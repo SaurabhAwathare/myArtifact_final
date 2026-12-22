@@ -9,9 +9,11 @@ import com.saurabh.artifact.audio.ArtifactCleanupManager
 import com.saurabh.artifact.audio.LocalDraftManager
 import com.saurabh.artifact.audio.WavHeaderUtils
 import com.saurabh.artifact.audio.WavRecoveryManager
+import com.saurabh.artifact.data.local.AppDatabaseHolder
 import com.saurabh.artifact.data.local.ArtifactDraftEntity
 import com.saurabh.artifact.data.local.DraftDao
 import com.saurabh.artifact.data.local.UserSessionManager
+import com.saurabh.artifact.security.DatabaseAccessCoordinator
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.LogKeys
@@ -30,16 +32,16 @@ import javax.inject.Singleton
 
 @Singleton
 class RecordingRepository @Inject constructor(
-    private val draftDao: dagger.Lazy<DraftDao>,
+    private val draftDao: Lazy<DraftDao>,
     private val userRepository: UserRepository,
     private val localDraftManager: LocalDraftManager,
     private val wavRecoveryManager: WavRecoveryManager,
     private val cleanupManager: ArtifactCleanupManager,
     private val userSessionManager: UserSessionManager,
-    private val databaseHolder: dagger.Lazy<com.saurabh.artifact.data.local.AppDatabaseHolder>,
+    private val databaseHolder: Lazy<AppDatabaseHolder>,
     private val diagnosticLogger: DiagnosticLogger,
     private val publishingOrchestrator: Lazy<PublishingOrchestrator>,
-    private val databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: Lazy<DatabaseAccessCoordinator>? = null
 ) {
     constructor(
         draftDao: dagger.Lazy<DraftDao>,

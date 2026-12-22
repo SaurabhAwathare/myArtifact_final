@@ -268,10 +268,6 @@ class PromptRepository @Inject constructor(
         promptDao.get().markAsConsumed(promptId)
     }
 
-    suspend fun recycleQuestionBank() = withContext(Dispatchers.IO) {
-        promptDao.get().resetConsumedPrompts()
-    }
-
     suspend fun getSmartFallback(mood: String? = null): ReflectionPrompt? = withContext(Dispatchers.IO) {
         val syncResult = syncPromptsFromAsset()
         if (syncResult.isFailure) return@withContext null

@@ -404,7 +404,7 @@ class PublishingStudioViewModel @Inject constructor(
         // Phase 4: Debounce Room writes
         titleDebounceJob?.cancel()
         titleDebounceJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(500)
+            delay(500.milliseconds)
             
             diagnosticLogger.debug(DiagnosticCategory.STUDIO, "TITLE_UPDATE_DEBOUNCED", mapOf(LogKeys.DRAFT_ID to draftId, "titleLength" to constrainedTitle.length))
             val result = recordingRepository.updateDraftMetadata(draftId, constrainedTitle, sessionState.value.effectiveEmotions)
