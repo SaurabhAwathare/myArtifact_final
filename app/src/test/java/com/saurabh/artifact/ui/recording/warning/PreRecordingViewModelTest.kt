@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import com.saurabh.artifact.repository.AccountDeletionRepository
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -26,6 +27,8 @@ class PreRecordingViewModelTest {
     private val recordingSessionManager: RecordingSessionManager = mockk(relaxed = true)
     private val storageManager: StorageManager = mockk(relaxed = true)
     private val savedStateHandle: SavedStateHandle = SavedStateHandle()
+    private val accountDeletionRepository: AccountDeletionRepository = mockk(relaxed = true)
+    private val isDrainingFlow = MutableStateFlow(false)
 
     private val testDispatcher = StandardTestDispatcher()
     private val sessionStateFlow = MutableStateFlow(RecordingSessionManager.SessionState())
@@ -36,6 +39,7 @@ class PreRecordingViewModelTest {
         every { recordingSessionManager.sessionState } returns sessionStateFlow
         every { storageManager.availableStorageMb } returns 2048L
         every { storageManager.isStorageAvailable() } returns true
+        every { accountDeletionRepository.isDraining } returns isDrainingFlow
 
         every { recordingSessionManager.startRitual(any()) } answers {
             val sec = firstArg<Int>()
@@ -56,7 +60,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `1 new caution screen starts with ten seconds remaining`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -67,7 +71,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `2 countdown decreases over time`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
         assertEquals(10, viewModel.uiState.value.remainingSeconds)
@@ -83,7 +87,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `3 begin recording is unavailable while remainingSeconds greater than zero`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -97,7 +101,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `4 begin recording becomes available at zero if storage permits`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -121,7 +125,7 @@ class PreRecordingViewModelTest {
         every { storageManager.availableStorageMb } returns 400L
         every { storageManager.isStorageAvailable() } returns false
 
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -139,7 +143,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `6 user cancellation cancels the countdown and clears state`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -157,7 +161,7 @@ class PreRecordingViewModelTest {
         val originalEndTime = now + 6_000L
         savedStateHandle[PreRecordingViewModel.KEY_RITUAL_END_TIME] = originalEndTime
 
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -172,7 +176,7 @@ class PreRecordingViewModelTest {
         val now = System.currentTimeMillis()
         savedStateHandle[PreRecordingViewModel.KEY_RITUAL_END_TIME] = now + 4_000L
 
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -184,7 +188,7 @@ class PreRecordingViewModelTest {
         val now = System.currentTimeMillis()
         savedStateHandle[PreRecordingViewModel.KEY_RITUAL_END_TIME] = now + 8_000L
 
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -193,7 +197,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `10 rapid begin recording attempts cannot create duplicate recording sessions`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -213,7 +217,7 @@ class PreRecordingViewModelTest {
         val now = System.currentTimeMillis()
         savedStateHandle[PreRecordingViewModel.KEY_RITUAL_END_TIME] = now - 1_000L
 
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -224,7 +228,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `accessibility announcements trigger at start and zero without duplicates`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -245,7 +249,7 @@ class PreRecordingViewModelTest {
         every { storageManager.availableStorageMb } returns 900L
         every { storageManager.isStorageAvailable() } returns true
 
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
         runCurrent()
 
@@ -255,7 +259,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `auto-navigation triggers on RECORDING status`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
 
         val events = mutableListOf<PreRecordingWarningEvent>()
         val job = launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -274,7 +278,7 @@ class PreRecordingViewModelTest {
 
     @Test
     fun `auto-navigation triggers on PREPARING status`() = runTest {
-        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle)
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
 
         val events = mutableListOf<PreRecordingWarningEvent>()
         val job = launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -289,5 +293,24 @@ class PreRecordingViewModelTest {
             events.any { it is PreRecordingWarningEvent.NavigateToRecording }
         )
         job.cancel()
+    }
+
+    @Test
+    fun `account deletion draining state prevents recording and disables begin action`() = runTest {
+        isDrainingFlow.value = true
+
+        viewModel = PreRecordingViewModel(recordingSessionManager, storageManager, savedStateHandle, accountDeletionRepository)
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { viewModel.uiState.collect() }
+        runCurrent()
+
+        sessionStateFlow.update { it.copy(ritualRemainingSeconds = 0) }
+        runCurrent()
+
+        assertTrue("isAccountDraining must be true when deletion flow is draining", viewModel.uiState.value.isAccountDraining)
+        assertFalse("Recording must be prohibited when account is draining", viewModel.canBeginRecording())
+
+        var proceedCalled = false
+        viewModel.onBeginRecording { proceedCalled = true }
+        assertFalse("Proceed callback must not be invoked when account is draining", proceedCalled)
     }
 }

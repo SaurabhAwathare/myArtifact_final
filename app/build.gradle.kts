@@ -6,6 +6,7 @@ import org.gradle.api.tasks.testing.TestListener
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    id("org.jetbrains.kotlin.kapt")
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.google.devtools.ksp)
     alias(libs.plugins.hilt)
@@ -274,7 +275,7 @@ dependencies {
     implementation(libs.androidx.appsearch)
     implementation(libs.androidx.appsearch.platform.storage)
     implementation(libs.androidx.appsearch.local.storage)
-    ksp(libs.androidx.appsearch.compiler)
+    kapt(libs.androidx.appsearch.compiler)
 
     // WorkManager
     implementation(libs.androidx.work.runtime.ktx)

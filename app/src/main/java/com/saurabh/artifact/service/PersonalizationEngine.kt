@@ -36,6 +36,7 @@ class PersonalizationEngine @Inject constructor(
 ) {
     private val engineScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val searchSession = MutableStateFlow<AppSearchSession?>(null)
+    private val isInitializationFailed = MutableStateFlow(false)
 
     private val _userProfile = MutableStateFlow(UserPreferenceProfile())
     val userProfile: StateFlow<UserPreferenceProfile> = _userProfile.asStateFlow()
@@ -64,14 +65,16 @@ class PersonalizationEngine @Inject constructor(
      * search capability is ready without blocking the main thread.
      */
     suspend fun ensureInitialized() {
-        if (searchSession.value != null) return
+        if (searchSession.value != null || isInitializationFailed.value) return
         
         if (!isInitializing) {
             initialize()
         }
         
-        // Wait for session to be ready
-        searchSession.filterNotNull().first()
+        // Wait for session to be ready OR initialization to fail safely
+        combine(searchSession, isInitializationFailed) { session, failed ->
+            session != null || failed
+        }.filter { it }.first()
     }
 
     /**
@@ -79,11 +82,13 @@ class PersonalizationEngine @Inject constructor(
      * Called during the phased startup to prevent allocation bursts.
      */
     fun initialize() {
-        if (isInitializing || searchSession.value != null) return
+        if (isInitializing || searchSession.value != null || isInitializationFailed.value) return
         isInitializing = true
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             initializeAppSearch()
+        } else {
+            isInitializationFailed.value = true
         }
     }
 
@@ -110,6 +115,7 @@ class PersonalizationEngine @Inject constructor(
                 loadProfileFromDisk(session)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize AppSearch", e)
+                isInitializationFailed.value = true
             }
         }
     }

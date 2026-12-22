@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.saurabh.artifact.audio.RecordingSessionManager
 import com.saurabh.artifact.data.local.RecordingStatus
+import com.saurabh.artifact.repository.AccountDeletionRepository
 import com.saurabh.artifact.util.StorageManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
@@ -28,7 +29,8 @@ import javax.inject.Inject
 class PreRecordingViewModel @Inject constructor(
     private val recordingSessionManager: RecordingSessionManager,
     private val storageManager: StorageManager,
-    private val savedStateHandle: SavedStateHandle
+    private val savedStateHandle: SavedStateHandle,
+    private val accountDeletionRepository: AccountDeletionRepository
 ) : ViewModel() {
 
     companion object {
@@ -63,16 +65,18 @@ class PreRecordingViewModel @Inject constructor(
 
     val uiState: StateFlow<PreRecordingWarningUiState> = combine(
         recordingSessionManager.sessionState,
-        storageFlow()
-    ) { state, storageCheck ->
+        storageFlow(),
+        accountDeletionRepository.isDraining
+    ) { state, storageCheck, isDraining ->
         PreRecordingWarningUiState(
             remainingSeconds = state.ritualRemainingSeconds,
-            // Include PREPARING to avoid dead-lock UI if user re-enters during pacing
+            // Include PREPARING to avoid deadlock UI if user re-enters during pacing
             isRecordingActive = state.status == RecordingStatus.RECORDING || 
                                state.status == RecordingStatus.PAUSED ||
                                state.status == RecordingStatus.PREPARING,
             isStorageLow = storageCheck.isLow || state.isStorageLow,
-            isStorageCritical = storageCheck.isCritical
+            isStorageCritical = storageCheck.isCritical,
+            isAccountDraining = isDraining
         )
     }
     .stateIn(
@@ -138,7 +142,7 @@ class PreRecordingViewModel @Inject constructor(
 
     fun canBeginRecording(): Boolean {
         val state = uiState.value
-        return !isNavigatingToRecord && !state.isStorageCritical && !state.isRecordingActive && state.remainingSeconds <= 0
+        return !isNavigatingToRecord && !state.isStorageCritical && !state.isRecordingActive && state.remainingSeconds <= 0 && !state.isAccountDraining
     }
 
     fun onBeginRecording(onProceed: () -> Unit) {
@@ -215,7 +219,8 @@ data class PreRecordingWarningUiState(
     val remainingSeconds: Int = 10,
     val isRecordingActive: Boolean = false,
     val isStorageLow: Boolean = false,
-    val isStorageCritical: Boolean = false
+    val isStorageCritical: Boolean = false,
+    val isAccountDraining: Boolean = false
 )
 
 sealed class PreRecordingWarningEvent {

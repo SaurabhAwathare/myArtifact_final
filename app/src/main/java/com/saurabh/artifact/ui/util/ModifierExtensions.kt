@@ -27,7 +27,7 @@ fun Modifier.debouncedClick(
         onClickLabel = onClickLabel,
         role = role,
         interactionSource = remember { MutableInteractionSource() },
-        indication = null // indiciation can be added if needed, but AuraDock uses Surface indication
+        indication = null // indication can be added if needed, but AuraDock uses Surface indication
     ) {
         val currentTime = System.currentTimeMillis()
         if (currentTime - lastClickTime > interval) {

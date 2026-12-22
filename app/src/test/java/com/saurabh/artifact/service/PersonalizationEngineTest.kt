@@ -9,6 +9,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,5 +95,18 @@ class PersonalizationEngineTest {
         userSettingsFlow.value = UserSettings(dataCollectionConsent = false)
         val score = engine.scoreContent("Joy", UserPreferenceProfile(dominantEmotion = "Joy"))
         assertEquals(0.5, score, 0.001)
+    }
+
+    @Test
+    fun `ensureInitialized completes safely when initialization fails or search session is unavailable`() = runTest {
+        userSettingsFlow.value = UserSettings(dataCollectionConsent = true)
+        advanceUntilIdle()
+
+        val initJob = launch {
+            engine.ensureInitialized()
+        }
+        advanceUntilIdle()
+
+        assertTrue("ensureInitialized must complete without hanging when initialization fails or session is null", initJob.isCompleted)
     }
 }

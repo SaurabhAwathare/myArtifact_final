@@ -238,7 +238,7 @@ fun PreRecordingWarningScreen(
 
     // Primary action handler: "Begin Recording"
     val handleBeginRecording = {
-        if (!isStartingRecording && !uiState.isStorageCritical && uiState.remainingSeconds <= 0) {
+        if (!isStartingRecording && !uiState.isStorageCritical && !uiState.isAccountDraining && uiState.remainingSeconds <= 0) {
             val audioGranted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
@@ -625,7 +625,7 @@ fun PreRecordingWarningContent(
                         remainingSeconds = uiState.remainingSeconds
                     )
                 } else {
-                    val isButtonEnabled = !uiState.isStorageCritical && !isStartingRecording
+                    val isButtonEnabled = !uiState.isStorageCritical && !uiState.isAccountDraining && !isStartingRecording
 
                     Button(
                         onClick = onBeginRecording,

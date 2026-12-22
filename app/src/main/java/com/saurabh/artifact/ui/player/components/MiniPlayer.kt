@@ -45,12 +45,14 @@ fun MiniPlayer(
     modifier: Modifier = Modifier,
     onDismiss: () -> Unit = {}
 ) {
-    val artifact = uiState.currentArtifact ?: return
-    
+    // Unconditional Compose hooks (Must execute unconditionally before any early return)
+    val artifact = uiState.currentArtifact
     val offsetX = remember { Animatable(0f) }
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 90.dp.toPx() }
+
+    if (artifact == null) return
 
     Surface(
         modifier = modifier
