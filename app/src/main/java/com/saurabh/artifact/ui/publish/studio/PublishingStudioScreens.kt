@@ -103,6 +103,9 @@ fun PublishingStudioScreen(
             logger.info(DiagnosticCategory.SECURITY, "STUDIO_SECURITY_REDIRECT")
             onSecurityRequired()
         }
+        if (sessionState.currentStep == StudioStep.APPROVAL) {
+            viewModel.stopPlaybackForApproval()
+        }
     }
 
     BackHandler {
@@ -1208,6 +1211,20 @@ fun StudioApprovalStep(
                 SummaryRow(
                     label = "Duration",
                     value = TimeUtils.formatDurationMillis(state.durationMs, config)
+                )
+
+                HorizontalDivider(color = Obsidian700, thickness = 1.dp)
+
+                val validChapters = state.chapters.filter { it.title.isNotBlank() }
+                val chaptersText = when (validChapters.size) {
+                    0 -> "No chapters"
+                    1 -> "1 Chapter"
+                    else -> "${validChapters.size} Chapters"
+                }
+
+                SummaryRow(
+                    label = "Chapters",
+                    value = chaptersText
                 )
 
                 HorizontalDivider(color = Obsidian700, thickness = 1.dp)

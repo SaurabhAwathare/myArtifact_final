@@ -83,6 +83,7 @@ data class StudioSessionState(
     val title: String = "",
     val emotions: List<Emotion> = emptyList(),
     val emotion: Emotion? = null,
+    val chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList(),
     
     // Playback State (Local UI)
     val isPlaying: Boolean = false,
@@ -301,7 +302,8 @@ class PublishingStudioViewModel @Inject constructor(
                     privacyWarnings = ui.privacyWarnings,
                     isRecoverySetup = isRecoverySetup,
                     episodeNumber = draft.episodeNumber,
-                    nextEpisodeNumberPreview = episodePreview
+                    nextEpisodeNumberPreview = episodePreview,
+                    chapters = draft.chapters
                 )
             }
 
@@ -309,8 +311,7 @@ class PublishingStudioViewModel @Inject constructor(
                 persistentStateFlow,
                 _currentStepOverride
             ) { state, overrideStep ->
-                val persistentStep = StudioStep.fromLifecycle(state.lifecycle)
-                state.copy(currentStep = overrideStep ?: persistentStep)
+                state.copy(currentStep = overrideStep ?: StudioStep.REVIEW)
             }
         }
         .stateIn(
@@ -361,13 +362,12 @@ class PublishingStudioViewModel @Inject constructor(
     }
 
     fun loadDraft(draftId: String) {
-        if (_draftId.value == draftId) return
         diagnosticLogger.info(DiagnosticCategory.STUDIO, "DRAFT_LOADED", mapOf(LogKeys.DRAFT_ID to draftId))
         _draftId.value = draftId
         
-        // Reset buffers when loading new draft
+        // Reset buffers when loading draft - ALWAYS start at REVIEW stage
         _titleInput.value = null
-        _currentStepOverride.value = null
+        _currentStepOverride.value = StudioStep.REVIEW
         pendingPublishIntent = null
         _uiState.value = StudioUiState()
 
@@ -443,6 +443,14 @@ class PublishingStudioViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Immediately and completely stops review draft playback upon entering the Approval stage.
+     * Prevents background audio playback from continuing into Approval or blocking publishing.
+     */
+    fun stopPlaybackForApproval() {
+        playbackCoordinator.requestStop(PlaybackType.DRAFT_PREVIEW)
+    }
+
     fun nextStep() {
         val draftId = _draftId.value ?: return
         val currentState = sessionState.value
@@ -472,15 +480,17 @@ class PublishingStudioViewModel @Inject constructor(
             return
         }
 
-        if (currentStep == StudioStep.REVIEW && playbackCoordinator.isPlaying.value) {
+        if (nextStep == StudioStep.APPROVAL) {
+            playbackCoordinator.requestStop(PlaybackType.DRAFT_PREVIEW)
+        } else if (currentStep == StudioStep.REVIEW && playbackCoordinator.isPlaying.value) {
             playbackCoordinator.togglePlayPause()
         }
 
-        if (nextStep.index <= persistentStep.index) {
-            // Pure UI navigation to a step we've already reached or bypassed
-            _currentStepOverride.value = if (nextStep == persistentStep) null else nextStep
-        } else {
-            // Advancing persistent state
+        // Explicitly advance the UI step override so navigation is driven strictly by explicit user Continue actions
+        _currentStepOverride.value = nextStep
+
+        if (nextStep.index > persistentStep.index) {
+            // Advancing persistent state in DB asynchronously
             val nextLifecycle = when (currentLifecycle) {
                 ArtifactLifecycle.REVIEW_REQUIRED -> ArtifactLifecycle.METADATA_REQUIRED
                 ArtifactLifecycle.METADATA_REQUIRED -> ArtifactLifecycle.READY_TO_PUBLISH
@@ -494,14 +504,7 @@ class PublishingStudioViewModel @Inject constructor(
                 if (currentLifecycle == ArtifactLifecycle.REVIEW_REQUIRED) {
                     recordingRepository.markReviewStepCompleted(draftId)
                 }
-                val result = recordingRepository.updateLifecycle(draftId, nextLifecycle)
-                if (result.isSuccess) {
-                    // Once persistent state catches up, we can clear the override
-                    _currentStepOverride.value = null
-                } else {
-                    // Fallback to UI override if DB update fails for some reason (e.g. offline validation)
-                    _currentStepOverride.value = nextStep
-                }
+                recordingRepository.updateLifecycle(draftId, nextLifecycle)
             }
         }
     }
@@ -512,7 +515,7 @@ class PublishingStudioViewModel @Inject constructor(
         val currentStep = currentState.currentStep
 
         if (currentStep == StudioStep.SECURITY_REQUIRED) {
-            _currentStepOverride.value = null
+            _currentStepOverride.value = StudioStep.REVIEW
             pendingPublishIntent = null
             return
         }
@@ -536,9 +539,8 @@ class PublishingStudioViewModel @Inject constructor(
                 _uiState.update { it.copy(error = null, isPublishing = false, isSubmitted = false) }
             }
 
-            // Pure UI override - NEVER persist backward transitions
-            val persistentStep = StudioStep.fromLifecycle(currentState.lifecycle)
-            _currentStepOverride.value = if (prevStep == persistentStep) null else prevStep
+            // Explicit UI override for backward navigation
+            _currentStepOverride.value = prevStep
         }
     }
 

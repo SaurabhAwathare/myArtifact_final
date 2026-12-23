@@ -133,6 +133,8 @@ class PublishingStudioNavigationTest {
             titleCompleted = true,
             emotionCompleted = true
         )
+        viewModel.nextStep()
+        viewModel.nextStep()
         runCurrent()
         assertEquals(StudioStep.APPROVAL, states.last().currentStep)
 
@@ -427,6 +429,8 @@ class PublishingStudioNavigationTest {
             titleCompleted = true,
             emotionCompleted = true
         )
+        viewModel.nextStep()
+        viewModel.nextStep()
         runCurrent()
         assertEquals(StudioStep.APPROVAL, states.last().currentStep)
 
@@ -463,6 +467,8 @@ class PublishingStudioNavigationTest {
             titleCompleted = true,
             emotionCompleted = true
         )
+        viewModel.nextStep()
+        viewModel.nextStep()
         runCurrent()
         assertEquals(StudioStep.APPROVAL, states.last().currentStep)
 
@@ -688,6 +694,75 @@ class PublishingStudioNavigationTest {
         assertFalse("Expected isPublishing to be false after completion", states.last().isPublishing)
         assertTrue("Expected isSubmitted to be true", states.last().isSubmitted)
         assertFalse("Expected isSuccess to be false upon UPLOAD_STARTED", states.last().isSuccess)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `loadDraft always opens Studio at Stage 1 REVIEW regardless of reviewCompleted or METADATA_REQUIRED lifecycle`() = runTest {
+        val viewModel = createViewModel()
+        val states = mutableListOf<StudioSessionState>()
+        val collectJob = launch(testDispatcher) {
+            viewModel.sessionState.collect { states.add(it) }
+        }
+
+        // Set draft lifecycle in Room to METADATA_REQUIRED and reviewCompleted = true
+        draftFlow.value = draftFlow.value!!.copy(
+            lifecycle = ArtifactLifecycle.METADATA_REQUIRED,
+            reviewCompleted = true
+        )
+        runCurrent()
+
+        viewModel.loadDraft(draftId)
+        runCurrent()
+
+        assertEquals("Studio MUST open at Stage 1 REVIEW even if reviewCompleted = true and lifecycle = METADATA_REQUIRED", StudioStep.REVIEW, states.last().currentStep)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `loadDraft always opens Studio at Stage 1 REVIEW when lifecycle is READY_TO_PUBLISH`() = runTest {
+        val viewModel = createViewModel()
+        val states = mutableListOf<StudioSessionState>()
+        val collectJob = launch(testDispatcher) {
+            viewModel.sessionState.collect { states.add(it) }
+        }
+
+        // Set draft lifecycle in Room to READY_TO_PUBLISH
+        draftFlow.value = draftFlow.value!!.copy(
+            lifecycle = ArtifactLifecycle.READY_TO_PUBLISH,
+            reviewCompleted = true,
+            titleCompleted = true,
+            emotionCompleted = true
+        )
+        runCurrent()
+
+        viewModel.loadDraft(draftId)
+        runCurrent()
+
+        assertEquals("Studio MUST open at Stage 1 REVIEW even if lifecycle is READY_TO_PUBLISH", StudioStep.REVIEW, states.last().currentStep)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `nextStep explicitly advances from REVIEW to DETAILS`() = runTest {
+        val viewModel = createViewModel()
+        val states = mutableListOf<StudioSessionState>()
+        val collectJob = launch(testDispatcher) {
+            viewModel.sessionState.collect { states.add(it) }
+        }
+
+        viewModel.loadDraft(draftId)
+        runCurrent()
+
+        assertEquals(StudioStep.REVIEW, states.last().currentStep)
+
+        viewModel.nextStep()
+        runCurrent()
+
+        assertEquals("Explicit nextStep() from REVIEW must advance UI to Stage 2 DETAILS", StudioStep.DETAILS, states.last().currentStep)
 
         collectJob.cancel()
     }

@@ -348,41 +348,7 @@ fun ArtifactCard(
                     )
 
                     if (!isHidden) {
-                        if (displayEmotions.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(Spacing.Small))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                displayEmotions.forEach { (emotionLabel, a11yLabel) ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(MaterialTheme.shapes.small)
-                                            .background(ArtifactTheme.colors.surfaceLoom)
-                                            .border(
-                                                width = 1.dp,
-                                                color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                                shape = MaterialTheme.shapes.small
-                                            )
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .semantics {
-                                                contentDescription = "Emotion: $a11yLabel"
-                                            }
-                                    ) {
-                                        Text(
-                                            text = emotionLabel,
-                                            style = ArtifactTheme.typography.labelSmall,
-                                            color = ArtifactTheme.colors.onSurfaceAura,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(if (displayEmotions.isNotEmpty()) Spacing.Medium else Spacing.Large))
+                        Spacer(modifier = Modifier.height(Spacing.Large))
 
                         if (hydrationLevel >= com.saurabh.artifact.ui.feed.HydrationLevel.ENRICHED) {
                             Row(
@@ -723,41 +689,7 @@ private fun LightweightArtifactCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            if (displayEmotions.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(Spacing.Small))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    displayEmotions.forEach { (emotionLabel, a11yLabel) ->
-                        Box(
-                            modifier = Modifier
-                                .clip(MaterialTheme.shapes.small)
-                                .background(ArtifactTheme.colors.surfaceLoom)
-                                .border(
-                                    width = 1.dp,
-                                    color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                    shape = MaterialTheme.shapes.small
-                                )
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                .semantics {
-                                    contentDescription = "Emotion: $a11yLabel"
-                                }
-                        ) {
-                            Text(
-                                text = emotionLabel,
-                                style = ArtifactTheme.typography.labelSmall,
-                                color = ArtifactTheme.colors.onSurfaceAura,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(if (displayEmotions.isNotEmpty()) Spacing.Medium else Spacing.Large))
+            Spacer(modifier = Modifier.height(Spacing.Large))
 
             // Playback Row: 48dp Play Button + 40dp Static Waveform + Duration
             Row(

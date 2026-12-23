@@ -145,7 +145,7 @@
     <!-- Post-Recording Decision Screen (Stage 3.6.3b) -->
     <string name="post_recording_headline">Your recording is saved.</string>
     <string name="post_recording_subtext">Would you like to review it now, or come back later from your Drafts?</string>
-    <string name="post_recording_durability_notice">Your recording is saved on this device. You can review it later from your Profile. Clearing app data or uninstalling Artifact may permanently delete locally stored drafts.</string>
+    <string name="post_recording_durability_notice">Your recording is saved on this device. You can review it later from your profile. Uninstalling Artifact or clearing its app data may permanently delete this draft.</string>
     <string name="post_recording_action_review">Review Now</string>
     <string name="post_recording_action_save_later">Save for Later</string>
     <string name="post_recording_action_discard">Discard Recording</string>

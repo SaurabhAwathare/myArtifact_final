@@ -73,29 +73,15 @@ fun PostRecordingDecisionScreen(
     draftId: String,
     onReview: (String) -> Unit,
     onSaveAsDraft: () -> Unit,
-    onDiscardSuccess: () -> Unit = onSaveAsDraft,
     viewModel: PostRecordingDecisionViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
-
-    LaunchedEffect(viewModel.events) {
-        viewModel.events.collect { event ->
-            when (event) {
-                is PostRecordingDecisionEvent.DiscardSuccess -> {
-                    onDiscardSuccess()
-                }
-            }
-        }
-    }
 
     PostRecordingDecisionContent(
         draftId = draftId,
         uiState = uiState,
         onReview = onReview,
         onSaveAsDraft = onSaveAsDraft,
-        onDiscardClicked = viewModel::onDiscardClicked,
-        onDismissDiscardDialog = viewModel::onDismissDiscardDialog,
-        onConfirmDiscard = viewModel::onConfirmDiscard,
         onDismissError = viewModel::clearErrorMessage
     )
 }
@@ -111,9 +97,6 @@ fun PostRecordingDecisionContent(
     uiState: PostRecordingDecisionUiState,
     onReview: (String) -> Unit,
     onSaveAsDraft: () -> Unit,
-    onDiscardClicked: () -> Unit,
-    onDismissDiscardDialog: () -> Unit,
-    onConfirmDiscard: (String) -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -307,121 +290,8 @@ fun PostRecordingDecisionContent(
                         )
                     )
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // 7. TERTIARY ACTION: DISCARD RECORDING
-                val discardCd = stringResource(R.string.cd_post_recording_discard)
-                TextButton(
-                    onClick = onDiscardClicked,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .semantics { contentDescription = discardCd },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = ActionDestructive.copy(alpha = 0.85f)
-                    )
-                ) {
-                    Text(
-                        text = stringResource(R.string.post_recording_action_discard),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = ManropeFont,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
-                }
             }
         }
-    }
-
-    // 8. EXPLICIT DISCARD CONFIRMATION DIALOG
-    if (uiState.showDiscardDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!uiState.isDeleting) {
-                    onDismissDiscardDialog()
-                }
-            },
-            shape = ModalShape,
-            containerColor = Obsidian900,
-            icon = {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = null,
-                    tint = ActionDestructive,
-                    modifier = Modifier.size(28.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = stringResource(R.string.post_recording_discard_dialog_title),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = ManropeFont,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = ReflectionWhite,
-                    textAlign = TextAlign.Center
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.post_recording_discard_dialog_message),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = ManropeFont
-                    ),
-                    color = MistGray,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 22.sp
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { onConfirmDiscard(draftId) },
-                    enabled = !uiState.isDeleting,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics {
-                            contentDescription = "Confirm discard recording"
-                        }
-                ) {
-                    if (uiState.isDeleting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = ActionDestructive
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(R.string.post_recording_discard_dialog_action_discard),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = ManropeFont,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = ActionDestructive
-                        )
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = onDismissDiscardDialog,
-                    enabled = !uiState.isDeleting,
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .semantics {
-                            contentDescription = "Keep recording and dismiss dialog"
-                        }
-                ) {
-                    Text(
-                        text = stringResource(R.string.post_recording_discard_dialog_action_keep),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = ManropeFont
-                        ),
-                        color = MistGray
-                    )
-                }
-            }
-        )
     }
 }
 
@@ -434,26 +304,6 @@ fun PostRecordingDecisionScreenPreview() {
             uiState = PostRecordingDecisionUiState(),
             onReview = {},
             onSaveAsDraft = {},
-            onDiscardClicked = {},
-            onDismissDiscardDialog = {},
-            onConfirmDiscard = {},
-            onDismissError = {}
-        )
-    }
-}
-
-@Preview
-@Composable
-fun PostRecordingDecisionScreenDialogPreview() {
-    ArtifactTheme {
-        PostRecordingDecisionContent(
-            draftId = "preview_id",
-            uiState = PostRecordingDecisionUiState(showDiscardDialog = true),
-            onReview = {},
-            onSaveAsDraft = {},
-            onDiscardClicked = {},
-            onDismissDiscardDialog = {},
-            onConfirmDiscard = {},
             onDismissError = {}
         )
     }
