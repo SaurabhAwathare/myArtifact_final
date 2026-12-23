@@ -19,6 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,6 +97,8 @@ import com.saurabh.artifact.util.TimeUtils
 fun RecordingScreen(
     onFinished: (String) -> Unit,
     onBack: () -> Unit,
+    promptId: String? = null,
+    promptText: String? = null,
     viewModel: RecordingViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -103,6 +106,12 @@ fun RecordingScreen(
     val activity = context as? Activity
     val haptic = LocalHapticFeedback.current
     val view = LocalView.current
+
+    LaunchedEffect(promptId, promptText) {
+        if (!promptId.isNullOrBlank() || !promptText.isNullOrBlank()) {
+            viewModel.setInitialPrompt(promptId, promptText)
+        }
+    }
 
     var previousStatus by remember { mutableStateOf<RecordingStatus?>(null) }
     LaunchedEffect(uiState.status) {
@@ -428,7 +437,7 @@ fun RecordingScreenContent(
                 else -> 16.dp
             }
             val promptSpacerMedium = when {
-                isShortHeight -> 14.dp
+                isShortHeight -> 12.dp
                 isMediumHeight -> 22.dp
                 else -> 28.dp
             }
@@ -463,12 +472,12 @@ fun RecordingScreenContent(
                 else -> 4.sp
             }
             val timerToControlsSpacer = when {
-                isShortHeight -> 10.dp
+                isShortHeight -> 8.dp
                 isMediumHeight -> 18.dp
                 else -> 32.dp
             }
             val bottomSectionPadding = when {
-                isShortHeight -> 12.dp
+                isShortHeight -> 10.dp
                 isMediumHeight -> 20.dp
                 else -> 40.dp
             }
@@ -663,7 +672,7 @@ fun RecordingScreenContent(
                                     Spacer(modifier = Modifier.height(promptSpacerSmall))
 
                                     Text(
-                                        text = "What would you like to share today?",
+                                        text = "Unable to load an approved reflection prompt.",
                                         style = MaterialTheme.typography.displayMedium.copy(
                                             fontWeight = FontWeight.Light,
                                             fontSize = promptFontSize
@@ -676,11 +685,27 @@ fun RecordingScreenContent(
                                     Spacer(modifier = Modifier.height(promptSpacerSmall))
 
                                     Text(
-                                        text = "There’s no pressure to sound perfect.",
+                                        text = "Tap Retry below to load the next question from the Question Bank.",
                                         style = subtitleStyle,
-                                        color = Color.White.copy(alpha = 0.4f),
+                                        color = Color.White.copy(alpha = 0.5f),
                                         textAlign = TextAlign.Start
                                     )
+
+                                    Spacer(modifier = Modifier.height(promptSpacerMedium))
+
+                                    TextButton(
+                                        onClick = onRetryPrompt,
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = GoldAura500
+                                        ),
+                                        contentPadding = PaddingValues(0.dp)
+                                    ) {
+                                        Text(
+                                            text = "Retry Prompt →",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Normal
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -886,7 +911,7 @@ fun RecordingScreenContent(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "What would you like to share today?",
+                                    text = "Unable to load an approved reflection prompt.",
                                     style = MaterialTheme.typography.displaySmall.copy(
                                         fontWeight = FontWeight.Light,
                                         fontSize = 20.sp
@@ -895,6 +920,20 @@ fun RecordingScreenContent(
                                     textAlign = TextAlign.Start,
                                     lineHeight = 26.sp
                                 )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                TextButton(
+                                    onClick = onRetryPrompt,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = GoldAura500
+                                    ),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text(
+                                        text = "Retry Prompt →",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Normal
+                                    )
+                                }
                             }
                         }
                     }
@@ -1075,6 +1114,7 @@ fun EnhancedRecordingControls(
                 enabled = centerEnabled,
                 modifier = Modifier.size(innerButtonSize),
                 shape = CircleShape,
+                border = if (isPaused) BorderStroke(2.dp, GoldAura500) else null,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = when {
                         isRecording -> ArtifactTheme.colors.recordingActive

@@ -6,11 +6,11 @@ import javax.inject.Inject
 
 /**
  * Policy for what constitutes a "meaningful review" before an artifact can be published.
- * Currently strict: 95% coverage and reaching the end.
+ * Review is optional (0% minCoverage) as editing is fully supported.
  */
 class PublishingReviewPolicy @Inject constructor(
-    val minCoverage: Float = 0.95f,
-    val requireReachedEnd: Boolean = true
+    val minCoverage: Float = 0.0f,
+    val requireReachedEnd: Boolean = false
 ) {
     /**
      * Reuse the segment sizing strategy from the base policy or define its own.

@@ -15,6 +15,9 @@ interface PromptDao {
     @Query("SELECT * FROM prompts WHERE id = :id")
     suspend fun getPromptById(id: String): PromptEntity?
 
+    @Query("SELECT * FROM prompts WHERE question = :text LIMIT 1")
+    suspend fun getPromptByText(text: String): PromptEntity?
+
     @Query("SELECT * FROM prompts WHERE category = :category")
     fun getPromptsByCategory(category: PromptCategory): Flow<List<PromptEntity>>
 
@@ -100,12 +103,29 @@ interface PromptDao {
 
     @Query("""
         SELECT * FROM prompts 
-        WHERE batchNumber = :batchNumber 
+        WHERE (batchNumber = :batchNumber OR id LIKE 'B' || :batchNumber || '_%')
           AND id NOT IN (SELECT promptId FROM user_consumed_prompts WHERE userId = :userId)
         ORDER BY sectionIndex ASC, id ASC 
         LIMIT 1
     """)
     suspend fun getNextUnconsumedPromptInBatch(userId: String, batchNumber: Int): PromptEntity?
+
+    @Query("""
+        SELECT * FROM prompts 
+        WHERE id LIKE :prefix || '%' 
+          AND id NOT IN (SELECT promptId FROM user_consumed_prompts WHERE userId = :userId)
+        ORDER BY id ASC 
+        LIMIT 1
+    """)
+    suspend fun getNextUnconsumedPromptByPrefix(userId: String, prefix: String): PromptEntity?
+
+    @Query("""
+        SELECT * FROM prompts 
+        WHERE id NOT IN (SELECT promptId FROM user_consumed_prompts WHERE userId = :userId)
+        ORDER BY id ASC 
+        LIMIT 1
+    """)
+    suspend fun getAnyUnconsumedPrompt(userId: String): PromptEntity?
 
     @Query("""
         SELECT * FROM prompts 

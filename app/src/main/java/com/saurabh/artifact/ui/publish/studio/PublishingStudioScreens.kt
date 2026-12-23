@@ -129,7 +129,7 @@ fun PublishingStudioScreen(
             containerColor = ArtifactTheme.colors.surfaceHearth,
             title = {
                 Text(
-                    text = "Delete Draft",
+                    text = "Permanently Delete Draft?",
                     style = ArtifactTheme.typography.titleLarge,
                     color = ArtifactTheme.colors.onSurfaceMain,
                     fontWeight = FontWeight.Bold
@@ -137,7 +137,7 @@ fun PublishingStudioScreen(
             },
             text = {
                 Text(
-                    text = "Are you sure you want to delete this draft? The local recording will be permanently deleted from this device and cannot be recovered.",
+                    text = "Are you sure you want to permanently delete this draft? The local audio recording and all details will be removed from this device.\n\nTo keep your draft and finish editing later, tap Keep Draft or use Save & Exit.",
                     style = ArtifactTheme.typography.bodyMedium,
                     color = ArtifactTheme.colors.onSurfaceMuted
                 )
@@ -151,7 +151,7 @@ fun PublishingStudioScreen(
                     modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = ArtifactTheme.colors.actionDestructive)
                 ) {
-                    Text("Delete", fontWeight = FontWeight.Bold)
+                    Text("Delete Draft", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -160,7 +160,7 @@ fun PublishingStudioScreen(
                     modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = ArtifactTheme.colors.onSurfaceMuted)
                 ) {
-                    Text("Cancel")
+                    Text("Keep Draft")
                 }
             }
         )
@@ -300,7 +300,7 @@ fun StudioTopBar(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Delete Draft",
+                            contentDescription = "Delete Draft Permanently",
                             tint = ArtifactTheme.colors.actionDestructive
                         )
                     }
@@ -958,7 +958,8 @@ fun StudioDetailsStep(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = Spacing.Large)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .imePadding(),
         verticalArrangement = Arrangement.spacedBy(Spacing.Large)
     ) {
         Spacer(modifier = Modifier.height(Spacing.Small))

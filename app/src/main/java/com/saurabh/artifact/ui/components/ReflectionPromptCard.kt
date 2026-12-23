@@ -1,6 +1,7 @@
 package com.saurabh.artifact.ui.components
 
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -15,6 +16,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.saurabh.artifact.model.ReflectionPrompt
 import com.saurabh.artifact.service.SafetyLevel
+import com.saurabh.artifact.ui.theme.ArtifactTheme
+import com.saurabh.artifact.ui.theme.CardShape
 
 @Composable
 fun ReflectionPromptCard(
@@ -48,11 +51,9 @@ fun ReflectionPromptCard(
     ) { (currentPrompt, loading) ->
         Surface(
             color = containerColor,
-            shape = RoundedCornerShape(24.dp),
-            border = AssistChipDefaults.assistChipBorder(enabled = true),
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp)
+            shape = CardShape,
+            border = BorderStroke(1.dp, ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f)),
+            modifier = modifier.fillMaxWidth()
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Column(

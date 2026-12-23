@@ -96,9 +96,10 @@ fun ArtifactCard(
     creatorProfile: User? = null,
     artifactDetail: com.saurabh.artifact.model.ArtifactDetail? = null,
     recommendationReason: com.saurabh.artifact.model.FeedRecommendationReason? = null,
+    selectedEmotionFilter: String? = null,
 ) {
     if (hydrationLevel == HydrationLevel.SHELL) {
-        LightweightArtifactCard(artifact, onPlayClick, modifier, creatorProfile)
+        LightweightArtifactCard(artifact, onPlayClick, modifier, creatorProfile, selectedEmotionFilter)
         return
     }
 
@@ -124,14 +125,21 @@ fun ArtifactCard(
         )
     }
     
-    val displayEmotionWithEmoji = remember(artifact.emotion) {
-        val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
-            it.label.equals(artifact.emotion, ignoreCase = true) || 
-            it.name.equals(artifact.emotion, ignoreCase = true) 
+    val displayEmotions = remember(artifact.effectiveEmotions, selectedEmotionFilter) {
+        if (!selectedEmotionFilter.isNullOrBlank()) {
+            emptyList()
+        } else {
+            artifact.effectiveEmotions.take(3).mapNotNull { raw ->
+                if (raw.isBlank()) return@mapNotNull null
+                val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
+                    it.label.equals(raw, ignoreCase = true) || 
+                    it.name.equals(raw, ignoreCase = true) 
+                }
+                val displayLabel = emotionEnum?.label?.lowercase() ?: raw.trim().lowercase()
+                val a11yLabel = emotionEnum?.label ?: raw.trim()
+                if (displayLabel.isBlank()) null else displayLabel to a11yLabel
+            }
         }
-        if (emotionEnum != null) {
-            "${emotionEnum.emoji} ${emotionEnum.label.lowercase()}"
-        } else ""
     }
 
     val resolvedIdentity = remember(artifact, creatorProfile) {
@@ -327,7 +335,41 @@ fun ArtifactCard(
                     )
 
                     if (!isHidden) {
-                        Spacer(modifier = Modifier.height(Spacing.Large))
+                        if (displayEmotions.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(Spacing.Small))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                displayEmotions.forEach { (emotionLabel, a11yLabel) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(MaterialTheme.shapes.small)
+                                            .background(ArtifactTheme.colors.surfaceLoom)
+                                            .border(
+                                                width = 1.dp,
+                                                color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
+                                                shape = MaterialTheme.shapes.small
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            .semantics {
+                                                contentDescription = "Emotion: $a11yLabel"
+                                            }
+                                    ) {
+                                        Text(
+                                            text = emotionLabel,
+                                            style = ArtifactTheme.typography.labelSmall,
+                                            color = ArtifactTheme.colors.onSurfaceAura,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(if (displayEmotions.isNotEmpty()) Spacing.Medium else Spacing.Large))
 
                         if (hydrationLevel >= com.saurabh.artifact.ui.feed.HydrationLevel.ENRICHED) {
                             Row(
@@ -458,54 +500,20 @@ fun ArtifactCard(
                             }
                         }
 
-                        val showBottomRow = displayEmotionWithEmoji.isNotEmpty() ||
-                            (hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0)
+                        val showResonance = hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0
 
-                        if (showBottomRow) {
+                        if (showResonance) {
                             Spacer(modifier = Modifier.height(Spacing.Medium))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (displayEmotionWithEmoji.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f, fill = false)
-                                            .clip(MaterialTheme.shapes.small)
-                                            .background(ArtifactTheme.colors.surfaceLoom)
-                                            .border(
-                                                width = 1.dp,
-                                                color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                                shape = MaterialTheme.shapes.small
-                                            )
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .semantics {
-                                                contentDescription = "Emotion: ${artifact.emotion}"
-                                            }
-                                    ) {
-                                        Text(
-                                            text = displayEmotionWithEmoji,
-                                            style = ArtifactTheme.typography.labelSmall,
-                                            color = ArtifactTheme.colors.onSurfaceAura,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                } else {
-                                    Spacer(modifier = Modifier.width(0.dp))
-                                }
-
-                                if (hydrationLevel >= HydrationLevel.METADATA &&
-                                    effectiveReactionCounts.totalCount > 0
-                                ) {
-                                    Spacer(modifier = Modifier.width(Spacing.Small))
-                                    ResonanceDisplay(
-                                        counts = effectiveReactionCounts,
-                                        isOwner = isOwner,
-                                        onClick = onResonatorsCountClick?.let { cb -> { cb(artifact.id) } }
-                                    )
-                                }
+                                ResonanceDisplay(
+                                    counts = effectiveReactionCounts,
+                                    isOwner = isOwner,
+                                    onClick = onResonatorsCountClick?.let { cb -> { cb(artifact.id) } }
+                                )
                             }
                         }
                     }
@@ -563,7 +571,8 @@ private fun LightweightArtifactCard(
     artifact: Artifact,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier,
-    creatorProfile: User? = null
+    creatorProfile: User? = null,
+    selectedEmotionFilter: String? = null
 ) {
     val displayTitle = remember(artifact.title, artifact.episodeNumber) {
         ArtifactTitleFormatter.formatTitle(
@@ -573,14 +582,21 @@ private fun LightweightArtifactCard(
         )
     }
 
-    val displayEmotionWithEmoji = remember(artifact.emotion) {
-        val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
-            it.label.equals(artifact.emotion, ignoreCase = true) || 
-            it.name.equals(artifact.emotion, ignoreCase = true) 
+    val displayEmotions = remember(artifact.effectiveEmotions, selectedEmotionFilter) {
+        if (!selectedEmotionFilter.isNullOrBlank()) {
+            emptyList()
+        } else {
+            artifact.effectiveEmotions.take(3).mapNotNull { raw ->
+                if (raw.isBlank()) return@mapNotNull null
+                val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
+                    it.label.equals(raw, ignoreCase = true) || 
+                    it.name.equals(raw, ignoreCase = true) 
+                }
+                val displayLabel = emotionEnum?.label?.lowercase() ?: raw.trim().lowercase()
+                val a11yLabel = emotionEnum?.label ?: raw.trim()
+                if (displayLabel.isBlank()) null else displayLabel to a11yLabel
+            }
         }
-        if (emotionEnum != null) {
-            "${emotionEnum.emoji} ${emotionEnum.label.lowercase()}"
-        } else ""
     }
 
     val resolvedIdentity = remember(artifact, creatorProfile) {
@@ -670,7 +686,41 @@ private fun LightweightArtifactCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(modifier = Modifier.height(Spacing.Large))
+            if (displayEmotions.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(Spacing.Small))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    displayEmotions.forEach { (emotionLabel, a11yLabel) ->
+                        Box(
+                            modifier = Modifier
+                                .clip(MaterialTheme.shapes.small)
+                                .background(ArtifactTheme.colors.surfaceLoom)
+                                .border(
+                                    width = 1.dp,
+                                    color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
+                                    shape = MaterialTheme.shapes.small
+                                )
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .semantics {
+                                    contentDescription = "Emotion: $a11yLabel"
+                                }
+                        ) {
+                            Text(
+                                text = emotionLabel,
+                                style = ArtifactTheme.typography.labelSmall,
+                                color = ArtifactTheme.colors.onSurfaceAura,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(if (displayEmotions.isNotEmpty()) Spacing.Medium else Spacing.Large))
 
             // Playback Row: 48dp Play Button + 40dp Static Waveform + Duration
             Row(
@@ -720,55 +770,22 @@ private fun LightweightArtifactCard(
                 }
             }
 
-            // Bottom Row: Emotion Tag (Bottom-Left) & Resonance parity (Bottom-Right)
-            val showBottomRow = displayEmotionWithEmoji.isNotEmpty() || artifact.reactionCount > 0
-            if (showBottomRow) {
+            if (artifact.reactionCount > 0) {
                 Spacer(modifier = Modifier.height(Spacing.Medium))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (displayEmotionWithEmoji.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clip(MaterialTheme.shapes.small)
-                                .background(ArtifactTheme.colors.surfaceLoom)
-                                .border(
-                                    width = 1.dp,
-                                    color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                    shape = MaterialTheme.shapes.small
-                                )
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                .semantics {
-                                    contentDescription = "Emotion: ${artifact.emotion}"
-                                }
-                        ) {
-                            Text(
-                                text = displayEmotionWithEmoji,
-                                style = ArtifactTheme.typography.labelSmall,
-                                color = ArtifactTheme.colors.onSurfaceAura,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(0.dp))
-                    }
-
-                    if (artifact.reactionCount > 0) {
-                        Spacer(modifier = Modifier.width(Spacing.Small))
-                        ResonanceDisplay(
-                            counts = ArtifactReactionCounts(
-                                artifactId = artifact.id,
-                                totalCount = artifact.reactionCount,
-                                visibility = artifact.reactionVisibility
-                            ),
-                            isOwner = false,
-                            onClick = null
-                        )
-                    }
+                    ResonanceDisplay(
+                        counts = ArtifactReactionCounts(
+                            artifactId = artifact.id,
+                            totalCount = artifact.reactionCount,
+                            visibility = artifact.reactionVisibility
+                        ),
+                        isOwner = false,
+                        onClick = null
+                    )
                 }
             }
         }

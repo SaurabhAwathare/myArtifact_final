@@ -52,41 +52,31 @@ class RecordingViewModel @Inject constructor(
     val navigationEvents = _navigationEvents.receiveAsFlow()
 
     init {
-        val currentUser = authRepository.currentUser.value
-        if (currentUser == null) {
-            diagnosticLogger.warn(DiagnosticCategory.AUTH, "RECORDING_BLOCKED_AUTH", mapOf("reason" to "USER_NULL"))
-            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-            viewModelScope.launch {
-                userSessionManager.setActivePromptId(null)
-            }
-        } else {
-            sessionUserId = currentUser.uid
-            loadInitialPrompt()
-            observeRecordingSession()
-            observeEpisodePreview(currentUser.uid)
-            
-            // Immediate start for InstantRecord flow
-            _uiState.update { it.copy(flowState = RecordingFlowState.RECORDING) }
-            
-            viewModelScope.launch {
-                _events.send(RecordingEvent.RequestStart)
+        viewModelScope.launch {
+            try {
+                promptRepository.initializeIfEmpty()
+            } catch (e: Exception) {
+                diagnosticLogger.error(DiagnosticCategory.RECORDING, "PROMPT_DB_INIT_FAILED", mapOf("error" to (e.message ?: "unknown")), e)
             }
         }
 
         authRepository.currentUser
-            .drop(1)
             .distinctUntilChangedBy { it?.uid }
-            .onEach { newUser ->
-                val newUid = newUser?.uid
-                if (newUid == null) {
+            .onEach { user ->
+                val uid = user?.uid
+                if (uid.isNullOrBlank()) {
                     sessionUserId = null
+                    diagnosticLogger.warn(DiagnosticCategory.AUTH, "RECORDING_BLOCKED_AUTH", mapOf("reason" to "USER_NULL"))
                     _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
                     userSessionManager.setActivePromptId(null)
-                } else if (newUid != sessionUserId) {
-                    sessionUserId = newUid
-                    _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                    userSessionManager.setActivePromptId(null)
+                } else if (uid != sessionUserId) {
+                    sessionUserId = uid
                     loadInitialPrompt()
+                    observeRecordingSession()
+                    observeEpisodePreview(uid)
+
+                    _uiState.update { it.copy(flowState = RecordingFlowState.RECORDING) }
+                    _events.send(RecordingEvent.RequestStart)
                 }
             }
             .launchIn(viewModelScope)
@@ -148,116 +138,8 @@ class RecordingViewModel @Inject constructor(
                     }
                 }
 
-            val hydrationResult = try {
-                promptManager.ensureHydrated(currentUid)
-            } catch (e: Exception) {
-                PromptHydrationState.Failed(e)
-            }
-            val isEstablished = promptManager.isHydrationEstablished(currentUid)
-
-            when (hydrationResult) {
-                is PromptHydrationState.Hydrated -> {
-                    _uiState.update { it.copy(showPromptRetry = false) }
-                    selectPromptAfterHydration(currentUid)
-                }
-                is PromptHydrationState.Failed -> {
-                    if (hydrationResult.isAuthOrSecurity) {
-                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                        userSessionManager.setActivePromptId(null)
-                    } else if (isEstablished) {
-                        _uiState.update { it.copy(showPromptRetry = false) }
-                        selectPromptAfterHydration(currentUid)
-                    } else {
-                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                        userSessionManager.setActivePromptId(null)
-                    }
-                }
-                is PromptHydrationState.OfflineUnavailable,
-                is PromptHydrationState.TimedOut,
-                PromptHydrationState.NotStarted,
-                PromptHydrationState.Hydrating -> {
-                    if (isEstablished) {
-                        _uiState.update { it.copy(showPromptRetry = false) }
-                        selectPromptAfterHydration(currentUid)
-                    } else {
-                        _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                        userSessionManager.setActivePromptId(null)
-                    }
-                }
-            }
-            } finally {
-                _uiState.update { it.copy(isPromptLoading = false) }
-            }
-        }
-    }
-
-    private fun launchBackgroundHydration(currentUid: String) {
-        hydrationJob?.cancel()
-        hydrationJob = viewModelScope.launch {
-            try {
-                val hydrationState = promptManager.ensureHydrated(currentUid)
-                if (hydrationState is PromptHydrationState.Failed && hydrationState.isAuthOrSecurity) {
-                    _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
-                    userSessionManager.setActivePromptId(null)
-                    return@launch
-                }
-
-                // Safeguard 1: Race Protection.
-                // Do not overwrite a prompt that the Creator has already received, selected, or started using.
-                val existingPrompt = _uiState.value.currentPrompt
-                if (existingPrompt != null) {
-                    val isApproved = promptRepository.isApprovedPrompt(existingPrompt)
-                    val isConsumed = promptManager.isPromptConsumed(currentUid, existingPrompt.id)
-                    if (isApproved && !isConsumed) {
-                        _uiState.update { it.copy(isPromptVisible = true, showPromptRetry = false) }
-                        return@launch
-                    }
-                }
-
-                selectPromptAfterHydration(currentUid)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                diagnosticLogger.warn(
-                    DiagnosticCategory.RECORDING,
-                    "PROMPT_BACKGROUND_HYDRATION_FAILED",
-                    mapOf("userId" to currentUid, "error" to (e.message ?: "unknown"))
-                )
-            }
-        }
-    }
-
-    /**
-     * Retries prompt hydration and initial prompt selection.
-     */
-    fun retryPromptHydration() {
-        if (_uiState.value.isPromptLoading) return
-        _uiState.update { it.copy(isPromptLoading = true, showPromptRetry = false) }
-        viewModelScope.launch {
-            try {
-                val currentUser = authRepository.currentUser.value
-                val currentUid = currentUser?.uid
-                if (currentUid.isNullOrBlank()) {
-                    _uiState.update { it.copy(showPromptRetry = true) }
-                    return@launch
-                }
-                sessionUserId = currentUid
-
-                // Priority 0: Active recording draft restoration (Room is authoritative)
-                val activeDraft = recordingSessionManager.getAuthoritativeActiveDraft(currentUid)
-                    ?: recordingSessionManager.getActiveDraft()?.takeIf { it.userId == currentUid && it.lifecycle == ArtifactLifecycle.RECORDING }
-                if (activeDraft != null && !activeDraft.promptId.isNullOrBlank()) {
-                    val approvedPrompt = promptRepository.getApprovedPromptById(activeDraft.promptId)
-                    if (approvedPrompt != null) {
-                        _uiState.update { it.copy(currentPrompt = approvedPrompt, isPromptVisible = true, showPromptRetry = false) }
-                        currentSessionBatch = approvedPrompt.batchNumber
-                        userSessionManager.setActivePromptId(approvedPrompt.id)
-                        return@launch
-                    }
-                }
-
                 val hydrationResult = try {
-                    promptManager.ensureHydrated(currentUid, forceRefresh = true)
+                    promptManager.ensureHydrated(currentUid)
                 } catch (e: Exception) {
                     PromptHydrationState.Failed(e)
                 }
@@ -293,6 +175,64 @@ class RecordingViewModel @Inject constructor(
                         }
                     }
                 }
+            } catch (e: Exception) {
+                diagnosticLogger.error(DiagnosticCategory.RECORDING, "PROMPT_LOAD_FAILED", mapOf("reason" to (e.message ?: "unknown")), e)
+                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+            } finally {
+                _uiState.update { it.copy(isPromptLoading = false) }
+            }
+        }
+    }
+
+    /**
+     * Retries prompt hydration and initial prompt selection.
+     */
+    fun retryPromptHydration() {
+        if (_uiState.value.isPromptLoading) return
+        _uiState.update { it.copy(isPromptLoading = true, showPromptRetry = false) }
+        viewModelScope.launch {
+            try {
+                val currentUser = authRepository.currentUser.value
+                val currentUid = currentUser?.uid
+                if (currentUid.isNullOrBlank()) {
+                    _uiState.update { it.copy(showPromptRetry = true) }
+                    return@launch
+                }
+                sessionUserId = currentUid
+
+                promptRepository.syncPromptsFromAsset()
+
+                val hydrationResult = try {
+                    promptManager.ensureHydrated(currentUid, forceRefresh = true)
+                } catch (e: Exception) {
+                    PromptHydrationState.Failed(e)
+                }
+
+                when (hydrationResult) {
+                    is PromptHydrationState.Hydrated -> {
+                        _uiState.update { it.copy(showPromptRetry = false) }
+                        selectPromptAfterHydration(currentUid)
+                    }
+                    is PromptHydrationState.Failed -> {
+                        if (hydrationResult.isAuthOrSecurity) {
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                            userSessionManager.setActivePromptId(null)
+                        } else {
+                            _uiState.update { it.copy(showPromptRetry = false) }
+                            selectPromptAfterHydration(currentUid)
+                        }
+                    }
+                    is PromptHydrationState.OfflineUnavailable,
+                    is PromptHydrationState.TimedOut,
+                    PromptHydrationState.NotStarted,
+                    PromptHydrationState.Hydrating -> {
+                        _uiState.update { it.copy(showPromptRetry = false) }
+                        selectPromptAfterHydration(currentUid)
+                    }
+                }
+            } catch (e: Exception) {
+                diagnosticLogger.error(DiagnosticCategory.RECORDING, "RETRY_PROMPT_FAILED", mapOf("reason" to (e.message ?: "unknown")), e)
+                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
             } finally {
                 _uiState.update { it.copy(isPromptLoading = false) }
             }
@@ -315,6 +255,8 @@ class RecordingViewModel @Inject constructor(
 
         // Priority 1: Navigation Argument (Must be approved canonical prompt AND unconsumed for currentUid)
         val navPromptId = savedStateHandle.get<String>("promptId")?.takeIf { it.isNotBlank() }
+        val navPromptText = savedStateHandle.get<String>("prompt")?.takeIf { it.isNotBlank() }
+
         if (navPromptId != null) {
             val approvedPrompt = promptRepository.getApprovedPromptById(navPromptId)
             if (approvedPrompt != null) {
@@ -329,19 +271,25 @@ class RecordingViewModel @Inject constructor(
                     currentSessionBatch = approvedPrompt.batchNumber
                     userSessionManager.setActivePromptId(approvedPrompt.id)
                     return
-                } else {
-                    diagnosticLogger.warn(
+                }
+            }
+        }
+
+        if (navPromptText != null) {
+            val approvedPrompt = promptRepository.getApprovedPromptByText(navPromptText)
+            if (approvedPrompt != null && approvedPrompt.id.isNotBlank() && promptRepository.isApprovedPrompt(approvedPrompt)) {
+                val isConsumed = promptManager.isPromptConsumed(currentUid, approvedPrompt.id)
+                if (!isConsumed) {
+                    diagnosticLogger.info(
                         DiagnosticCategory.RECORDING,
-                        "PROMPT_NAV_REJECTED_CONSUMED",
+                        "PROMPT_NAV_TEXT_ACCEPTED",
                         mapOf("userId" to currentUid, "promptId" to approvedPrompt.id)
                     )
+                    _uiState.update { it.copy(currentPrompt = approvedPrompt, isPromptVisible = true, showPromptRetry = false) }
+                    currentSessionBatch = approvedPrompt.batchNumber
+                    userSessionManager.setActivePromptId(approvedPrompt.id)
+                    return
                 }
-            } else {
-                diagnosticLogger.warn(
-                    DiagnosticCategory.RECORDING,
-                    "PROMPT_NAV_REJECTED_UNAPPROVED",
-                    mapOf("userId" to currentUid, "promptId" to navPromptId)
-                )
             }
         }
 
@@ -470,6 +418,34 @@ class RecordingViewModel @Inject constructor(
         viewModelScope.launch {
             userSessionManager.setActivePromptId(null)
             _uiState.update { it.copy(error = null, status = RecordingStatus.IDLE) }
+        }
+    }
+
+    fun setInitialPrompt(promptId: String?, promptText: String?) {
+        if (promptId.isNullOrBlank() && promptText.isNullOrBlank()) return
+        viewModelScope.launch {
+            val currentUser = authRepository.currentUser.value
+            val currentUid = currentUser?.uid ?: return@launch
+
+            if (!promptId.isNullOrBlank()) {
+                val approved = promptRepository.getApprovedPromptById(promptId)
+                if (approved != null && !promptManager.isPromptConsumed(currentUid, approved.id)) {
+                    _uiState.update { it.copy(currentPrompt = approved, isPromptVisible = true, showPromptRetry = false) }
+                    currentSessionBatch = approved.batchNumber
+                    userSessionManager.setActivePromptId(approved.id)
+                    return@launch
+                }
+            }
+
+            if (!promptText.isNullOrBlank()) {
+                val approved = promptRepository.getApprovedPromptByText(promptText)
+                if (approved != null && !promptManager.isPromptConsumed(currentUid, approved.id)) {
+                    _uiState.update { it.copy(currentPrompt = approved, isPromptVisible = true, showPromptRetry = false) }
+                    currentSessionBatch = approved.batchNumber
+                    userSessionManager.setActivePromptId(approved.id)
+                    return@launch
+                }
+            }
         }
     }
 

@@ -51,6 +51,10 @@ class PromptRepository @Inject constructor(
         return canonical.question == prompt.question
     }
 
+    suspend fun getPromptCount(): Int = withContext(Dispatchers.IO) {
+        try { promptDao.get().getPromptCount() } catch (_: Exception) { 0 }
+    }
+
     /**
      * Derives a prompt's batch number from its ID when explicit batch is missing or invalid.
      * Validates ID format (e.g. B1_001 -> 1, B8_250 -> 8).
@@ -81,6 +85,19 @@ class PromptRepository @Inject constructor(
             }
         }
         canonical
+    }
+
+    suspend fun getApprovedPromptByText(text: String): ReflectionPrompt? = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext null
+        syncPromptsFromAsset()
+        val canonical = approvedPromptsMap.values.find { it.question.equals(text, ignoreCase = true) }
+        if (canonical != null) {
+            val entity = promptDao.get().getPromptById(canonical.id)
+            if (entity != null && isApprovedPrompt(entity.toDomainModel())) return@withContext entity.toDomainModel()
+            return@withContext canonical
+        }
+        val entity = promptDao.get().getPromptByText(text)?.toDomainModel()
+        if (entity != null && isApprovedPrompt(entity)) entity else null
     }
 
     /**
@@ -150,10 +167,19 @@ class PromptRepository @Inject constructor(
 
         for (i in 0 until 8) {
             val targetBatch = ((startBatchNumber - 1 + i) % 8) + 1
-            val entity = promptDao.get().getNextUnconsumedPromptInBatch(userId, targetBatch)
+            var entity = promptDao.get().getNextUnconsumedPromptInBatch(userId, targetBatch)
+            if (entity == null) {
+                entity = promptDao.get().getNextUnconsumedPromptByPrefix(userId, "B${targetBatch}_")
+            }
             if (entity != null) {
                 return@withContext PromptSelectionResult.Success(entity.toDomainModel(), targetBatch)
             }
+        }
+
+        val fallbackEntity = promptDao.get().getAnyUnconsumedPrompt(userId)
+        if (fallbackEntity != null) {
+            val batch = deriveBatchFromId(fallbackEntity.id, fallbackEntity.batchNumber)
+            return@withContext PromptSelectionResult.Success(fallbackEntity.toDomainModel(), batch)
         }
 
         PromptSelectionResult.CatalogExhausted
@@ -268,28 +294,27 @@ class PromptRepository @Inject constructor(
         promptDao.get().markAsConsumed(promptId)
     }
 
-    suspend fun getSmartFallback(mood: String? = null): ReflectionPrompt? = withContext(Dispatchers.IO) {
-        val syncResult = syncPromptsFromAsset()
-        if (syncResult.isFailure) return@withContext null
+    suspend fun getSmartFallback(userId: String = "", mood: String? = null): ReflectionPrompt? = withContext(Dispatchers.IO) {
+        syncPromptsFromAsset()
 
         val entity = if (mood != null) {
             promptDao.get().getOldestPromptByMood(mood) ?: promptDao.get().getOldestPrompt()
         } else {
             promptDao.get().getOldestPrompt()
-        }
+        } ?: if (userId.isNotBlank()) promptDao.get().getAnyUnconsumedPrompt(userId) else promptDao.get().getAnyUnconsumedPrompt("")
 
-        entity?.let {
+        val domainModel = entity?.toDomainModel()
+
+        domainModel?.let {
             recordUsage(it.id)
-            val domainModel = it.toDomainModel()
-            
-            if (mood != null && (domainModel.question.contains("[EMOTION]"))) {
-                val expandedQuestion = domainModel.question.replace(
+            if (mood != null && (it.question.contains("[EMOTION]"))) {
+                val expandedQuestion = it.question.replace(
                     "[EMOTION]",
                     mood.replaceFirstChar { char -> if (char.isLowerCase()) char.titlecase(Locale.getDefault()) else char.toString() }
                 )
-                domainModel.copy(question = expandedQuestion)
+                it.copy(question = expandedQuestion)
             } else {
-                domainModel
+                it
             }
         }
     }
@@ -301,7 +326,8 @@ class PromptRepository @Inject constructor(
      */
     suspend fun syncPromptsFromAsset(): Result<Unit> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
-            if (approvedPromptsMap.isNotEmpty() && isSynced && promptDao.get().getPromptCount() > 0) {
+            val countInDb = try { promptDao.get().getPromptCount() } catch (_: Exception) { 0 }
+            if (approvedPromptsMap.isNotEmpty() && isSynced && countInDb > 0) {
                 return@withContext Result.success(Unit)
             }
             try {

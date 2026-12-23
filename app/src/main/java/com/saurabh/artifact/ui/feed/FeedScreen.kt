@@ -4,6 +4,7 @@ import android.content.Intent
 import androidx.core.net.toUri
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,6 +60,7 @@ import com.saurabh.artifact.ui.components.PetalChip
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
 import com.saurabh.artifact.ui.components.ArtifactAvatar
 import com.saurabh.artifact.ui.theme.ArtifactTheme
+import com.saurabh.artifact.ui.theme.CardShape
 import com.saurabh.artifact.ui.theme.GoldAura500
 import com.saurabh.artifact.util.StartupTracer
 import com.saurabh.artifact.ui.components.BrandTitle
@@ -345,7 +347,7 @@ private fun FeedVibeHeader(
     modifier: Modifier = Modifier,
     isTransitioning: Boolean = false
 ) {
-    Column(modifier = modifier.padding(bottom = 8.dp)) {
+    Column(modifier = modifier.padding(bottom = 4.dp)) {
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -369,20 +371,24 @@ private fun FeedVibeHeader(
             }
         }
 
-        // Subtle, non-disruptive loading indicator during emotion transition
-        AnimatedVisibility(
-            visible = isTransitioning,
-            enter = fadeIn(animationSpec = tween(200)),
-            exit = fadeOut(animationSpec = tween(200))
+        // Fixed-height indicator container prevents layout jumps during filter transitions
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .padding(top = 2.dp),
+            contentAlignment = Alignment.Center
         ) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp)
-                    .height(2.dp),
-                color = Color(0xFFFFB84D), // Warm Amber
-                trackColor = Color.Transparent
-            )
+            if (isTransitioning) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .height(2.dp),
+                    color = Color(0xFFFFB84D), // Warm Amber
+                    trackColor = Color.Transparent
+                )
+            }
         }
     }
 }
@@ -461,7 +467,8 @@ internal fun FeedContent(
                             onReportClick = onReportClick,
                             onAuthorClick = onAuthorClick,
                             onResonatorsCountClick = onResonatorsCountClick,
-                            feedArtifact = FeedArtifact(item.artifact)
+                            feedArtifact = FeedArtifact(item.artifact),
+                            selectedEmotionFilter = committedEmotion
                         )
                     }
                     is FeedDisplayItem.BreakItem -> {
@@ -583,7 +590,8 @@ fun ArtifactItem(
     onAuthorClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     onResonatorsCountClick: ((String) -> Unit)? = null,
-    feedArtifact: FeedArtifact? = null
+    feedArtifact: FeedArtifact? = null,
+    selectedEmotionFilter: String? = null
 ) {
     // Isolated State Collection: This item ONLY recomposes when its specific artifact data or status changes
     val artifact by remember(viewModel, artifactId) {
@@ -630,6 +638,7 @@ fun ArtifactItem(
             isBuffering = isCurrentBuffering,
             hydrationLevel = hydrationLevel,
             creatorProfile = creatorProfile,
+            selectedEmotionFilter = selectedEmotionFilter,
             onPlayClick = { 
                 viewModel.playAudio(art, effectiveReason) 
                 viewModel.onArtifactFocused(artifactId)
@@ -749,7 +758,8 @@ fun SecurityNudgeCard(onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = ArtifactTheme.colors.surfaceHearth),
-        shape = RoundedCornerShape(16.dp)
+        shape = CardShape,
+        border = BorderStroke(1.dp, ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f))
     ) {
         Row(
             modifier = Modifier.padding(16.dp),

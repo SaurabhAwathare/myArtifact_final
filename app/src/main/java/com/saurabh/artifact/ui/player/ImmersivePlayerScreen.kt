@@ -443,7 +443,7 @@ fun ImmersivePlayerScreen(
                         )
                     }
 
-                    // 5. Interaction Layer (Standardized 4-item toolbar or Draft Actions)
+                    // 5. Interaction Layer (Standardized toolbar or Draft Actions)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

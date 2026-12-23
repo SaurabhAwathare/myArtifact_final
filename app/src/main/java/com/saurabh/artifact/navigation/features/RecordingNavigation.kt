@@ -67,8 +67,9 @@ fun NavGraphBuilder.recordingNavigation(
     composable<PreRecordingWarning> { backStackEntry ->
         val route = backStackEntry.toRoute<PreRecordingWarning>()
         PreRecordingWarningScreen(
-            onContinue = {
-                navController.navigate(InstantRecord(promptId = route.promptId, prompt = route.prompt)) {
+            onContinue = { selectedPrompt ->
+                val targetPrompt = selectedPrompt ?: route.prompt
+                navController.navigate(InstantRecord(promptId = route.promptId, prompt = targetPrompt)) {
                     popUpTo(PreRecordingWarning()) { inclusive = true }
                     launchSingleTop = true
                 }
@@ -78,8 +79,11 @@ fun NavGraphBuilder.recordingNavigation(
         )
     }
 
-    composable<InstantRecord> {
+    composable<InstantRecord> { backStackEntry ->
+        val route = backStackEntry.toRoute<InstantRecord>()
         RecordingScreen(
+            promptId = route.promptId,
+            promptText = route.prompt,
             onFinished = { draftId ->
                 // Navigate to the post-recording decision screen
                 diagnosticLogger.info(DiagnosticCategory.NAVIGATION, "NAVIGATE_TO_POST_RECORDING_DECISION", mapOf(LogKeys.DRAFT_ID to draftId, "source" to "InstantRecord"))

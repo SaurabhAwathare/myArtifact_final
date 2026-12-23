@@ -12,10 +12,17 @@
 # Kotlin Coroutines
 -keepclassmembers class kotlinx.coroutines.** { *; }
 
-# Project Models
-# Keeping model classes to prevent issues with reflection/serialization (e.g. Firebase)
+# Project Models & Local Data Layer
+# Keeping model and local entity/DAO classes to prevent issues with reflection/serialization/Room
 -keep class com.saurabh.artifact.model.** { *; }
 -keep class com.saurabh.artifact.data.remote.model.** { *; }
+-keep class com.saurabh.artifact.data.local.** { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+
+# Navigation Routes (KotlinX Serialization for Navigation Compose 2.8+)
+-keep class com.saurabh.artifact.navigation.** { *; }
+-keep @kotlinx.serialization.Serializable class * { *; }
 
 # Preserve constructor parameters for Artifact to support reflection-based deserialization
 # Note: This rule preserves constructor information only. It should be retained only if runtime validation confirms it is required.

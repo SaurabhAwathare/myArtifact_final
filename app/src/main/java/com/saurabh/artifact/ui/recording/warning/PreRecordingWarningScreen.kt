@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +44,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -815,10 +817,14 @@ fun PermissionExplanationCard(
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            TextButton(
+            OutlinedButton(
                 onClick = if (isPermanentlyDenied) onOpenSettings else onGrantPermission,
-                colors = ButtonDefaults.textButtonColors(contentColor = GoldAura500),
-                modifier = Modifier.height(48.dp) // Minimum 48dp touch target
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = GoldAura500
+                ),
+                border = BorderStroke(1.dp, GoldAura500.copy(alpha = 0.6f)),
+                shape = CardShape,
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(
                     text = if (isPermanentlyDenied) {

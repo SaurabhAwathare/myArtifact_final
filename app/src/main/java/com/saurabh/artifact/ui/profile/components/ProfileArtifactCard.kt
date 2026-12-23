@@ -6,7 +6,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -112,17 +111,15 @@ fun ProfileArtifactCard(
         dateFormat.format(artifact.createdAt.toDate())
     }
 
-    val displayEmotionWithEmoji = remember(artifact.emotion) {
-        if (artifact.emotion.isBlank()) return@remember ""
-        val emotionEnum = Emotion.entries.find { 
-            it.label.equals(artifact.emotion, ignoreCase = true) || 
-            it.name.equals(artifact.emotion, ignoreCase = true) 
-        }
-        if (emotionEnum != null) {
-            "${emotionEnum.emoji} ${emotionEnum.label.lowercase()}"
-        } else {
-            artifact.emotion.lowercase()
-        }
+    val displayEmotions = remember(artifact.effectiveEmotions) {
+        artifact.effectiveEmotions.take(3).mapNotNull { raw ->
+            if (raw.isBlank()) return@mapNotNull null
+            val emotionEnum = Emotion.entries.find { 
+                it.label.equals(raw, ignoreCase = true) || 
+                it.name.equals(raw, ignoreCase = true) 
+            }
+            emotionEnum?.label?.lowercase() ?: raw.trim().lowercase()
+        }.filter { it.isNotBlank() }
     }
 
     val effectiveDurationMs = artifact.durationMs
@@ -252,6 +249,40 @@ fun ProfileArtifactCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+
+                        if (displayEmotions.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                displayEmotions.forEach { emotionLabel ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(MaterialTheme.shapes.small)
+                                            .background(ArtifactTheme.colors.surfaceLoom)
+                                            .border(
+                                                width = 1.dp,
+                                                color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
+                                                shape = MaterialTheme.shapes.small
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            .semantics {
+                                                contentDescription = "Emotion: $emotionLabel"
+                                            }
+                                    ) {
+                                        Text(
+                                            text = emotionLabel,
+                                            style = ArtifactTheme.typography.labelSmall,
+                                            color = ArtifactTheme.colors.onSurfaceAura,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(Spacing.Small))
@@ -269,7 +300,7 @@ fun ProfileArtifactCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(Spacing.Large))
+                Spacer(modifier = Modifier.height(if (displayEmotions.isNotEmpty()) Spacing.Medium else Spacing.Large))
 
                 // Center: Audio Controls & Waveform
                 Row(
@@ -335,46 +366,16 @@ fun ProfileArtifactCard(
                     }
                 }
 
-                // Bottom Row: Emotion Tag (Bottom-Left) & Contextual Metadata (Bottom-Right)
-                // Responsive flow arrangement: prevents horizontal overflow on compact screens & enlarged font scales
-                val showBottomRow = displayEmotionWithEmoji.isNotEmpty() || isDraft || artifact.reactionCount > 0
+                // Bottom Row: Contextual Metadata (Draft Status or Reaction Counts at Bottom-Right)
+                val showBottomRow = isDraft || artifact.reactionCount > 0
                 if (showBottomRow) {
                     Spacer(modifier = Modifier.height(Spacing.Medium))
 
-                    FlowRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(Spacing.Small)
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Bottom-Left: Emotion Tag Chip
-                        if (displayEmotionWithEmoji.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(MaterialTheme.shapes.small)
-                                    .background(ArtifactTheme.colors.surfaceLoom)
-                                    .border(
-                                        width = 1.dp,
-                                        color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                        shape = MaterialTheme.shapes.small
-                                    )
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    .semantics {
-                                        contentDescription = "Emotion: ${artifact.emotion}"
-                                    }
-                            ) {
-                                Text(
-                                    text = displayEmotionWithEmoji,
-                                    style = ArtifactTheme.typography.labelSmall,
-                                    color = ArtifactTheme.colors.onSurfaceAura,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.width(0.dp))
-                        }
-
-                        // Bottom-Right: Contextual Information (Draft Status or Reaction Counts)
                         if (isDraft) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
