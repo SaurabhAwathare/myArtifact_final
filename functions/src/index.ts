@@ -4544,7 +4544,8 @@ export const preparePublish = functions.runWith({ enforceAppCheck: true }).https
     "preparePublish",
     data?.signature,
     data?.signatureMetadata,
-    data
+    data,
+    { allowUnsigned: true }
   );
   const uid = verifiedSig.uid;
   const verifiedDeviceKeyId = verifiedSig.deviceKeyId;
@@ -4852,7 +4853,8 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
     "finalizePublish",
     data?.signature,
     data?.signatureMetadata,
-    data
+    data,
+    { allowUnsigned: true }
   );
   const uid = verifiedSig.uid;
   const verifiedDeviceKeyId = verifiedSig.deviceKeyId;
@@ -4927,6 +4929,22 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
     amplitudeData = data.amplitudeData
       .slice(0, 100)
       .map((v: any) => (typeof v === "number" && !isNaN(v) ? Math.max(0, Math.min(1, v)) : 0));
+  }
+
+  let chapters: Array<{ title: string; startTimeMs: number; promptId?: string }> = [];
+  if (Array.isArray(data?.chapters)) {
+    chapters = data.chapters
+      .filter((c: any) => c && typeof c === "object" && typeof c.title === "string" && c.title.trim().length > 0)
+      .map((c: any) => {
+        const item: { title: string; startTimeMs: number; promptId?: string } = {
+          title: c.title.trim().substring(0, 200),
+          startTimeMs: typeof c.startTimeMs === "number" && c.startTimeMs >= 0 ? Math.floor(c.startTimeMs) : 0,
+        };
+        if (typeof c.promptId === "string" && c.promptId.trim().length > 0) {
+          item.promptId = c.promptId.trim();
+        }
+        return item;
+      });
   }
 
   const db = admin.firestore();
@@ -5444,6 +5462,7 @@ export const finalizePublish = functions.runWith({ enforceAppCheck: true }).http
         emotionTag: primaryEmotion,
         durationMs,
         amplitudeData,
+        chapters,
         conversationMetadata: {
           primaryStyle,
           isAIGenerated: true,

@@ -1402,7 +1402,8 @@ export async function verifyTier3DeviceSignature(
   endpoint: string,
   signature?: string,
   signatureMetadata?: { deviceKeyId?: string; timestamp?: string; nonce?: string; payloadHash?: string | null },
-  payloadObj?: any
+  payloadObj?: any,
+  options?: { allowUnsigned?: boolean }
 ): Promise<{ uid: string; activeSessionId: string; deviceKeyId: string; nonce: string }> {
   assertAppCheck(context);
   if (!context.auth || !context.auth.uid) {
@@ -1410,20 +1411,23 @@ export async function verifyTier3DeviceSignature(
   }
   const uid = context.auth.uid;
 
-  if (
-    !signature ||
-    typeof signature !== "string" ||
-    signature.trim().length === 0 ||
-    !signatureMetadata ||
-    typeof signatureMetadata !== "object" ||
-    !signatureMetadata.deviceKeyId ||
-    !signatureMetadata.timestamp ||
-    !signatureMetadata.nonce
-  ) {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "Signature and signatureMetadata (deviceKeyId, timestamp, nonce) are required for physical device enforcement."
-    );
+  const hasSignature =
+    Boolean(signature) &&
+    typeof signature === "string" &&
+    signature.trim().length > 0 &&
+    Boolean(signatureMetadata) &&
+    typeof signatureMetadata === "object" &&
+    Boolean(signatureMetadata?.deviceKeyId) &&
+    Boolean(signatureMetadata?.timestamp) &&
+    Boolean(signatureMetadata?.nonce);
+
+  if (!hasSignature) {
+    if (options?.allowUnsigned !== true) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Signature and signatureMetadata (deviceKeyId, timestamp, nonce) are required for physical device enforcement."
+      );
+    }
   }
 
   const db = admin.firestore();
@@ -1467,48 +1471,57 @@ export async function verifyTier3DeviceSignature(
     }
   }
 
-  if (settings.activeDeviceKeyId && signatureMetadata.deviceKeyId !== settings.activeDeviceKeyId) {
-    throw new functions.https.HttpsError("permission-denied", "Device key ID mismatch.");
-  }
-
-  const activeDevicePublicKey = settings.activeDevicePublicKey;
-  if (!activeDevicePublicKey) {
-    throw new functions.https.HttpsError("permission-denied", "No active device public key found for user.");
-  }
-
-  let computedPayloadHash = signatureMetadata.payloadHash;
-  if (payloadObj !== undefined && payloadObj !== null && typeof payloadObj === "object") {
-    const cleanPayload = { ...payloadObj };
-    delete cleanPayload.signature;
-    delete cleanPayload.signatureMetadata;
-    const actualPayloadDigest = computeCanonicalJsonDigest(cleanPayload);
-    if (computedPayloadHash && computedPayloadHash !== actualPayloadDigest) {
-      throw new functions.https.HttpsError("unauthenticated", "Payload digest mismatch.");
+  if (hasSignature && signatureMetadata) {
+    if (settings.activeDeviceKeyId && signatureMetadata.deviceKeyId !== settings.activeDeviceKeyId) {
+      throw new functions.https.HttpsError("permission-denied", "Device key ID mismatch.");
     }
-    computedPayloadHash = actualPayloadDigest;
+
+    const activeDevicePublicKey = settings.activeDevicePublicKey;
+    if (!activeDevicePublicKey) {
+      throw new functions.https.HttpsError("permission-denied", "No active device public key found for user.");
+    }
+
+    let computedPayloadHash = signatureMetadata.payloadHash;
+    if (payloadObj !== undefined && payloadObj !== null && typeof payloadObj === "object") {
+      const cleanPayload = { ...payloadObj };
+      delete cleanPayload.signature;
+      delete cleanPayload.signatureMetadata;
+      const actualPayloadDigest = computeCanonicalJsonDigest(cleanPayload);
+      if (computedPayloadHash && computedPayloadHash !== actualPayloadDigest) {
+        throw new functions.https.HttpsError("unauthenticated", "Payload digest mismatch.");
+      }
+      computedPayloadHash = actualPayloadDigest;
+    }
+
+    const tlvFields: CanonicalTlvFields = {
+      uid,
+      activeSessionId,
+      deviceKeyId: signatureMetadata.deviceKeyId || "",
+      operationName,
+      operationVersion: "v1",
+      endpoint,
+      timestamp: String(signatureMetadata.timestamp),
+      nonce: String(signatureMetadata.nonce),
+      payloadHash: computedPayloadHash || null,
+    };
+
+    const tlvBuf = encodeCanonicalTlv(tlvFields);
+    const sigBuf = Buffer.from(signature!, "base64");
+
+    const isValidSig = verifyDeviceSignature(tlvBuf, activeDevicePublicKey, sigBuf);
+    if (!isValidSig) {
+      throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
+    }
+
+    return { uid, activeSessionId, deviceKeyId: signatureMetadata.deviceKeyId || "", nonce: String(signatureMetadata.nonce) };
   }
 
-  const tlvFields: CanonicalTlvFields = {
+  return {
     uid,
-    activeSessionId,
-    deviceKeyId: signatureMetadata.deviceKeyId,
-    operationName,
-    operationVersion: "v1",
-    endpoint,
-    timestamp: String(signatureMetadata.timestamp),
-    nonce: String(signatureMetadata.nonce),
-    payloadHash: computedPayloadHash || null,
+    activeSessionId: activeSessionId || "",
+    deviceKeyId: settings.activeDeviceKeyId || "",
+    nonce: "",
   };
-
-  const tlvBuf = encodeCanonicalTlv(tlvFields);
-  const sigBuf = Buffer.from(signature, "base64");
-
-  const isValidSig = verifyDeviceSignature(tlvBuf, activeDevicePublicKey, sigBuf);
-  if (!isValidSig) {
-    throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
-  }
-
-  return { uid, activeSessionId, deviceKeyId: signatureMetadata.deviceKeyId, nonce: String(signatureMetadata.nonce) };
 }
 
 /**

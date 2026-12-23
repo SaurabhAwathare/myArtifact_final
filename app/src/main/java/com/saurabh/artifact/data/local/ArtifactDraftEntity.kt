@@ -109,4 +109,7 @@ data class ArtifactDraftEntity(
 
     // Artifact Prompt System Phase 1
     @ColumnInfo(defaultValue = "NULL") val promptId: String? = null,
+
+    // Automatic Chapters System Phase 2
+    @ColumnInfo(defaultValue = "[]") val chapters: List<ArtifactChapter> = emptyList(),
 ) : UploadProgress

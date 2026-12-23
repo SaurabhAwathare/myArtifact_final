@@ -31,7 +31,8 @@ data class PlayerArtifact(
     val avatarConfig: AvatarConfiguration = AvatarConfiguration.DEFAULT,
     val qualifiedPlayCount: Long = 0L,
     val commentCount: Long = 0L,
-    val savedCount: Long = 0L
+    val savedCount: Long = 0L,
+    val chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList()
 ) {
     val effectiveEmotions: List<String>
         get() = emotions.ifEmpty { if (emotion.isNotBlank()) listOf(emotion) else emptyList() }

@@ -21,6 +21,10 @@ data class PlayerUiState(
     val isExpanded: Boolean = false,
     val playerMode: PlayerMode = PlayerMode.HIDDEN,
 
+    // Automatic Chapters (Phase 4)
+    val activeChapter: ArtifactChapter? = null,
+    val showChapterSelector: Boolean = false,
+
     // Qualified Play Count (Phase 2.15C.4)
     val qualifiedPlayCount: Long = 0L,
     val commentCount: Long = 0L,

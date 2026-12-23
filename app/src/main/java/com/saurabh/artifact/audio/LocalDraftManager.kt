@@ -37,7 +37,8 @@ class LocalDraftManager @Inject constructor(
         title: String? = null,
         emotion: Emotion? = null,
         emotions: List<Emotion> = emptyList(),
-        promptId: String? = null
+        promptId: String? = null,
+        chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList()
     ): Result<Unit> {
         return try {
             val effectiveEmotions = if (emotions.isNotEmpty()) emotions else if (emotion != null) listOf(emotion) else emptyList()
@@ -50,7 +51,8 @@ class LocalDraftManager @Inject constructor(
                 title = title,
                 emotion = primaryEmotion,
                 emotions = effectiveEmotions,
-                promptId = promptId
+                promptId = promptId,
+                chapters = chapters
             )
             val file = getManifestFile(draftId)
             encryptedStorageManager.getEncryptedOutputStream(file).use { output ->

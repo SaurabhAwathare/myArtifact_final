@@ -75,7 +75,8 @@ class RecordingRepository @Inject constructor(
         checksum: String? = null,
         isEncrypted: Boolean = false,
         mimeType: String = "audio/wav",
-        promptId: String? = null
+        promptId: String? = null,
+        chapters: List<ArtifactChapter> = emptyList()
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val currentUserId = userRepository.getCurrentUserId() 
@@ -103,6 +104,7 @@ class RecordingRepository @Inject constructor(
                 lifecycle = if (durationMs > 0) ArtifactLifecycle.REVIEW_REQUIRED else ArtifactLifecycle.RECORDING,
                 mimeType = mimeType,
                 promptId = promptId,
+                chapters = chapters,
                 status = DraftStatus(
                     publication = SyncStatus.LocalOnly
                 ),
@@ -118,7 +120,8 @@ class RecordingRepository @Inject constructor(
                 mimeType = mimeType,
                 title = null,
                 emotion = null,
-                promptId = promptId
+                promptId = promptId,
+                chapters = chapters
             ).getOrThrow()
             
             draftDao.get().insert(draft)

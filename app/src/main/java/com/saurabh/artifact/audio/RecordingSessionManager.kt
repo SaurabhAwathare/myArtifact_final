@@ -159,7 +159,8 @@ class RecordingSessionManager @Inject constructor(
 
     suspend fun startNewSession(
         explicitDraftId: String? = null,
-        promptId: String? = null
+        promptId: String? = null,
+        initialPromptText: String? = null
     ): Result<Unit> = sessionMutex.withLock {
         val currentStatus = _rawServiceState.value.status
         if (currentStatus != RecordingStatus.IDLE && currentStatus != RecordingStatus.FAILED && currentStatus != RecordingStatus.COMPLETED) {
@@ -187,11 +188,19 @@ class RecordingSessionManager @Inject constructor(
                 val file = withContext(Dispatchers.IO) {
                     localDraftManager.createDraftFile(draftId, "wav")
                 }
+                val initialText = initialPromptText ?: "Reflection Prompt"
+                val initialChapters = if (!promptId.isNullOrBlank() || !initialPromptText.isNullOrBlank()) {
+                    listOf(com.saurabh.artifact.model.ArtifactChapter(title = initialText, startTimeMs = 0L, promptId = promptId))
+                } else {
+                    emptyList()
+                }
+
                 recordingRepository.createDraft(
                     id = draftId,
                     path = file.absolutePath,
                     durationMs = 0,
-                    promptId = promptId
+                    promptId = promptId,
+                    chapters = initialChapters
                 ).getOrThrow()
                 draft = draftDao.get().getDraftById(draftId, userId)
 
@@ -258,9 +267,17 @@ class RecordingSessionManager @Inject constructor(
         _reservationError.value = null
     }
 
-    suspend fun updateActiveDraftPrompt(newPromptId: String): Result<Unit> = sessionMutex.withLock {
+    suspend fun updateActiveDraftPrompt(newPromptId: String, newPromptText: String? = null): Result<Unit> {
+        val effectiveText = newPromptText ?: newPromptId
+        return recordNextPromptChapter(newPromptId, effectiveText)
+    }
+
+    suspend fun recordNextPromptChapter(
+        newPromptId: String,
+        newPromptText: String
+    ): Result<Unit> = sessionMutex.withLock {
         val userId = userRepository.getCurrentUserId() ?: run {
-            diagnosticLogger.error(DiagnosticCategory.RECORDING, "UPDATE_DRAFT_PROMPT_FAILED_UNAUTHENTICATED")
+            diagnosticLogger.error(DiagnosticCategory.RECORDING, "UPDATE_DRAFT_CHAPTERS_FAILED_UNAUTHENTICATED")
             return@withLock Result.failure(IllegalStateException("User unauthenticated"))
         }
 
@@ -270,9 +287,54 @@ class RecordingSessionManager @Inject constructor(
         }
 
         try {
-            val rowsUpdated = draftDao.get().updateDraftPromptId(
+            val currentDraft = _activeDraft.value ?: draftDao.get().getDraftById(draftId, userId)
+            val currentPosMs = _rawServiceState.value.durationSeconds * 1000L
+            val existingChapters = currentDraft?.chapters?.toMutableList() ?: mutableListOf()
+
+            val MIN_CHAPTER_INTERVAL_MS = 1000L
+
+            if (existingChapters.isEmpty()) {
+                existingChapters.add(
+                    com.saurabh.artifact.model.ArtifactChapter(
+                        title = newPromptText,
+                        startTimeMs = 0L,
+                        promptId = newPromptId
+                    )
+                )
+            } else {
+                val lastChapter = existingChapters.last()
+                val timeSinceLastChapter = currentPosMs - lastChapter.startTimeMs
+
+                if (lastChapter.startTimeMs == 0L && currentPosMs == 0L) {
+                    // Edge Case 1: Unanswered initial prompt skipped before recording audio (at t=0ms)
+                    existingChapters[existingChapters.lastIndex] = com.saurabh.artifact.model.ArtifactChapter(
+                        title = newPromptText,
+                        startTimeMs = 0L,
+                        promptId = newPromptId
+                    )
+                } else if (timeSinceLastChapter < MIN_CHAPTER_INTERVAL_MS) {
+                    // Edge Case 2: Debounce rapid repeated Next Prompt clicks
+                    existingChapters[existingChapters.lastIndex] = lastChapter.copy(
+                        title = newPromptText,
+                        promptId = newPromptId
+                    )
+                } else {
+                    // Normal case: Append new timestamped chapter
+                    existingChapters.add(
+                        com.saurabh.artifact.model.ArtifactChapter(
+                            title = newPromptText,
+                            startTimeMs = currentPosMs,
+                            promptId = newPromptId
+                        )
+                    )
+                }
+            }
+
+            val updatedChapters = existingChapters.toList()
+            val rowsUpdated = draftDao.get().updateDraftChapters(
                 id = draftId,
                 userId = userId,
+                chapters = updatedChapters,
                 promptId = newPromptId,
                 expectedLifecycle = ArtifactLifecycle.RECORDING
             )
@@ -280,14 +342,14 @@ class RecordingSessionManager @Inject constructor(
             if (rowsUpdated <= 0) {
                 diagnosticLogger.error(
                     DiagnosticCategory.RECORDING,
-                    "UPDATE_DRAFT_PROMPT_FAILED_NO_ROWS",
+                    "UPDATE_DRAFT_CHAPTERS_FAILED_NO_ROWS",
                     mapOf(LogKeys.DRAFT_ID to draftId, "userId" to userId, "promptId" to newPromptId)
                 )
-                return@withLock Result.failure(IllegalStateException("Failed to update prompt for draft $draftId (affected 0 rows)"))
+                return@withLock Result.failure(IllegalStateException("Failed to update chapters for draft $draftId (affected 0 rows)"))
             }
 
-            val currentDraft = _activeDraft.value ?: draftDao.get().getDraftById(draftId, userId)
             val updatedDraft = currentDraft?.copy(
+                chapters = updatedChapters,
                 promptId = newPromptId,
                 updatedAt = System.currentTimeMillis()
             )
@@ -302,21 +364,22 @@ class RecordingSessionManager @Inject constructor(
                     title = currentDraft.title,
                     emotion = currentDraft.emotion,
                     emotions = currentDraft.emotions,
-                    promptId = newPromptId
+                    promptId = newPromptId,
+                    chapters = updatedChapters
                 )
             }
 
             diagnosticLogger.info(
                 DiagnosticCategory.RECORDING,
-                "ACTIVE_DRAFT_PROMPT_UPDATED",
-                mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to newPromptId)
+                "ACTIVE_DRAFT_CHAPTERS_UPDATED",
+                mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to newPromptId, "chapterCount" to updatedChapters.size)
             )
 
             Result.success(Unit)
         } catch (e: Exception) {
             diagnosticLogger.error(
                 DiagnosticCategory.RECORDING,
-                "UPDATE_DRAFT_PROMPT_EXCEPTION",
+                "UPDATE_DRAFT_CHAPTERS_EXCEPTION",
                 mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to newPromptId),
                 e
             )

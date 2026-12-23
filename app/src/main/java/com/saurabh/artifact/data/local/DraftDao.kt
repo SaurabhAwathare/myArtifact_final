@@ -206,6 +206,17 @@ interface DraftDao {
         timestamp: Long = System.currentTimeMillis()
     ): Int
 
+    /** User-scoped: Targeted update of draft chapters and active prompt association with ownership and lifecycle enforcement. */
+    @Query("UPDATE artifact_drafts SET chapters = :chapters, promptId = :promptId, updatedAt = :timestamp WHERE id = :id AND userId = :userId AND lifecycle = :expectedLifecycle")
+    suspend fun updateDraftChapters(
+        id: String,
+        userId: String,
+        chapters: List<ArtifactChapter>,
+        promptId: String?,
+        expectedLifecycle: ArtifactLifecycle = ArtifactLifecycle.RECORDING,
+        timestamp: Long = System.currentTimeMillis()
+    ): Int
+
     /** System/Internal: Query upload task status for draft to detect active publishing. */
     @Query("SELECT * FROM upload_tasks WHERE draftId = :draftId")
     suspend fun _getUploadTaskByDraftId(draftId: String): UploadTaskEntity?

@@ -144,4 +144,14 @@ class Converters {
     @TypeConverter
     fun toSecureString(value: String?): com.saurabh.artifact.util.SecureString? = 
         value?.let { com.saurabh.artifact.util.SecureString.fromString(it) }
+
+    @TypeConverter
+    fun fromArtifactChapterList(value: List<com.saurabh.artifact.model.ArtifactChapter>): String = Json.encodeToString(value)
+
+    @TypeConverter
+    fun toArtifactChapterList(value: String): List<com.saurabh.artifact.model.ArtifactChapter> = try {
+        Json.decodeFromString(value)
+    } catch (_: Exception) {
+        emptyList()
+    }
 }

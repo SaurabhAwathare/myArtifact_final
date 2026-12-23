@@ -19,6 +19,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
@@ -414,6 +415,7 @@ internal fun FeedContent(
     val refreshState = artifacts.loadState.refresh
 
     val isTransitioning = selectedEmotion != committedEmotion
+    var expandedChapterArtifactId by rememberSaveable { mutableStateOf<String?>(null) }
     val isRestorationPending = (refreshState as? LoadState.Error)?.error is com.saurabh.artifact.model.AppError.SuppressionRestorationPendingException
     val isInitialLoading = (refreshState is LoadState.Loading || isRestorationPending) && artifacts.itemCount == 0
     val isError = (refreshState is LoadState.Error && !isRestorationPending) && artifacts.itemCount == 0
@@ -468,7 +470,16 @@ internal fun FeedContent(
                             onAuthorClick = onAuthorClick,
                             onResonatorsCountClick = onResonatorsCountClick,
                             feedArtifact = FeedArtifact(item.artifact),
-                            selectedEmotionFilter = committedEmotion
+                            selectedEmotionFilter = committedEmotion,
+                            isChaptersExpanded = (expandedChapterArtifactId == item.artifact.id),
+                            onChapterCountClick = { targetId ->
+                                expandedChapterArtifactId = if (expandedChapterArtifactId == targetId) null else targetId
+                            },
+                            onChapterSelect = { artifact, chapter ->
+                                expandedChapterArtifactId = null
+                                viewModel.playAudio(artifact, initialPositionMs = chapter.startTimeMs)
+                                viewModel.onArtifactFocused(artifact.id)
+                            }
                         )
                     }
                     is FeedDisplayItem.BreakItem -> {
@@ -591,7 +602,10 @@ fun ArtifactItem(
     modifier: Modifier = Modifier,
     onResonatorsCountClick: ((String) -> Unit)? = null,
     feedArtifact: FeedArtifact? = null,
-    selectedEmotionFilter: String? = null
+    selectedEmotionFilter: String? = null,
+    isChaptersExpanded: Boolean = false,
+    onChapterCountClick: ((String) -> Unit)? = null,
+    onChapterSelect: ((Artifact, com.saurabh.artifact.model.ArtifactChapter) -> Unit)? = null
 ) {
     // Isolated State Collection: This item ONLY recomposes when its specific artifact data or status changes
     val artifact by remember(viewModel, artifactId) {
@@ -639,6 +653,9 @@ fun ArtifactItem(
             hydrationLevel = hydrationLevel,
             creatorProfile = creatorProfile,
             selectedEmotionFilter = selectedEmotionFilter,
+            isChaptersExpanded = isChaptersExpanded,
+            onChapterCountClick = onChapterCountClick,
+            onChapterSelect = onChapterSelect,
             onPlayClick = { 
                 viewModel.playAudio(art, effectiveReason) 
                 viewModel.onArtifactFocused(artifactId)

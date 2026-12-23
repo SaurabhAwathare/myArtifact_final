@@ -1,5 +1,6 @@
 package com.saurabh.artifact.ui.feed
 
+import kotlin.time.Duration.Companion.milliseconds
 import androidx.collection.LruCache
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -677,15 +678,23 @@ class FeedViewModel @Inject constructor(
         _uiState.update { it.copy(error = UiError(UiText.DynamicString("Resonance settings coming soon."))) }
     }
 
-    fun playAudio(artifact: Artifact, reason: FeedRecommendationReason? = null) {
+    fun playAudio(artifact: Artifact, reason: FeedRecommendationReason? = null, initialPositionMs: Long = 0L) {
         adManager.recordInteraction(artifact.id)
         currentPlaybackReason = reason
 
         try {
             if (audioPlayer.currentArtifact.value?.id == artifact.id) {
-                audioPlayer.togglePlayPause()
+                if (initialPositionMs > 0L) {
+                    audioPlayer.seekTo(initialPositionMs.milliseconds)
+                }
+                if (!audioPlayer.isPlaying.value) {
+                    audioPlayer.togglePlayPause()
+                }
             } else {
                 audioPlayer.playArtifact(artifact, source = PlaybackSource.FEED_PLAYBACK)
+                if (initialPositionMs > 0L) {
+                    audioPlayer.seekTo(initialPositionMs.milliseconds)
+                }
                 viewModelScope.launch {
                     artifactEngagementRepository.recordPlay(
                         authRepository.currentUser.value?.uid,

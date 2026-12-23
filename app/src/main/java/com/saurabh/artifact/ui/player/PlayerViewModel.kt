@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -68,6 +69,16 @@ class PlayerViewModel @Inject constructor(
 
     private val _isExpanded = savedStateHandle.getStateFlow("is_expanded", false)
     private val _showAdvancedControls = MutableStateFlow(false)
+    private val _showChapterSelector = MutableStateFlow(false)
+    val showChapterSelector: StateFlow<Boolean> = _showChapterSelector.asStateFlow()
+
+    fun setShowChapterSelector(show: Boolean) {
+        _showChapterSelector.value = show
+    }
+
+    fun seekToChapter(chapter: ArtifactChapter) {
+        seekTo(chapter.startTimeMs)
+    }
 
     private val _interactionError = MutableSharedFlow<String>(replay = 0)
     val interactionError: SharedFlow<String> = _interactionError.asSharedFlow()
@@ -315,7 +326,8 @@ class PlayerViewModel @Inject constructor(
         playbackCoordinator.currentProgress,
         _loadState,
         _playerError,
-        _currentPlayableArtifact
+        _currentPlayableArtifact,
+        _showChapterSelector
     ) { params ->
         val static = params[0] as PlayerStaticState
         val dynamic = params[1] as PlayerDynamicState
@@ -324,8 +336,11 @@ class PlayerViewModel @Inject constructor(
         val loadState = params[4] as PlayerLoadState
         val loadError = params[5] as String?
         val playable = params[6] as PlayableArtifact?
+        val showChapterSelector = params[7] as Boolean
 
         val artifact = static.artifact
+        val chapters = artifact?.chapters ?: emptyList()
+        val activeChapter = chapters.lastOrNull { dynamic.currentPosition >= it.startTimeMs } ?: chapters.firstOrNull()
 
         if (artifact != null && playable != null && playable.originalArtifact == null) {
             diagnosticLogger.trace(DiagnosticCategory.PLAYER, "PLAYER_PLAYABLE_ORIGINAL_MISSING", mapOf(LogKeys.ARTIFACT_ID to artifact.id))
@@ -380,6 +395,8 @@ class PlayerViewModel @Inject constructor(
             sleepTimerMillisRemaining = dynamic.sleepTimerMillisRemaining,
             currentTranscriptSegment = dynamic.currentTranscriptSegment,
             showAdvancedControls = static.showAdvancedControls,
+            activeChapter = activeChapter,
+            showChapterSelector = showChapterSelector,
             
             // DECISION: Map progress based on whether it's a draft review or a listener unlock
             coveragePercent = if (static.isDraft) {

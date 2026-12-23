@@ -143,7 +143,6 @@ class RecordingViewModel @Inject constructor(
                 } catch (e: Exception) {
                     PromptHydrationState.Failed(e)
                 }
-                val isEstablished = promptManager.isHydrationEstablished(currentUid)
 
                 when (hydrationResult) {
                     is PromptHydrationState.Hydrated -> {
@@ -151,27 +150,26 @@ class RecordingViewModel @Inject constructor(
                         selectPromptAfterHydration(currentUid)
                     }
                     is PromptHydrationState.Failed -> {
-                        if (hydrationResult.isAuthOrSecurity) {
+                        val activeUid = authRepository.currentUser.value?.uid
+                        if (activeUid.isNullOrBlank() || activeUid != currentUid) {
                             _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
                             userSessionManager.setActivePromptId(null)
-                        } else if (isEstablished) {
+                        } else {
                             _uiState.update { it.copy(showPromptRetry = false) }
                             selectPromptAfterHydration(currentUid)
-                        } else {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
                         }
                     }
                     is PromptHydrationState.OfflineUnavailable,
                     is PromptHydrationState.TimedOut,
                     PromptHydrationState.NotStarted,
                     PromptHydrationState.Hydrating -> {
-                        if (isEstablished) {
+                        val activeUid = authRepository.currentUser.value?.uid
+                        if (activeUid.isNullOrBlank() || activeUid != currentUid) {
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                            userSessionManager.setActivePromptId(null)
+                        } else {
                             _uiState.update { it.copy(showPromptRetry = false) }
                             selectPromptAfterHydration(currentUid)
-                        } else {
-                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
-                            userSessionManager.setActivePromptId(null)
                         }
                     }
                 }
@@ -214,7 +212,8 @@ class RecordingViewModel @Inject constructor(
                         selectPromptAfterHydration(currentUid)
                     }
                     is PromptHydrationState.Failed -> {
-                        if (hydrationResult.isAuthOrSecurity) {
+                        val activeUid = authRepository.currentUser.value?.uid
+                        if (activeUid.isNullOrBlank() || activeUid != currentUid) {
                             _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
                             userSessionManager.setActivePromptId(null)
                         } else {
@@ -226,8 +225,14 @@ class RecordingViewModel @Inject constructor(
                     is PromptHydrationState.TimedOut,
                     PromptHydrationState.NotStarted,
                     PromptHydrationState.Hydrating -> {
-                        _uiState.update { it.copy(showPromptRetry = false) }
-                        selectPromptAfterHydration(currentUid)
+                        val activeUid = authRepository.currentUser.value?.uid
+                        if (activeUid.isNullOrBlank() || activeUid != currentUid) {
+                            _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
+                            userSessionManager.setActivePromptId(null)
+                        } else {
+                            _uiState.update { it.copy(showPromptRetry = false) }
+                            selectPromptAfterHydration(currentUid)
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -393,8 +398,11 @@ class RecordingViewModel @Inject constructor(
         viewModelScope.launch {
             diagnosticLogger.debug(DiagnosticCategory.RECORDING, "RECORDING_AUTO_START")
             _uiState.update { it.copy(error = null, status = RecordingStatus.IDLE) }
-            val promptId = uiState.value.currentPrompt?.id
-            recordingSessionManager.startNewSession(promptId = promptId)
+            val currentPrompt = uiState.value.currentPrompt
+            recordingSessionManager.startNewSession(
+                promptId = currentPrompt?.id,
+                initialPromptText = currentPrompt?.question
+            )
         }
     }
 
@@ -482,7 +490,7 @@ class RecordingViewModel @Inject constructor(
                 val nextBatch = if (currentSessionBatch < 8) currentSessionBatch + 1 else 1
                 when (val result = promptManager.getNextPromptForUser(userId = currentUid, startBatchNumber = nextBatch)) {
                     is PromptSelectionResult.Success -> {
-                        val updateResult = recordingSessionManager.updateActiveDraftPrompt(result.prompt.id)
+                        val updateResult = recordingSessionManager.recordNextPromptChapter(result.prompt.id, result.prompt.question)
                         if (updateResult.isFailure) {
                             diagnosticLogger.error(
                                 DiagnosticCategory.RECORDING,
@@ -502,7 +510,7 @@ class RecordingViewModel @Inject constructor(
                     is PromptSelectionResult.BatchExhausted -> {
                         val fallback = promptRepository.getSmartFallback()
                         if (fallback != null) {
-                            val updateResult = recordingSessionManager.updateActiveDraftPrompt(fallback.id)
+                            val updateResult = recordingSessionManager.recordNextPromptChapter(fallback.id, fallback.question)
                             if (updateResult.isSuccess) {
                                 _uiState.update { it.copy(currentPrompt = fallback, isPromptVisible = true) }
                                 currentSessionBatch = fallback.batchNumber

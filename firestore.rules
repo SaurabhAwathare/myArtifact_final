@@ -326,7 +326,7 @@ service cloud.firestore {
       }
 
       // Consumed Prompts
-      match /private/consumed_prompts/{promptId} {
+      match /private/consumed_prompts {
         allow read: if isOwner(uid) && isActiveSession(uid);
         allow write: if isOwner(uid) && isNotPendingDeletion(uid) && isActiveSession(uid);
       }

@@ -51,7 +51,8 @@ fun WaveformScrubber(
     selectionEndProgress: Float = 0.5f,
     onSelectionRangeChange: ((start: Float, end: Float) -> Unit)? = null,
     durationMs: Long = 0L,
-    zoomLevel: Float = 1f
+    zoomLevel: Float = 1f,
+    chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList()
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragProgress by remember { mutableFloatStateOf(progress) }
@@ -277,6 +278,20 @@ fun WaveformScrubber(
                             center = Offset(endX, size.height / 2f)
                         )
                     } else {
+                        // Draw Chapter Start Markers on Scrubber
+                        if (chapters.size >= 2 && durationMs > 0L) {
+                            chapters.drop(1).forEach { chapter ->
+                                val fraction = (chapter.startTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                val markerX = fraction * size.width
+                                drawLine(
+                                    color = Color(0xFFFFB74D).copy(alpha = 0.75f),
+                                    start = Offset(markerX, 0f),
+                                    end = Offset(markerX, size.height),
+                                    strokeWidth = 1.5.dp.toPx()
+                                )
+                            }
+                        }
+
                         // Draw Standard Playhead
                         val currentProgress = if (isDragging) dragProgress else progress
                         val playheadX = currentProgress * size.width

@@ -68,7 +68,8 @@ class DraftToArtifactMapper @Inject constructor() {
         val isPublic: Boolean,
         val isEncrypted: Boolean,
         val lifecycle: ArtifactLifecycle,
-        val episodeNumber: Long?
+        val episodeNumber: Long?,
+        val chaptersHash: Int
     )
 
     /**
@@ -105,7 +106,8 @@ class DraftToArtifactMapper @Inject constructor() {
             isPublic = draft.isPublic,
             isEncrypted = draft.isEncrypted,
             lifecycle = draft.lifecycle,
-            episodeNumber = draft.episodeNumber
+            episodeNumber = draft.episodeNumber,
+            chaptersHash = draft.chapters.hashCode()
         )
 
         val cached = artifactCache[draft.id]
@@ -167,7 +169,8 @@ class DraftToArtifactMapper @Inject constructor() {
             isEncrypted = draft.isEncrypted,
             visibility = if (draft.isPublic) Visibility.PUBLIC else Visibility.PRIVATE,
             isPublic = draft.isPublic,
-            episodeNumber = draft.episodeNumber
+            episodeNumber = draft.episodeNumber,
+            chapters = draft.chapters
         )
 
         artifactCache[draft.id] = CachedArtifact(artifact, signature)

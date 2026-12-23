@@ -23,6 +23,7 @@ fun Artifact.toPlayerArtifact(): PlayerArtifact {
         episodeNumber = episodeNumber,
         qualifiedPlayCount = qualifiedPlayCount,
         commentCount = commentCount,
-        savedCount = savedCount
+        savedCount = savedCount,
+        chapters = chapters
     )
 }

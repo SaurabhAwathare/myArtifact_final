@@ -74,7 +74,10 @@ fun ImmersivePlayerScreen(
     onDeleteClick: () -> Unit = {},
     onCommentClick: () -> Unit = {},
     onMoreClick: () -> Unit = {},
-    onAuthorClick: (String) -> Unit = {}
+    onAuthorClick: (String) -> Unit = {},
+    onChapterSelect: (com.saurabh.artifact.model.ArtifactChapter) -> Unit = {},
+    onToggleChapterSelector: () -> Unit = {},
+    onDismissChapterSelector: () -> Unit = {}
 ) {
     var showTranscript by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -280,33 +283,36 @@ fun ImmersivePlayerScreen(
 
                                 Spacer(modifier = Modifier.height(if (isCompactHeight) 6.dp else 10.dp))
 
-                                // 2.2 Centered Artifact Title
+                                // 2.2 Centered Artifact Title / Reflection Question
                                 val rawTitle = playableArtifact?.title ?: artifact?.title
                                 val episodeNum = playableArtifact?.episodeNumber ?: artifact?.episodeNumber
-                                val title = ArtifactTitleFormatter.formatTitle(rawTitle, episodeNum, fallbackTitle = "Artifact")
+                                val displayTitle = ArtifactTitleFormatter.formatTitle(rawTitle, episodeNum, fallbackTitle = "Artifact")
 
-                                val titleStyle = if (isCompactHeight) {
+                                val isLongQuestion = displayTitle.length > 35
+                                val titleStyle = if (isCompactHeight || isLongQuestion) {
                                     MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = (-0.3).sp
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = (-0.2).sp,
+                                        lineHeight = 24.sp
                                     )
                                 } else {
                                     MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = (-0.4).sp
+                                        letterSpacing = (-0.4).sp,
+                                        lineHeight = 28.sp
                                     )
                                 }
 
                                 Text(
-                                    text = title,
+                                    text = displayTitle,
                                     style = titleStyle,
                                     color = Color.White,
                                     textAlign = TextAlign.Center,
-                                    maxLines = 2,
+                                    maxLines = 4,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp)
+                                        .padding(horizontal = 12.dp)
                                 )
 
                                 Spacer(modifier = Modifier.height(if (isCompactHeight) 2.dp else 4.dp))
@@ -383,6 +389,8 @@ fun ImmersivePlayerScreen(
                             isPaused = !uiState.isPlaying,
                             onSeek = onSeek,
                             onScrubbing = onScrubbing,
+                            durationMs = uiState.durationMs,
+                            chapters = artifact?.chapters ?: emptyList(),
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -419,6 +427,17 @@ fun ImmersivePlayerScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
+                    }
+
+                    // 3.5 Full-Width Chapters Selector Bar (Relocated Below Waveform & Above Playback Controls)
+                    val chapters = artifact?.chapters ?: emptyList()
+                    if (chapters.size >= 2) {
+                        Spacer(modifier = Modifier.height(if (isCompactHeight) 4.dp else 8.dp))
+                        ChapterSelectorBar(
+                            activeChapter = uiState.activeChapter,
+                            onClick = onToggleChapterSelector,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
 
                     // 4. Playback Controls & Speed Selector (Primary Playback Control Area)
@@ -484,6 +503,20 @@ fun ImmersivePlayerScreen(
                         }
                     }
                 }
+            }
+
+            // Chapter Selector Sheet Overlay
+            val chapters = artifact?.chapters ?: emptyList()
+            if (uiState.showChapterSelector && chapters.size >= 2) {
+                ChapterSelectorSheet(
+                    chapters = chapters,
+                    activeChapter = uiState.activeChapter,
+                    onChapterSelect = { chapter ->
+                        onChapterSelect(chapter)
+                        onDismissChapterSelector()
+                    },
+                    onDismiss = onDismissChapterSelector
+                )
             }
         }
     }
