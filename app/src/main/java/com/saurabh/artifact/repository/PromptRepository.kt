@@ -167,10 +167,7 @@ class PromptRepository @Inject constructor(
 
         for (i in 0 until 8) {
             val targetBatch = ((startBatchNumber - 1 + i) % 8) + 1
-            var entity = promptDao.get().getNextUnconsumedPromptInBatch(userId, targetBatch)
-            if (entity == null) {
-                entity = promptDao.get().getNextUnconsumedPromptByPrefix(userId, "B${targetBatch}_")
-            }
+            val entity = promptDao.get().getNextUnconsumedPromptInBatch(userId, targetBatch)
             if (entity != null) {
                 return@withContext PromptSelectionResult.Success(entity.toDomainModel(), targetBatch)
             }

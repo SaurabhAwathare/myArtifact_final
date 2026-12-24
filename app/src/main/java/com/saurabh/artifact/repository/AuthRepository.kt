@@ -115,7 +115,8 @@ class AuthRepository @Inject constructor(
     private val userSessionManager: UserSessionManager? = null,
     private val databaseAccessCoordinator: dagger.Lazy<DatabaseAccessCoordinator>? = null,
     private val databaseEncryptionManager: DatabaseEncryptionManager? = null,
-    private val deviceSigner: DeviceSigner = DeviceSigner()
+    private val deviceSigner: DeviceSigner = DeviceSigner(),
+    @param:dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context? = null,
 ) {
     val authMutex = Mutex()
     private val claimMutex = Mutex()
@@ -856,7 +857,8 @@ class AuthRepository @Inject constructor(
                             }
 
                             when (_sessionState.value) {
-                                is SessionState.PendingServerVerification -> {
+                                is SessionState.PendingServerVerification,
+                                is SessionState.Unavailable -> {
                                     if (!snapshot.exists() || serverActiveSessionId.isNullOrEmpty()) {
                                         _sessionState.value = SessionState.NoActiveSession
                                     } else if (serverActiveSessionId == localSessionId && tokenVerified) {
@@ -999,6 +1001,23 @@ class AuthRepository @Inject constructor(
         synchronized(listenerLock) {
             timeoutGen = activePrivateSettingsListenerGeneration.get()
             targetUserId = firebaseAuth.currentUser?.uid
+        }
+
+        // Fast-path: If network is unavailable, return immediately as SessionState.Unavailable rather than waiting 10 seconds for Firestore timeout
+        val isOffline = context != null && !com.saurabh.artifact.util.NetworkUtils.isNetworkAvailable(context)
+        if (isOffline) {
+            val offlineState = SessionState.Unavailable(Exception("Network unavailable for authoritative session verification"))
+            synchronized(listenerLock) {
+                if (_sessionState.value is SessionState.PendingServerVerification || _sessionState.value is SessionState.Uninitialized) {
+                    _sessionState.value = offlineState
+                }
+            }
+            ArtifactLogger.i(
+                DiagnosticCategory.AUTH,
+                "AUTHORITATIVE_SESSION_STATE_OFFLINE_FAST_PATH",
+                mapOf("userId" to (targetUserId ?: "null"))
+            )
+            return offlineState
         }
 
         val state = withTimeoutOrNull(timeoutMs.milliseconds) {
