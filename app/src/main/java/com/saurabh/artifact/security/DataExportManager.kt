@@ -150,7 +150,6 @@ class DataExportManager @Inject constructor(
                     anonymousName = profile.anonymousName,
                     anonymousSigil = profile.anonymousSigil,
                     sigilConfig = profile.sigilConfig,
-                    bio = profile.bio,
                     resonanceInCount = profile.resonanceInCount,
                     resonanceOutCount = profile.resonanceOutCount,
                     artifactsCount = profile.artifactsCount
@@ -559,7 +558,6 @@ class DataExportManager @Inject constructor(
         val anonymousName: String,
         val anonymousSigil: String,
         val sigilConfig: SigilConfig,
-        val bio: String,
         val resonanceInCount: Long,
         val resonanceOutCount: Long,
         val artifactsCount: Long

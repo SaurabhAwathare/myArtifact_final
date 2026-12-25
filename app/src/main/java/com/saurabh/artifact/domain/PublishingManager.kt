@@ -61,16 +61,24 @@ class PublishingManager @Inject constructor(
                 diagnosticLogger.info(DiagnosticCategory.PUBLISH, "PUBLISH_ALREADY_LOCAL_PUBLISHED", mapOf(LogKeys.DRAFT_ID to draftId))
                 val promptIdToConsume = draft.promptId
                 if (!promptIdToConsume.isNullOrBlank()) {
-                    val consumeResult = reflectionPromptManager.get().markPromptConsumed(userId = draft.userId, promptId = promptIdToConsume)
-                    if (consumeResult.isFailure) {
-                        val consumeError = consumeResult.exceptionOrNull() ?: Exception("Prompt consumption failed")
-                        diagnosticLogger.error(
+                    try {
+                        val consumeResult = reflectionPromptManager.get().markPromptConsumed(userId = draft.userId, promptId = promptIdToConsume)
+                        if (consumeResult.isFailure) {
+                            val consumeError = consumeResult.exceptionOrNull() ?: Exception("Prompt consumption failed")
+                            diagnosticLogger.warn(
+                                DiagnosticCategory.PUBLISH,
+                                "PROMPT_CONSUMPTION_FAILED_NON_CRITICAL",
+                                mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to promptIdToConsume),
+                                consumeError
+                            )
+                        }
+                    } catch (e: Exception) {
+                        diagnosticLogger.warn(
                             DiagnosticCategory.PUBLISH,
-                            "PROMPT_CONSUMPTION_FAILED",
+                            "PROMPT_CONSUMPTION_EXCEPTION_NON_CRITICAL",
                             mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to promptIdToConsume),
-                            consumeError
+                            e
                         )
-                        return@withContext Result.failure(consumeError)
                     }
                 }
                 return@withContext Result.success(Unit)
@@ -122,21 +130,40 @@ class PublishingManager @Inject constructor(
             if (remoteArtifact != null && remoteArtifact.status == ArtifactStatus.ACTIVE) {
                 diagnosticLogger.info(DiagnosticCategory.PUBLISH, "PUBLISH_ALREADY_ACTIVE", mapOf(LogKeys.DRAFT_ID to draftId))
                 withContext(NonCancellable) {
+                    val markResult = draftRepository.markAsPublished(draftId, draftId)
+                    if (markResult.isFailure) {
+                        val markError = markResult.exceptionOrNull() ?: Exception("Local markAsPublished failed")
+                        diagnosticLogger.error(
+                            DiagnosticCategory.PUBLISH,
+                            "LOCAL_MARK_AS_PUBLISHED_FAILED",
+                            mapOf(LogKeys.DRAFT_ID to draftId),
+                            markError
+                        )
+                        throw markError
+                    }
+
                     val promptIdToConsume = draft.promptId
                     if (!promptIdToConsume.isNullOrBlank()) {
-                        val consumeResult = reflectionPromptManager.get().markPromptConsumed(userId = draft.userId, promptId = promptIdToConsume)
-                        if (consumeResult.isFailure) {
-                            val consumeError = consumeResult.exceptionOrNull() ?: Exception("Prompt consumption failed")
-                            diagnosticLogger.error(
+                        try {
+                            val consumeResult = reflectionPromptManager.get().markPromptConsumed(userId = draft.userId, promptId = promptIdToConsume)
+                            if (consumeResult.isFailure) {
+                                val consumeError = consumeResult.exceptionOrNull() ?: Exception("Prompt consumption failed")
+                                diagnosticLogger.warn(
+                                    DiagnosticCategory.PUBLISH,
+                                    "PROMPT_CONSUMPTION_FAILED_NON_CRITICAL",
+                                    mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to promptIdToConsume),
+                                    consumeError
+                                )
+                            }
+                        } catch (e: Exception) {
+                            diagnosticLogger.warn(
                                 DiagnosticCategory.PUBLISH,
-                                "PROMPT_CONSUMPTION_FAILED",
+                                "PROMPT_CONSUMPTION_EXCEPTION_NON_CRITICAL",
                                 mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to promptIdToConsume),
-                                consumeError
+                                e
                             )
-                            throw consumeError
                         }
                     }
-                    draftRepository.markAsPublished(draftId, draftId)
                 }
                 return@withContext Result.success(Unit)
             }
@@ -204,24 +231,45 @@ class PublishingManager @Inject constructor(
             diagnosticLogger.debug(DiagnosticCategory.FIRESTORE, "PUBLISH_STEP_6_FINALIZE", mapOf(LogKeys.DRAFT_ID to draftId, "audioUrl" to downloadUrl, "transcriptUrl" to (transcriptUrl ?: "none")))
             artifactRepository.finalizePublish(draft = updatedDraft).getOrThrow()
 
-            // 7. Success Cleanup
+            // 7. Success Finalization & Post-Publication Cleanup
             diagnosticLogger.debug(DiagnosticCategory.PUBLISH, "PUBLISH_STEP_7_CLEANUP", mapOf(LogKeys.DRAFT_ID to draftId))
             withContext(NonCancellable) {
+                // 7.1 Authoritative Local Finalization: Mark draft as published in Room & update filesystem manifest
+                val markResult = draftRepository.markAsPublished(draftId, draftId)
+                if (markResult.isFailure) {
+                    val markError = markResult.exceptionOrNull() ?: Exception("Local markAsPublished failed")
+                    diagnosticLogger.error(
+                        DiagnosticCategory.PUBLISH,
+                        "LOCAL_MARK_AS_PUBLISHED_FAILED",
+                        mapOf(LogKeys.DRAFT_ID to draftId),
+                        markError
+                    )
+                    throw markError
+                }
+
+                // 7.2 Non-Critical Post-Publication Operation: Reflection Prompt Consumption
                 val promptIdToConsume = updatedDraft.promptId
                 if (!promptIdToConsume.isNullOrBlank()) {
-                    val consumeResult = reflectionPromptManager.get().markPromptConsumed(userId = updatedDraft.userId, promptId = promptIdToConsume)
-                    if (consumeResult.isFailure) {
-                        val consumeError = consumeResult.exceptionOrNull() ?: Exception("Prompt consumption failed")
-                        diagnosticLogger.error(
+                    try {
+                        val consumeResult = reflectionPromptManager.get().markPromptConsumed(userId = updatedDraft.userId, promptId = promptIdToConsume)
+                        if (consumeResult.isFailure) {
+                            val consumeError = consumeResult.exceptionOrNull() ?: Exception("Prompt consumption failed")
+                            diagnosticLogger.warn(
+                                DiagnosticCategory.PUBLISH,
+                                "PROMPT_CONSUMPTION_FAILED_NON_CRITICAL",
+                                mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to promptIdToConsume),
+                                consumeError
+                            )
+                        }
+                    } catch (e: Exception) {
+                        diagnosticLogger.warn(
                             DiagnosticCategory.PUBLISH,
-                            "PROMPT_CONSUMPTION_FAILED",
+                            "PROMPT_CONSUMPTION_EXCEPTION_NON_CRITICAL",
                             mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to promptIdToConsume),
-                            consumeError
+                            e
                         )
-                        throw consumeError
                     }
                 }
-                draftRepository.markAsPublished(draftId, draftId)
             }
 
             try {

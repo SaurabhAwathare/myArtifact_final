@@ -1409,7 +1409,6 @@ class UserRepositoryTest {
         assertNotNull(emittedUser)
         assertEquals(personaId, emittedUser?.id)
         assertEquals("Alice", emittedUser?.anonymousName)
-        assertEquals("Listening quietly at dawn.", emittedUser?.bio)
         assertEquals(AvatarConfiguration.DEFAULT, emittedUser?.avatarConfig)
 
         job.cancel()

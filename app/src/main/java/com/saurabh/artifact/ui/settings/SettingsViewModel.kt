@@ -63,7 +63,8 @@ class SettingsViewModel @Inject constructor(
     private val draftRepository: DraftRepository,
     val credentialHelper: CredentialHelper,
     private val diagnosticLogger: DiagnosticLogger,
-    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager(),
+    private val personalQuestionRepository: com.saurabh.artifact.repository.PersonalQuestionRepository? = null
 ) : ViewModel() {
 
     val unfinishedDraftCount: StateFlow<Int> = draftRepository.observeDrafts()
@@ -251,6 +252,32 @@ class SettingsViewModel @Inject constructor(
 
     fun updateDataCollection(enabled: Boolean) {
         update { it.copy(dataCollectionConsent = enabled) }
+    }
+
+    fun updateQuestionSource(
+        source: com.saurabh.artifact.model.QuestionSource,
+        onEmptyBank: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            if (source == com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS) {
+                val uid = authRepository.currentUser.value?.uid
+                val populatedCount = if (uid != null && personalQuestionRepository != null) {
+                    personalQuestionRepository.getPopulatedCount(uid)
+                } else {
+                    0
+                }
+                if (populatedCount == 0) {
+                    _events.emit(
+                        SettingsUiEvent.ShowMessage(
+                            UiText.DynamicString("Add at least 1 personal question before switching to My Questions.")
+                        )
+                    )
+                    onEmptyBank?.invoke()
+                    return@launch
+                }
+            }
+            update { it.copy(questionSource = source) }
+        }
     }
 
     private fun update(reducer: (UserSettings) -> UserSettings) {

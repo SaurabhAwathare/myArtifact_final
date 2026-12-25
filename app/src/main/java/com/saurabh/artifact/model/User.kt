@@ -15,6 +15,7 @@ import com.saurabh.artifact.util.SecureString
  * have been migrated to [UserPrivateSettings] under the users/{uid}/private/settings 
  * sub-collection to ensure strict privacy and simplified security rules.
  */
+@IgnoreExtraProperties
 data class User(
     val id: String = "",
     val anonymousId: String = "", // Short ID like usr_9F3A2
@@ -31,7 +32,6 @@ data class User(
     @ServerTimestamp val createdAt: Timestamp? = null,
     
     // Resonance & Profile
-    val bio: String = "",
     val resonanceInCount: Long = 0,
     val resonanceOutCount: Long = 0,
     val followersCount: Long = 0, // Keep for backward compatibility/migration

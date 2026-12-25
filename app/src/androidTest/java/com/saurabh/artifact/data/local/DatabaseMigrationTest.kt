@@ -1124,7 +1124,6 @@ class DatabaseMigrationTest {
             runBlocking {
                 val legacyProfile = roomDb.userDao().getProfile("user_v85")
                 assertNotNull(legacyProfile)
-                assertEquals("", legacyProfile?.bio)
                 assertEquals(42, legacyProfile?.cachedProgressionCount)
 
                 roomDb.userDao().insertProfile(
@@ -1138,12 +1137,11 @@ class DatabaseMigrationTest {
                         sigilConfigJson = "{}",
                         cachedProgressionCount = 99,
                         lastUpdated = 1700000001000L,
-                        bio = "Listening in stillness 🌙",
                     )
                 )
                 val modernProfile = roomDb.userDao().getProfile("user_v86")
                 assertNotNull(modernProfile)
-                assertEquals("Listening in stillness 🌙", modernProfile?.bio)
+                assertEquals("Modern 86", modernProfile?.anonymousName)
             }
         } finally {
             roomDb.close()
@@ -1190,6 +1188,42 @@ class DatabaseMigrationTest {
         assertEquals("draft_v86", draftCursor.getString(draftCursor.getColumnIndexOrThrow("id")))
         assert(draftCursor.isNull(draftCursor.getColumnIndexOrThrow("unredactedTranscriptJson")))
         draftCursor.close()
+        db.close()
+    }
+
+    /**
+     * Migration 89 -> 90: Profile Bio Removal.
+     * Verifies that existing current_user_profile rows survive migration without the bio column,
+     * user identity data and progression counters are preserved, and Room schema validation succeeds.
+     */
+    @Test
+    @Throws(IOException::class)
+    fun migrate89To90_isolated() {
+        helper.createDatabase(TEST_DB, 89).apply {
+            execSQL(
+                """
+                INSERT INTO current_user_profile (
+                    id, anonymousId, anonymousName, anonymousSigil, sigilSeed,
+                    sigilColor, sigilConfigJson, cachedProgressionCount, lastUpdated, avatarConfigJson, bio
+                ) VALUES (
+                    'user_v89', 'usr_v89', 'Quiet Listener', '◈', 'seed_89',
+                    '#FFD700', '{}', 108, 1700000000000, NULL, 'Historical bio text'
+                )
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(TEST_DB, 90, true, DatabaseMigrations.MIGRATION_89_90)
+
+        val cursor = db.query("SELECT * FROM current_user_profile WHERE id = 'user_v89'")
+        assert(cursor.moveToFirst())
+        assertEquals("user_v89", cursor.getString(cursor.getColumnIndexOrThrow("id")))
+        assertEquals("usr_v89", cursor.getString(cursor.getColumnIndexOrThrow("anonymousId")))
+        assertEquals("Quiet Listener", cursor.getString(cursor.getColumnIndexOrThrow("anonymousName")))
+        assertEquals(108, cursor.getInt(cursor.getColumnIndexOrThrow("cachedProgressionCount")))
+        assertEquals(-1, cursor.getColumnIndex("bio")) // Column 'bio' no longer exists
+        cursor.close()
         db.close()
     }
 }

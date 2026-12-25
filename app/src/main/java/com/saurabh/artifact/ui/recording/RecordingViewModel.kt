@@ -10,6 +10,7 @@ import com.saurabh.artifact.audio.RecordingSessionManager
 import com.saurabh.artifact.data.local.RecordingStatus
 import com.saurabh.artifact.data.local.UserSessionManager
 import com.saurabh.artifact.model.ArtifactLifecycle
+import com.saurabh.artifact.model.PromptCategory
 import com.saurabh.artifact.model.PromptSelectionResult
 import com.saurabh.artifact.model.ReflectionPrompt
 import com.saurabh.artifact.repository.ArtifactRepository
@@ -35,7 +36,9 @@ class RecordingViewModel @Inject constructor(
     private val recordingSessionManager: RecordingSessionManager,
     private val savedStateHandle: SavedStateHandle,
     private val diagnosticLogger: DiagnosticLogger,
-    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager()
+    private val sessionScopeManager: com.saurabh.artifact.security.SessionScopeManager = com.saurabh.artifact.security.SessionScopeManager(),
+    private val settingsRepository: com.saurabh.artifact.repository.SettingsRepository? = null,
+    private val personalQuestionRepository: com.saurabh.artifact.repository.PersonalQuestionRepository? = null
 ) : ViewModel() {
 
     private var currentSessionBatch: Int = 1
@@ -59,6 +62,17 @@ class RecordingViewModel @Inject constructor(
                 diagnosticLogger.error(DiagnosticCategory.RECORDING, "PROMPT_DB_INIT_FAILED", mapOf("error" to (e.message ?: "unknown")), e)
             }
         }
+
+        settingsRepository?.userSettings
+            ?.map { it.questionSource }
+            ?.distinctUntilChanged()
+            ?.onEach {
+                val currentUid = authRepository.currentUser.value?.uid
+                if (!currentUid.isNullOrBlank()) {
+                    loadInitialPrompt()
+                }
+            }
+            ?.launchIn(viewModelScope)
 
         authRepository.currentUser
             .distinctUntilChangedBy { it?.uid }
@@ -117,6 +131,21 @@ class RecordingViewModel @Inject constructor(
                     _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
                     userSessionManager.setActivePromptId(null)
                     return@launch
+                }
+
+                // If a prompt is already explicitly active in this session, verify and keep it!
+                val existingPrompt = _uiState.value.currentPrompt
+                if (existingPrompt != null) {
+                    val isConsumed = if (existingPrompt.id.startsWith("pq_")) {
+                        personalQuestionRepository?.isQuestionConsumed(currentUid, existingPrompt.id) ?: false
+                    } else {
+                        promptManager.isPromptConsumed(currentUid, existingPrompt.id)
+                    }
+                    if (!isConsumed) {
+                        _uiState.update { it.copy(isPromptVisible = true, isPromptLoading = false, showPromptRetry = false) }
+                        syncInitialChapterIfNecessary(currentUid, existingPrompt)
+                        return@launch
+                    }
                 }
                 sessionUserId = currentUid
 
@@ -259,13 +288,16 @@ class RecordingViewModel @Inject constructor(
     }
 
     private suspend fun selectPromptAfterHydration(currentUid: String) {
-        // If current prompt is already present, verify it is approved and unconsumed for currentUid
+        // If current prompt is already present and unconsumed for currentUid, keep it!
         val existingPrompt = _uiState.value.currentPrompt
         if (existingPrompt != null) {
-            val isApproved = promptRepository.isApprovedPrompt(existingPrompt)
-            val isConsumed = promptManager.isPromptConsumed(currentUid, existingPrompt.id)
-            if (isApproved && !isConsumed) {
-                _uiState.update { it.copy(isPromptVisible = true, showPromptRetry = false) }
+            val isConsumed = if (existingPrompt.id.startsWith("pq_")) {
+                personalQuestionRepository?.isQuestionConsumed(currentUid, existingPrompt.id) ?: false
+            } else {
+                promptManager.isPromptConsumed(currentUid, existingPrompt.id)
+            }
+            if (!isConsumed) {
+                _uiState.update { it.copy(isPromptVisible = true, isPromptLoading = false, showPromptRetry = false) }
                 syncInitialChapterIfNecessary(currentUid, existingPrompt)
                 return
             } else {
@@ -273,25 +305,47 @@ class RecordingViewModel @Inject constructor(
             }
         }
 
-        // Priority 1: Navigation Argument (Must be approved canonical prompt AND unconsumed for currentUid)
+        // Priority 1: Navigation Argument (Must be approved canonical prompt OR personal question AND unconsumed for currentUid)
         val navPromptId = savedStateHandle.get<String>("promptId")?.takeIf { it.isNotBlank() }
         val navPromptText = savedStateHandle.get<String>("prompt")?.takeIf { it.isNotBlank() }
 
         if (navPromptId != null) {
-            val approvedPrompt = promptRepository.getApprovedPromptById(navPromptId)
-            if (approvedPrompt != null) {
-                val isConsumed = promptManager.isPromptConsumed(currentUid, approvedPrompt.id)
+            if (navPromptId.startsWith("pq_")) {
+                val isConsumed = personalQuestionRepository?.isQuestionConsumed(currentUid, navPromptId) ?: false
                 if (!isConsumed) {
+                    val personalPrompt = ReflectionPrompt(
+                        id = navPromptId,
+                        category = PromptCategory.GENERAL,
+                        question = navPromptText ?: "Personal Reflection",
+                        sectionIndex = 1,
+                        batchNumber = 0
+                    )
                     diagnosticLogger.info(
                         DiagnosticCategory.RECORDING,
-                        "PROMPT_NAV_ACCEPTED",
-                        mapOf("userId" to currentUid, "promptId" to approvedPrompt.id)
+                        "PERSONAL_PROMPT_NAV_ACCEPTED",
+                        mapOf("userId" to currentUid, "promptId" to navPromptId)
                     )
-                    _uiState.update { it.copy(currentPrompt = approvedPrompt, isPromptVisible = true, showPromptRetry = false) }
-                    currentSessionBatch = approvedPrompt.batchNumber
-                    userSessionManager.setActivePromptId(approvedPrompt.id)
-                    syncInitialChapterIfNecessary(currentUid, approvedPrompt)
+                    _uiState.update { it.copy(currentPrompt = personalPrompt, isPromptVisible = true, showPromptRetry = false) }
+                    userSessionManager.setActivePromptId(personalPrompt.id)
+                    syncInitialChapterIfNecessary(currentUid, personalPrompt)
                     return
+                }
+            } else {
+                val approvedPrompt = promptRepository.getApprovedPromptById(navPromptId)
+                if (approvedPrompt != null) {
+                    val isConsumed = promptManager.isPromptConsumed(currentUid, approvedPrompt.id)
+                    if (!isConsumed) {
+                        diagnosticLogger.info(
+                            DiagnosticCategory.RECORDING,
+                            "PROMPT_NAV_ACCEPTED",
+                            mapOf("userId" to currentUid, "promptId" to approvedPrompt.id)
+                        )
+                        _uiState.update { it.copy(currentPrompt = approvedPrompt, isPromptVisible = true, showPromptRetry = false) }
+                        currentSessionBatch = approvedPrompt.batchNumber
+                        userSessionManager.setActivePromptId(approvedPrompt.id)
+                        syncInitialChapterIfNecessary(currentUid, approvedPrompt)
+                        return
+                    }
                 }
             }
         }
@@ -318,13 +372,98 @@ class RecordingViewModel @Inject constructor(
         // Priority 2: Session-active prompt (if valid approved & unconsumed for current user)
         val activePromptId = userSessionManager.activePromptId.firstOrNull()
         if (activePromptId != null) {
-            val activePrompt = promptRepository.getApprovedPromptById(activePromptId)
-            if (activePrompt != null) {
-                val isConsumed = promptManager.isPromptConsumed(currentUid, activePromptId)
+            val existing = _uiState.value.currentPrompt
+            if (existing != null && existing.id == activePromptId) {
+                val isConsumed = if (existing.id.startsWith("pq_")) {
+                    personalQuestionRepository?.isQuestionConsumed(currentUid, existing.id) ?: false
+                } else {
+                    promptManager.isPromptConsumed(currentUid, existing.id)
+                }
                 if (!isConsumed) {
-                    _uiState.update { it.copy(currentPrompt = activePrompt, isPromptVisible = true, showPromptRetry = false) }
-                    currentSessionBatch = activePrompt.batchNumber
-                    syncInitialChapterIfNecessary(currentUid, activePrompt)
+                    _uiState.update { it.copy(isPromptVisible = true, showPromptRetry = false) }
+                    syncInitialChapterIfNecessary(currentUid, existing)
+                    return
+                }
+            } else if (activePromptId.startsWith("pq_")) {
+                val isConsumed = personalQuestionRepository?.isQuestionConsumed(currentUid, activePromptId) ?: false
+                if (!isConsumed) {
+                    val personalPrompt = ReflectionPrompt(
+                        id = activePromptId,
+                        category = PromptCategory.GENERAL,
+                        question = navPromptText ?: "Personal Reflection",
+                        sectionIndex = 1,
+                        batchNumber = 0
+                    )
+                    _uiState.update { it.copy(currentPrompt = personalPrompt, isPromptVisible = true, showPromptRetry = false) }
+                    syncInitialChapterIfNecessary(currentUid, personalPrompt)
+                    return
+                }
+            } else {
+                val activePrompt = promptRepository.getApprovedPromptById(activePromptId)
+                if (activePrompt != null) {
+                    val isConsumed = promptManager.isPromptConsumed(currentUid, activePromptId)
+                    if (!isConsumed) {
+                        _uiState.update { it.copy(currentPrompt = activePrompt, isPromptVisible = true, showPromptRetry = false) }
+                        currentSessionBatch = activePrompt.batchNumber
+                        syncInitialChapterIfNecessary(currentUid, activePrompt)
+                        return
+                    }
+                }
+            }
+        }
+
+        val activeSource = settingsRepository?.userSettings?.first()?.questionSource
+            ?: com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS
+
+        if (activeSource == com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS) {
+            val progress = personalQuestionRepository?.getProgress(currentUid)
+                ?: com.saurabh.artifact.repository.PersonalQuestionProgress()
+
+            when (val personalResult = personalQuestionRepository?.getNextUnconsumedQuestion(currentUid)) {
+                is PromptSelectionResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                            personalQuestionProgress = progress,
+                            isPersonalBankEmpty = false,
+                            isPersonalBankCompleted = false,
+                            currentPrompt = personalResult.prompt,
+                            isPromptVisible = true,
+                            showPromptRetry = false
+                        )
+                    }
+                    userSessionManager.setActivePromptId(personalResult.prompt.id)
+                    syncInitialChapterIfNecessary(currentUid, personalResult.prompt)
+                    return
+                }
+                is PromptSelectionResult.CatalogExhausted -> {
+                    _uiState.update {
+                        it.copy(
+                            questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                            personalQuestionProgress = progress,
+                            isPersonalBankEmpty = false,
+                            isPersonalBankCompleted = true,
+                            currentPrompt = null,
+                            isPromptVisible = false,
+                            showPromptRetry = false
+                        )
+                    }
+                    userSessionManager.setActivePromptId(null)
+                    return
+                }
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                            personalQuestionProgress = progress,
+                            isPersonalBankEmpty = true,
+                            isPersonalBankCompleted = false,
+                            currentPrompt = null,
+                            isPromptVisible = false,
+                            showPromptRetry = false
+                        )
+                    }
+                    userSessionManager.setActivePromptId(null)
                     return
                 }
             }
@@ -356,9 +495,12 @@ class RecordingViewModel @Inject constructor(
         }
     }
 
+    private var recordingPromptSnapshot: ReflectionPrompt? = null
+
     private fun observeRecordingSession() {
         recordingSessionManager.sessionState
             .onEach { state ->
+                val promptToConsume = recordingPromptSnapshot ?: uiState.value.currentPrompt
                 val error = when (state.errorCode) {
                     "PERMISSION_DENIED" -> RecordingError.PermissionDenied
                     "HARDWARE_IN_USE" -> RecordingError.HardwareInUse
@@ -366,6 +508,10 @@ class RecordingViewModel @Inject constructor(
                     "RESERVATION_FAILED" -> RecordingError.ReservationFailed
                     null -> if (state.status == RecordingStatus.FAILED) RecordingError.Unknown else null
                     else -> RecordingError.Unknown
+                }
+
+                if (state.status == RecordingStatus.RECORDING && recordingPromptSnapshot == null) {
+                    recordingPromptSnapshot = promptToConsume
                 }
 
                 _uiState.update { current ->
@@ -395,25 +541,33 @@ class RecordingViewModel @Inject constructor(
 
                 if (state.status == RecordingStatus.COMPLETED && state.draftId.isNotEmpty()) {
                     diagnosticLogger.info(DiagnosticCategory.RECORDING, "RECORDING_FINALIZED", mapOf(LogKeys.DRAFT_ID to state.draftId))
-                    
-                    val currentPrompt = uiState.value.currentPrompt
                     val currentUid = authRepository.currentUser.value?.uid ?: sessionUserId
-                    if (!currentUid.isNullOrBlank() && currentPrompt != null) {
+                    if (!currentUid.isNullOrBlank() && promptToConsume != null) {
                         viewModelScope.launch {
-                            val consumeResult = promptManager.markPromptConsumed(
-                                userId = currentUid,
-                                promptId = currentPrompt.id
-                            )
+                            val consumeResult = if (promptToConsume.id.startsWith("pq_")) {
+                                if (promptToConsume.id.startsWith("pq_${currentUid}_")) {
+                                    personalQuestionRepository?.markQuestionConsumed(currentUid, promptToConsume.id)
+                                        ?: Result.success(Unit)
+                                } else {
+                                    Result.success(Unit)
+                                }
+                            } else {
+                                promptManager.markPromptConsumed(
+                                    userId = currentUid,
+                                    promptId = promptToConsume.id
+                                )
+                            }
                             if (consumeResult.isFailure) {
                                 diagnosticLogger.error(
                                     DiagnosticCategory.RECORDING,
                                     "PROMPT_CONSUMPTION_FAILED_ON_FINALIZED",
-                                    mapOf("userId" to currentUid, "promptId" to currentPrompt.id),
+                                    mapOf("userId" to currentUid, "promptId" to promptToConsume.id),
                                     consumeResult.exceptionOrNull()
                                 )
                             }
                         }
                     }
+                    recordingPromptSnapshot = null
 
                     viewModelScope.launch {
                         _navigationEvents.send(state.draftId)
@@ -453,10 +607,19 @@ class RecordingViewModel @Inject constructor(
 
         viewModelScope.launch {
             if (!currentUid.isNullOrBlank() && currentPrompt != null) {
-                val consumeResult = promptManager.markPromptConsumed(
-                    userId = currentUid,
-                    promptId = currentPrompt.id
-                )
+                val consumeResult = if (currentPrompt.id.startsWith("pq_")) {
+                    if (currentPrompt.id.startsWith("pq_${currentUid}_")) {
+                        personalQuestionRepository?.markQuestionConsumed(currentUid, currentPrompt.id)
+                            ?: Result.success(Unit)
+                    } else {
+                        Result.success(Unit)
+                    }
+                } else {
+                    promptManager.markPromptConsumed(
+                        userId = currentUid,
+                        promptId = currentPrompt.id
+                    )
+                }
                 if (consumeResult.isFailure) {
                     diagnosticLogger.error(
                         DiagnosticCategory.RECORDING,
@@ -492,10 +655,43 @@ class RecordingViewModel @Inject constructor(
             val currentUser = authRepository.currentUser.value
             val currentUid = currentUser?.uid ?: return@launch
 
+            if (!promptId.isNullOrBlank() && promptId.startsWith("pq_")) {
+                val isConsumed = personalQuestionRepository?.isQuestionConsumed(currentUid, promptId) ?: false
+                if (!isConsumed) {
+                    val personalPrompt = ReflectionPrompt(
+                        id = promptId,
+                        category = PromptCategory.GENERAL,
+                        question = promptText ?: "Personal Reflection",
+                        sectionIndex = 1,
+                        batchNumber = 0
+                    )
+                    _uiState.update {
+                        it.copy(
+                            currentPrompt = personalPrompt,
+                            isPromptVisible = true,
+                            showPromptRetry = false,
+                            isPersonalBankEmpty = false,
+                            isPersonalBankCompleted = false
+                        )
+                    }
+                    userSessionManager.setActivePromptId(personalPrompt.id)
+                    syncInitialChapterIfNecessary(currentUid, personalPrompt)
+                    return@launch
+                }
+            }
+
             if (!promptId.isNullOrBlank()) {
                 val approved = promptRepository.getApprovedPromptById(promptId)
                 if (approved != null && !promptManager.isPromptConsumed(currentUid, approved.id)) {
-                    _uiState.update { it.copy(currentPrompt = approved, isPromptVisible = true, showPromptRetry = false) }
+                    _uiState.update {
+                        it.copy(
+                            currentPrompt = approved,
+                            isPromptVisible = true,
+                            showPromptRetry = false,
+                            isPersonalBankEmpty = false,
+                            isPersonalBankCompleted = false
+                        )
+                    }
                     currentSessionBatch = approved.batchNumber
                     userSessionManager.setActivePromptId(approved.id)
                     syncInitialChapterIfNecessary(currentUid, approved)
@@ -506,7 +702,15 @@ class RecordingViewModel @Inject constructor(
             if (!promptText.isNullOrBlank()) {
                 val approved = promptRepository.getApprovedPromptByText(promptText)
                 if (approved != null && !promptManager.isPromptConsumed(currentUid, approved.id)) {
-                    _uiState.update { it.copy(currentPrompt = approved, isPromptVisible = true, showPromptRetry = false) }
+                    _uiState.update {
+                        it.copy(
+                            currentPrompt = approved,
+                            isPromptVisible = true,
+                            showPromptRetry = false,
+                            isPersonalBankEmpty = false,
+                            isPersonalBankCompleted = false
+                        )
+                    }
                     currentSessionBatch = approved.batchNumber
                     userSessionManager.setActivePromptId(approved.id)
                     syncInitialChapterIfNecessary(currentUid, approved)
@@ -534,7 +738,12 @@ class RecordingViewModel @Inject constructor(
 
                 val currentPrompt = uiState.value.currentPrompt
                 if (currentPrompt != null) {
-                    val consumeResult = promptManager.markPromptConsumed(userId = currentUid, promptId = currentPrompt.id)
+                    val consumeResult = if (currentPrompt.id.startsWith("pq_")) {
+                        personalQuestionRepository?.markQuestionConsumed(currentUid, currentPrompt.id)
+                            ?: Result.success(Unit)
+                    } else {
+                        promptManager.markPromptConsumed(userId = currentUid, promptId = currentPrompt.id)
+                    }
                     if (consumeResult.isFailure) {
                         diagnosticLogger.error(
                             DiagnosticCategory.RECORDING,
@@ -543,6 +752,65 @@ class RecordingViewModel @Inject constructor(
                             consumeResult.exceptionOrNull()
                         )
                         return@launch
+                    }
+                }
+
+                val activeSource = settingsRepository?.userSettings?.first()?.questionSource
+                    ?: com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS
+
+                if (activeSource == com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS) {
+                    val progress = personalQuestionRepository?.getProgress(currentUid)
+                        ?: com.saurabh.artifact.repository.PersonalQuestionProgress()
+
+                    when (val personalResult = personalQuestionRepository?.getNextUnconsumedQuestion(currentUid)) {
+                        is PromptSelectionResult.Success -> {
+                            val updateResult = recordingSessionManager.recordNextPromptChapter(personalResult.prompt.id, personalResult.prompt.question)
+                            if (updateResult.isSuccess) {
+                                _uiState.update {
+                                    it.copy(
+                                        questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                        personalQuestionProgress = progress,
+                                        isPersonalBankEmpty = false,
+                                        isPersonalBankCompleted = false,
+                                        currentPrompt = personalResult.prompt,
+                                        isPromptVisible = true
+                                    )
+                                }
+                                userSessionManager.setActivePromptId(personalResult.prompt.id)
+                            } else {
+                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false) }
+                                userSessionManager.setActivePromptId(null)
+                            }
+                            return@launch
+                        }
+                        is PromptSelectionResult.CatalogExhausted -> {
+                            _uiState.update {
+                                it.copy(
+                                    questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                    personalQuestionProgress = progress,
+                                    isPersonalBankEmpty = false,
+                                    isPersonalBankCompleted = true,
+                                    currentPrompt = null,
+                                    isPromptVisible = false
+                                )
+                            }
+                            userSessionManager.setActivePromptId(null)
+                            return@launch
+                        }
+                        else -> {
+                            _uiState.update {
+                                it.copy(
+                                    questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                    personalQuestionProgress = progress,
+                                    isPersonalBankEmpty = true,
+                                    isPersonalBankCompleted = false,
+                                    currentPrompt = null,
+                                    isPromptVisible = false
+                                )
+                            }
+                            userSessionManager.setActivePromptId(null)
+                            return@launch
+                        }
                     }
                 }
 
@@ -626,7 +894,11 @@ data class RecordingUiState(
     val currentAmplitude: Float = 0f,
     val isStorageLow: Boolean = false,
     val episodeNumber: Long? = null,
-    val nextEpisodeNumberPreview: Long? = null
+    val nextEpisodeNumberPreview: Long? = null,
+    val questionSource: com.saurabh.artifact.model.QuestionSource = com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS,
+    val personalQuestionProgress: com.saurabh.artifact.repository.PersonalQuestionProgress = com.saurabh.artifact.repository.PersonalQuestionProgress(),
+    val isPersonalBankEmpty: Boolean = false,
+    val isPersonalBankCompleted: Boolean = false
 )
 
 enum class RecordingFlowState {

@@ -41,7 +41,8 @@ class RecordingRepository @Inject constructor(
     private val databaseHolder: Lazy<AppDatabaseHolder>,
     private val diagnosticLogger: DiagnosticLogger,
     private val publishingOrchestrator: Lazy<PublishingOrchestrator>,
-    private val databaseAccessCoordinator: Lazy<DatabaseAccessCoordinator>? = null
+    private val databaseAccessCoordinator: Lazy<DatabaseAccessCoordinator>? = null,
+    private val artifactRepository: Lazy<ArtifactRepository>? = null
 ) {
     constructor(
         draftDao: dagger.Lazy<DraftDao>,
@@ -54,6 +55,7 @@ class RecordingRepository @Inject constructor(
         diagnosticLogger: DiagnosticLogger,
         publishingOrchestrator: Lazy<PublishingOrchestrator>,
         databaseAccessCoordinator: dagger.Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
+        artifactRepository: dagger.Lazy<ArtifactRepository>? = null,
         _deprecatedMarker: Unit = Unit
     ) : this(
         draftDao = draftDao,
@@ -65,7 +67,8 @@ class RecordingRepository @Inject constructor(
         databaseHolder = dagger.Lazy { com.saurabh.artifact.data.local.AppDatabaseHolder.forTesting(draftsDatabase.get()) },
         diagnosticLogger = diagnosticLogger,
         publishingOrchestrator = publishingOrchestrator,
-        databaseAccessCoordinator = databaseAccessCoordinator
+        databaseAccessCoordinator = databaseAccessCoordinator,
+        artifactRepository = artifactRepository
     )
     
     suspend fun createDraft(
@@ -616,9 +619,53 @@ class RecordingRepository @Inject constructor(
                     }
                     
                     if (path != null) {
+                        // 1. Direct manifest check for confirmed publication
+                        var isPublished = manifest.isPublished || manifest.remoteArtifactId != null
+                        var remoteArtifactId = manifest.remoteArtifactId ?: draftId
+
+                        // 2. Remote check if manifest does not contain confirmed publication info
+                        if (!isPublished && artifactRepository != null) {
+                            try {
+                                val remoteResult = artifactRepository.get().getArtifact(draftId)
+                                val remoteArtifact = remoteResult.getOrNull()
+                                if (remoteArtifact != null && (remoteArtifact.status == ArtifactStatus.ACTIVE || remoteArtifact.status == ArtifactStatus.DRAFT)) {
+                                    isPublished = true
+                                    remoteArtifactId = remoteArtifact.id
+                                    localDraftManager.markManifestAsPublished(draftId, remoteArtifactId)
+                                }
+                            } catch (e: Exception) {
+                                // Safe handling: Unavailable connection MUST NOT be treated as proof that an artifact is published or unpublished
+                                diagnosticLogger.warn(DiagnosticCategory.RECORDING, "REINDEX_REMOTE_CHECK_FAILED", mapOf(LogKeys.DRAFT_ID to draftId), e)
+                            }
+                        }
+
+                        if (isPublished) {
+                            diagnosticLogger.info(DiagnosticCategory.RECORDING, "PUBLISHED_DRAFT_REINDEXED", mapOf(LogKeys.DRAFT_ID to draftId))
+                            val draft = ArtifactDraftEntity(
+                                id = draftId,
+                                userId = userId,
+                                localAudioPath = path,
+                                rawPcmPath = if (wavFile.exists()) path else null,
+                                durationMs = 0,
+                                mimeType = manifest.mimeType,
+                                title = manifest.title,
+                                emotion = manifest.emotion,
+                                promptId = manifest.promptId,
+                                isEncrypted = m4aFile.exists(),
+                                uploadFormatVersion = 2,
+                                lifecycle = ArtifactLifecycle.PUBLISHED,
+                                remoteArtifactId = remoteArtifactId,
+                                status = DraftStatus(publication = SyncStatus.Synced),
+                                createdAt = manifest.createdAt,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            draftDao.get().insert(draft)
+                            return@forEach
+                        }
+
                         diagnosticLogger.info(DiagnosticCategory.RECORDING, "DRAFT_REINDEXED", mapOf(LogKeys.DRAFT_ID to draftId))
                         
-                        // Re-insert into Room. This will trigger standard recovery logic in the next block.
+                        // Re-insert as active draft for legitimate unpublished recording.
                         val draft = ArtifactDraftEntity(
                             id = draftId,
                             userId = userId,

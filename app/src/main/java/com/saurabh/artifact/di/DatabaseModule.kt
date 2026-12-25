@@ -12,6 +12,7 @@ import com.saurabh.artifact.data.local.DecoratedEngagementDao
 import com.saurabh.artifact.data.local.DecoratedIgnoredUserDao
 import com.saurabh.artifact.data.local.DecoratedPendingInteractionDao
 import com.saurabh.artifact.data.local.DecoratedPendingQualifiedPlayDao
+import com.saurabh.artifact.data.local.DecoratedPersonalQuestionDao
 import com.saurabh.artifact.data.local.DecoratedPromptDao
 import com.saurabh.artifact.data.local.DecoratedReportedArtifactDao
 import com.saurabh.artifact.data.local.DecoratedSuppressedArtifactDao
@@ -24,6 +25,7 @@ import com.saurabh.artifact.data.local.EngagementDao
 import com.saurabh.artifact.data.local.IgnoredUserDao
 import com.saurabh.artifact.data.local.PendingInteractionDao
 import com.saurabh.artifact.data.local.PendingQualifiedPlayDao
+import com.saurabh.artifact.data.local.PersonalQuestionDao
 import com.saurabh.artifact.data.local.PromptDao
 import com.saurabh.artifact.data.local.ReportedArtifactDao
 import com.saurabh.artifact.data.local.SuppressedArtifactDao
@@ -185,5 +187,14 @@ object DatabaseModule {
         coordinator: DatabaseAccessCoordinator
     ): SuppressedArtifactDao {
         return DecoratedSuppressedArtifactDao({ databaseHolder.getDatabase().suppressedArtifactDao() }, coordinator)
+    }
+
+    @Provides
+    @Singleton
+    fun providePersonalQuestionDao(
+        databaseHolder: AppDatabaseHolder,
+        coordinator: DatabaseAccessCoordinator
+    ): PersonalQuestionDao {
+        return DecoratedPersonalQuestionDao({ databaseHolder.getDatabase().personalQuestionDao() }, coordinator)
     }
 }

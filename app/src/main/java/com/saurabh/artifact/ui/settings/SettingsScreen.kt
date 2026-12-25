@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +21,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
@@ -38,11 +42,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,6 +96,7 @@ fun SettingsScreen(
     onLogoutSuccess: () -> Unit = {},
     onNavigateToIdentity: () -> Unit = {},
     onCustomizeAvatar: () -> Unit = onNavigateToIdentity,
+    onNavigateToMyQuestionBank: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     onNavigateToSigilRitual: (() -> Unit)? = null
 ) {
@@ -107,6 +115,7 @@ fun SettingsScreen(
     var showReauthenticationDialog by remember { mutableStateOf(false) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
     var showExportConfirmation by remember { mutableStateOf(false) }
+    var showQuestionSourceDialog by remember { mutableStateOf(false) }
     var showNotificationRationale by remember { mutableStateOf(false) }
     var pendingActionAfterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -261,6 +270,25 @@ fun SettingsScreen(
                         onCheckedChange = { enabled ->
                             handleNotificationToggle(enabled) { viewModel.updateSmartReminders(it) }
                         }
+                    )
+                }
+
+                // Section 3 — Reflection Questions
+                SettingsSection(title = "Reflection Questions") {
+                    SettingsClickable(
+                        title = "Question Source",
+                        subtitle = when (uiState.questionSource) {
+                            com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS -> "Artifact Questions (Curated default)"
+                            com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS -> "My Questions (Personal bank)"
+                        },
+                        icon = Icons.AutoMirrored.Rounded.HelpOutline,
+                        onClick = { showQuestionSourceDialog = true }
+                    )
+                    SettingsClickable(
+                        title = "My Question Bank",
+                        subtitle = "Manage your 50 personal reflection questions",
+                        icon = Icons.Rounded.EditNote,
+                        onClick = onNavigateToMyQuestionBank
                     )
                 }
 
@@ -555,5 +583,107 @@ fun SettingsScreen(
                 pendingActionAfterPermission = null
             }
         )
+    }
+
+    if (showQuestionSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showQuestionSourceDialog = false },
+            shape = ModalShape,
+            title = { Text("Select Question Source") },
+            text = {
+                Column {
+                    Text(
+                        text = "Choose where reflection questions come from during your sessions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    QuestionSourceOptionItem(
+                        title = "Artifact Questions",
+                        subtitle = "Use the original curated Artifact question system",
+                        isSelected = uiState.questionSource == com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS,
+                        onSelect = {
+                            viewModel.updateQuestionSource(com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS)
+                            showQuestionSourceDialog = false
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    QuestionSourceOptionItem(
+                        title = "My Questions",
+                        subtitle = "Use questions personally entered into My Question Bank",
+                        isSelected = uiState.questionSource == com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                        onSelect = {
+                            viewModel.updateQuestionSource(
+                                source = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                onEmptyBank = {
+                                    showQuestionSourceDialog = false
+                                    onNavigateToMyQuestionBank()
+                                }
+                            )
+                            showQuestionSourceDialog = false
+                        }
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showQuestionSourceDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun QuestionSourceOptionItem(
+    title: String,
+    subtitle: String,
+    isSelected: Boolean,
+    onSelect: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
+        else
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RadioButton(
+                selected = isSelected,
+                onClick = onSelect
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }

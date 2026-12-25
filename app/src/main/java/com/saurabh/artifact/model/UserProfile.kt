@@ -16,6 +16,5 @@ data class UserProfile(
     val isAnonymous: Boolean = true,
     val resonanceInCount: Long = 0,
     val resonanceOutCount: Long = 0,
-    val avatarConfig: AvatarConfiguration? = null,
-    val bio: String = ""
+    val avatarConfig: AvatarConfiguration? = null
 )

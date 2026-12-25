@@ -38,7 +38,9 @@ class LocalDraftManager @Inject constructor(
         emotion: Emotion? = null,
         emotions: List<Emotion> = emptyList(),
         promptId: String? = null,
-        chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList()
+        chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList(),
+        isPublished: Boolean = false,
+        remoteArtifactId: String? = null
     ): Result<Unit> {
         return try {
             val effectiveEmotions = if (emotions.isNotEmpty()) emotions else if (emotion != null) listOf(emotion) else emptyList()
@@ -52,7 +54,9 @@ class LocalDraftManager @Inject constructor(
                 emotion = primaryEmotion,
                 emotions = effectiveEmotions,
                 promptId = promptId,
-                chapters = chapters
+                chapters = chapters,
+                isPublished = isPublished,
+                remoteArtifactId = remoteArtifactId
             )
             val file = getManifestFile(draftId)
             encryptedStorageManager.getEncryptedOutputStream(file).use { output ->
@@ -63,6 +67,32 @@ class LocalDraftManager @Inject constructor(
             Log.e("LocalDraftManager", "Failed to write draft manifest for $draftId", e)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Marks an existing filesystem manifest as published.
+     * Preserves existing manifest fields while recording publication metadata.
+     */
+    fun markManifestAsPublished(draftId: String, remoteArtifactId: String): Result<Unit> {
+        val existing = readManifest(draftId)
+        if (existing == null) {
+            Log.w("LocalDraftManager", "Cannot mark missing manifest as published for $draftId")
+            return Result.failure(java.io.FileNotFoundException("Manifest file missing for $draftId"))
+        }
+
+        return writeManifest(
+            draftId = existing.draftId,
+            userId = existing.userId,
+            createdAt = existing.createdAt,
+            mimeType = existing.mimeType,
+            title = existing.title,
+            emotion = existing.emotion,
+            emotions = existing.emotions,
+            promptId = existing.promptId,
+            chapters = existing.chapters,
+            isPublished = true,
+            remoteArtifactId = remoteArtifactId
+        )
     }
 
     /**
@@ -143,10 +173,15 @@ class LocalDraftManager @Inject constructor(
                 // Check if directory contains a valid, decryptable DraftManifest.
                 val manifest = readManifest(draftId)
                 if (manifest != null) {
-                    // Valid decryptable DraftManifest exists (dormant draft from current or foreign account).
-                    // MUST be preserved on disk and registered in validOrDormantDraftIds to protect sidecars.
-                    validOrDormantDraftIds.add(draftId)
-                    Log.i("LocalDraftManager", "Preserving valid dormant draft directory: $draftId (owner: ${manifest.userId})")
+                    if (manifest.isPublished && (now - draftDir.lastModified()) > gracePeriodMs) {
+                        Log.i("LocalDraftManager", "Deleting local storage for old published draft: $draftId")
+                        storageManager.deleteDirectoryRecursively(draftDir)
+                    } else {
+                        // Valid decryptable DraftManifest exists (dormant draft from current or foreign account).
+                        // MUST be preserved on disk and registered in validOrDormantDraftIds to protect sidecars.
+                        validOrDormantDraftIds.add(draftId)
+                        Log.i("LocalDraftManager", "Preserving valid dormant draft directory: $draftId (owner: ${manifest.userId})")
+                    }
                 } else {
                     // Invalid / corrupt / unreadable draft folder without a valid manifest.
                     // Check grace period: if the directory was created recently, skip it.

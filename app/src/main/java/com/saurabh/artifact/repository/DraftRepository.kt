@@ -34,7 +34,8 @@ class DraftRepository @Inject constructor(
     private val databaseAccessCoordinator: Lazy<com.saurabh.artifact.security.DatabaseAccessCoordinator>? = null,
     private val audioRedactor: AudioRedactor = AudioRedactor(),
     private val publishingOrchestrator: Lazy<com.saurabh.artifact.domain.PublishingOrchestrator>? = null,
-    private val workManager: Lazy<WorkManager>? = null
+    private val workManager: Lazy<WorkManager>? = null,
+    private val localDraftManager: Lazy<com.saurabh.artifact.audio.LocalDraftManager>? = null
 ) {
     constructor(
         draftDao: Lazy<DraftDao>,
@@ -56,7 +57,8 @@ class DraftRepository @Inject constructor(
         databaseAccessCoordinator = databaseAccessCoordinator,
         audioRedactor = audioRedactor,
         publishingOrchestrator = publishingOrchestrator,
-        workManager = workManager
+        workManager = workManager,
+        localDraftManager = null
     )
 
     private suspend fun <T> runInTransaction(block: suspend () -> T): T {
@@ -354,6 +356,7 @@ class DraftRepository @Inject constructor(
                 draftDao.get().markAsPublished(draftId, userId, remoteId)
                 uploadTaskDao.get().deleteByDraftId(draftId)
             }
+            localDraftManager?.get()?.markManifestAsPublished(draftId, remoteId)
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(AppError.from(e))

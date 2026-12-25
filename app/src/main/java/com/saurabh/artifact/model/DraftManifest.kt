@@ -17,5 +17,7 @@ data class DraftManifest(
     val emotions: List<Emotion> = emptyList(),
     val promptId: String? = null,
     val chapters: List<ArtifactChapter> = emptyList(),
+    val isPublished: Boolean = false,
+    val remoteArtifactId: String? = null,
     val version: Int = 4
 )

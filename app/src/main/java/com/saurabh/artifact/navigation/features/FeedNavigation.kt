@@ -25,6 +25,12 @@ fun NavGraphBuilder.feedNavigation(
         navController.navigate(DebugMenu)
     }
 
+    val onNavigateToMyQuestionBank = {
+        navController.navigate(MyQuestionBank) {
+            launchSingleTop = true
+        }
+    }
+
     composable<Home> {
         diagnosticLogger.debug(DiagnosticCategory.NAVIGATION, "NAVIGATE_TO_FEED", mapOf("source" to "Home"))
         val recordingState by recordingSessionManager.sessionState.collectAsStateWithLifecycle()
@@ -73,6 +79,7 @@ fun NavGraphBuilder.feedNavigation(
             onNavigateToSecurity = {
                 navController.navigate(MnemonicReveal())
             },
+            onNavigateToMyQuestionBank = onNavigateToMyQuestionBank,
             recordingStatus = recordingState.status
         )
     }
@@ -125,6 +132,7 @@ fun NavGraphBuilder.feedNavigation(
             onNavigateToSecurity = {
                 navController.navigate(MnemonicReveal())
             },
+            onNavigateToMyQuestionBank = onNavigateToMyQuestionBank,
             recordingStatus = recordingState.status
         )
     }

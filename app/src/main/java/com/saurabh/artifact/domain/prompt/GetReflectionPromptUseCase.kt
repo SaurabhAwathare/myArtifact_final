@@ -157,6 +157,45 @@ class GetReflectionPromptUseCase @Inject constructor(
         )
     }
 
+    /**
+     * Home Page discovery personal question selection with safety evaluation.
+     * Does not advance session progression or consume the prompt.
+     */
+    suspend fun getPersonalPromptForDiscovery(
+        userId: String,
+        emotion: String? = null,
+        context: String? = null,
+    ): SessionPromptResult = withContext(Dispatchers.Default) {
+        val assessment = safetyEvaluator.evaluate(listOfNotNull(emotion, context).joinToString(" "))
+        adManager.updateSafetyContext(assessment)
+
+        if (assessment.isCrisis) {
+            val crisisPrompt = assessment.suggestedPrompt
+            return@withContext SessionPromptResult(
+                selectionResult = if (crisisPrompt != null) PromptSelectionResult.Success(crisisPrompt, 0) else PromptSelectionResult.CatalogExhausted,
+                safetyLevel = assessment.level,
+                isCrisis = true,
+            )
+        }
+
+        if ((assessment.level == SafetyLevel.MEDIUM) && (assessment.suggestedPrompt != null)) {
+            val suggested = assessment.suggestedPrompt
+            return@withContext SessionPromptResult(
+                selectionResult = PromptSelectionResult.Success(suggested, 0),
+                safetyLevel = assessment.level,
+                isCrisis = false,
+            )
+        }
+
+        val selectionResult = reflectionPromptManager.getNextPersonalPromptForUser(userId = userId)
+
+        SessionPromptResult(
+            selectionResult = selectionResult,
+            safetyLevel = assessment.level,
+            isCrisis = false,
+        )
+    }
+
     suspend operator fun invoke(
         progressionCount: Int,
         emotion: String?,

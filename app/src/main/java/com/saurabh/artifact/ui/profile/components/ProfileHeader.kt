@@ -6,16 +6,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -37,10 +34,9 @@ import com.saurabh.artifact.ui.theme.Obsidian950
 import com.saurabh.artifact.ui.theme.Spacing
 
 /**
- * Refined ProfileHeader adhering to Stage 3.10.4 + Profile Header & Public Bio Stage 1 requirements:
+ * Refined ProfileHeader:
  * - Avatar (80dp interactive/accessible) and anonymous name arranged with clear visual breathing room.
  * - Username and compact Follow/Following pill arranged via FlowRow for natural side-by-side placement and wrapping.
- * - Public bio limited to 3 lines with ellipsis and restrained typography; owner Edit/Add bio affordances with >= 48dp touch targets.
  * - Follow / Following pill satisfying 48dp minimum interactive touch target requirement.
  * - Stats (Artifacts, Following, Resonators) evenly spaced with 48dp touch targets.
  */
@@ -55,7 +51,6 @@ fun ProfileHeader(
     modifier: Modifier = Modifier,
     onResonatorsClick: () -> Unit = {},
     onResonatingClick: () -> Unit = {},
-    onEditBioClick: () -> Unit = {},
     isLoading: Boolean = false,
     isActionLoading: Boolean = false,
 ) {
@@ -145,56 +140,6 @@ fun ProfileHeader(
                         isActionLoading = isActionLoading,
                         hasUser = user != null,
                         onClick = onResonateClick
-                    )
-                }
-            }
-        }
-
-        // Public Bio Section (hidden while loading or unresolved)
-        if (!isLoading && user != null) {
-            val bio = user.bio.trim().takeIf { it.isNotEmpty() }
-            if (bio != null) {
-                Spacer(modifier = Modifier.height(Spacing.Medium))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.ExtraSmall),
-                    horizontalAlignment = Alignment.Start
-                ) {
-                    Text(
-                        text = bio,
-                        style = ArtifactTheme.typography.bodySmall,
-                        color = ArtifactTheme.colors.onSurfaceMuted,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_bio_text")
-                    )
-
-                    if (isSelf) {
-                        Spacer(modifier = Modifier.height(Spacing.ExtraSmall))
-                        BioActionChip(
-                            label = "Edit bio",
-                            icon = Icons.Rounded.Edit,
-                            onClick = onEditBioClick,
-                            testTag = "profile_bio_edit_button"
-                        )
-                    }
-                }
-            } else if (isSelf) {
-                Spacer(modifier = Modifier.height(Spacing.Small))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.ExtraSmall),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    BioActionChip(
-                        label = "Add bio",
-                        icon = Icons.Rounded.Add,
-                        onClick = onEditBioClick,
-                        testTag = "profile_bio_add_button"
                     )
                 }
             }
@@ -351,55 +296,6 @@ private fun ProfileFollowPill(
 }
 
 @Composable
-private fun BioActionChip(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(CircleShape)
-            .semantics(mergeDescendants = true) {}
-            .clickable(
-                role = Role.Button,
-                onClickLabel = label,
-                onClick = onClick
-            )
-            .testTag(testTag),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = ArtifactTheme.colors.surfaceHearth,
-            border = BorderStroke(1.dp, ArtifactTheme.colors.waveformInactive)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = ArtifactTheme.colors.goldAura,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = label,
-                    style = ArtifactTheme.typography.labelMedium,
-                    color = ArtifactTheme.colors.onSurfaceMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun StatItem(
     label: String,
     displayValue: String,
@@ -440,7 +336,7 @@ private fun StatItem(
     }
 }
 
-@Preview(name = "Own Profile Header - With Bio")
+@Preview(name = "Own Profile Header")
 @Composable
 private fun ProfileHeaderSelfPreview() {
     ArtifactTheme {
@@ -449,31 +345,6 @@ private fun ProfileHeaderSelfPreview() {
                 user = User(
                     anonymousName = "Quiet Wanderer",
                     anonymousSigil = "PHX-77",
-                    bio = "Listening to the echoes of dawn across the quiet valley.",
-                    artifactsCount = 12,
-                    followingCount = 4,
-                    followersCount = 28
-                ),
-                sigilConfig = SigilConfig(seed = "sample"),
-                isSelf = true,
-                isResonating = false,
-                onResonateClick = {},
-                onEditClick = {}
-            )
-        }
-    }
-}
-
-@Preview(name = "Own Profile Header - Empty Bio")
-@Composable
-private fun ProfileHeaderSelfEmptyBioPreview() {
-    ArtifactTheme {
-        Surface(color = ArtifactTheme.colors.surfaceLoom) {
-            ProfileHeader(
-                user = User(
-                    anonymousName = "Quiet Wanderer",
-                    anonymousSigil = "PHX-77",
-                    bio = "",
                     artifactsCount = 12,
                     followingCount = 4,
                     followersCount = 28
@@ -497,7 +368,6 @@ private fun ProfileHeaderExternalPreview() {
                 user = User(
                     anonymousName = "Luminous Spirit",
                     anonymousSigil = "LUM-09",
-                    bio = "Archiving ambient thoughts and rainy morning echoes.",
                     artifactsCount = 5,
                     followingCount = 2,
                     followersCount = 19
@@ -521,7 +391,6 @@ private fun ProfileHeaderFollowingPreview() {
                 user = User(
                     anonymousName = "Luminous Spirit",
                     anonymousSigil = "LUM-09",
-                    bio = "Archiving ambient thoughts and rainy morning echoes.",
                     artifactsCount = 5,
                     followingCount = 2,
                     followersCount = 20
@@ -563,7 +432,6 @@ private fun ProfileHeaderNarrowPreview() {
                 user = User(
                     anonymousName = "Luminous Spirit of the Valley",
                     anonymousSigil = "LUM-09",
-                    bio = "Archiving ambient thoughts and rainy morning echoes.",
                     artifactsCount = 5,
                     followingCount = 2,
                     followersCount = 20
@@ -587,7 +455,6 @@ private fun ProfileHeaderActionLoadingPreview() {
                 user = User(
                     anonymousName = "Luminous Spirit",
                     anonymousSigil = "LUM-09",
-                    bio = "Archiving ambient thoughts and rainy morning echoes.",
                     artifactsCount = 5,
                     followingCount = 2,
                     followersCount = 20
@@ -602,4 +469,3 @@ private fun ProfileHeaderActionLoadingPreview() {
         }
     }
 }
-

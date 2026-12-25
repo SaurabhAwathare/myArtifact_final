@@ -21,8 +21,9 @@ import androidx.room.TypeConverters
         DisplayedNotificationEntity::class,
         PendingQualifiedPlayEntity::class,
         SuppressedArtifactEntity::class,
+        PersonalQuestionEntity::class,
     ],
-    version = 88,
+    version = 90,
     autoMigrations = [
         AutoMigration(from = 64, to = 65),
         AutoMigration(from = 65, to = 66),
@@ -32,7 +33,8 @@ import androidx.room.TypeConverters
         AutoMigration(from = 71, to = 72),
         AutoMigration(from = 72, to = 73),
         AutoMigration(from = 86, to = 87),
-        AutoMigration(from = 87, to = 88)
+        AutoMigration(from = 87, to = 88),
+        AutoMigration(from = 88, to = 89)
     ],
     exportSchema = true,
 )
@@ -52,6 +54,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun displayedNotificationDao(): DisplayedNotificationDao
     abstract fun pendingQualifiedPlayDao(): PendingQualifiedPlayDao
     abstract fun suppressedArtifactDao(): SuppressedArtifactDao
+    abstract fun personalQuestionDao(): PersonalQuestionDao
 
     /**
      * Clears transient session, feed, and cache tables during logout,
@@ -101,6 +104,7 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("DELETE FROM artifact_engagement WHERE userId = ?", arrayOf(scopedUid))
                 db.execSQL("DELETE FROM user_consumed_prompts WHERE userId = ?", arrayOf(scopedUid))
                 db.execSQL("DELETE FROM pending_qualified_plays WHERE userId = ?", arrayOf(scopedUid))
+                db.execSQL("DELETE FROM personal_questions WHERE userId = ?", arrayOf(scopedUid))
             } else {
                 db.execSQL("DELETE FROM artifact_drafts")
                 db.execSQL("DELETE FROM pending_interactions")
@@ -108,6 +112,7 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("DELETE FROM artifact_engagement")
                 db.execSQL("DELETE FROM user_consumed_prompts")
                 db.execSQL("DELETE FROM pending_qualified_plays")
+                db.execSQL("DELETE FROM personal_questions")
             }
         }
     }

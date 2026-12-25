@@ -76,8 +76,8 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
         applicationId = "com.saurabh.artifact"
         minSdk = 24
         targetSdk = 36
-        versionCode = 29
-        versionName = "2.0.11"
+        versionCode = 30
+        versionName = "2.0.12"
 
         testInstrumentationRunner = "com.saurabh.artifact.HiltTestRunner"
     }

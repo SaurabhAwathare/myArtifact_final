@@ -112,6 +112,7 @@ fun FeedScreen(
     onAuthorClick: (String) -> Unit = {},
     onResonatorsCountClick: ((String) -> Unit)? = null,
     onNavigateToSecurity: () -> Unit = {},
+    onNavigateToMyQuestionBank: () -> Unit = {},
     recordingStatus: RecordingStatus = RecordingStatus.IDLE,
     viewModel: FeedViewModel = hiltViewModel(),
     listState: LazyListState = rememberLazyListState(),
@@ -145,6 +146,7 @@ fun FeedScreen(
 
     val isTransitioning = selectedEmotion != committedEmotion
 
+    val feedUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val reflectionPrompt by viewModel.reflectionPrompt.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val hasNewContent by viewModel.hasNewContent.collectAsStateWithLifecycle()
@@ -245,6 +247,7 @@ fun FeedScreen(
                         onAuthorClick = onAuthorClick,
                         onResonatorsCountClick = onResonatorsCountClick,
                         onNavigateToSecurity = onNavigateToSecurity,
+                        onNavigateToMyQuestionBank = onNavigateToMyQuestionBank,
                         selectedEmotion = selectedEmotion,
                         committedEmotion = committedEmotion,
                         recordingStatus = recordingStatus
@@ -408,6 +411,7 @@ internal fun FeedContent(
     onNavigateToSecurity: () -> Unit,
     modifier: Modifier = Modifier,
     onResonatorsCountClick: ((String) -> Unit)? = null,
+    onNavigateToMyQuestionBank: () -> Unit = {},
     selectedEmotion: String? = null,
     committedEmotion: String? = null,
     recordingStatus: RecordingStatus = RecordingStatus.IDLE
@@ -452,6 +456,7 @@ internal fun FeedContent(
                     stage = stage, 
                     onNavigateToRecord = onNavigateToRecord, 
                     onNavigateToSecurity = onNavigateToSecurity,
+                    onNavigateToMyQuestionBank = onNavigateToMyQuestionBank,
                     selectedEmotion = committedEmotion
                 )
             }
@@ -544,9 +549,11 @@ fun FeedHeader(
     onNavigateToRecord: (promptId: String?, promptText: String?) -> Unit,
     modifier: Modifier = Modifier,
     onNavigateToSecurity: () -> Unit = {},
+    onNavigateToMyQuestionBank: () -> Unit = {},
     selectedEmotion: String? = null
 ) {
     val logger = ArtifactTheme.logger
+    val feedUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isPromptLoading by viewModel.isPromptLoading.collectAsStateWithLifecycle()
     val safetyLevel by viewModel.safetyLevel.collectAsStateWithLifecycle()
     val isCrisis by viewModel.isCrisis.collectAsStateWithLifecycle()
@@ -580,13 +587,21 @@ fun FeedHeader(
             }
 
             // Defer heavy prompt card rendering until IMMERSION stage
-            FadeInContent(visible = stage >= StartupStage.IMMERSION && reflectionPrompt != null) {
+            val isPromptVisible = stage >= StartupStage.IMMERSION && 
+                (reflectionPrompt != null || feedUiState.isPersonalBankEmpty || feedUiState.isPersonalBankCompleted)
+
+            FadeInContent(visible = isPromptVisible) {
                 ReflectionPromptCard(
                     prompt = reflectionPrompt,
                     isLoading = isPromptLoading,
                     safetyLevel = safetyLevel,
+                    questionSource = feedUiState.questionSource,
+                    personalProgress = feedUiState.personalQuestionProgress,
+                    isPersonalBankEmpty = feedUiState.isPersonalBankEmpty,
+                    isPersonalBankCompleted = feedUiState.isPersonalBankCompleted,
                     onUse = { promptId, promptText -> onNavigateToRecord(promptId, promptText) },
-                    onRefresh = { viewModel.refreshReflectionPrompt() }
+                    onRefresh = { viewModel.refreshReflectionPrompt() },
+                    onManagePersonalBank = onNavigateToMyQuestionBank
                 )
             }
         }

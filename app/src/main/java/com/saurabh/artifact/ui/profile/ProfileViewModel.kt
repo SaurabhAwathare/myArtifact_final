@@ -25,7 +25,6 @@ import com.saurabh.artifact.util.TimeUtils
 import com.saurabh.artifact.R
 import com.saurabh.artifact.data.local.UserSessionManager
 import com.saurabh.artifact.domain.auth.CleanupEventKey
-import com.saurabh.artifact.domain.profile.BioValidator
 import com.saurabh.artifact.domain.profile.ProfileData
 import com.saurabh.artifact.model.ArtifactLifecycle
 import com.saurabh.artifact.navigation.Profile
@@ -68,16 +67,6 @@ data class ProfileUiState(
     val currentPosition: Long = 0,
     val durationMs: Long = 0,
     val isError: Boolean = false,
-    val isBioSaving: Boolean = false,
-    val isBioEditorVisible: Boolean = false,
-    val bioSaveError: UiText? = null,
-)
-
-private data class BioUiState(
-    val isSaving: Boolean = false,
-    val isEditorVisible: Boolean = false,
-    val saveError: UiText? = null,
-    val confirmedBioOverride: Pair<String, String>? = null,
 )
 
 private data class ProfileContent(
@@ -141,10 +130,6 @@ class ProfileViewModel @Inject constructor(
     private val _isActionLoading = MutableStateFlow(value = false)
     private val _isRefreshing = MutableStateFlow(value = false)
     private val _refreshTrigger = MutableStateFlow(0)
-    private val _isBioSaving = MutableStateFlow(false)
-    private val _isBioEditorVisible = MutableStateFlow(false)
-    private val _bioSaveError = MutableStateFlow<UiText?>(null)
-    private val _confirmedBioOverride = MutableStateFlow<Pair<String, String>?>(null)
 
     private val _savedCreatorProfiles = MutableStateFlow<Map<String, User>>(emptyMap())
     val savedCreatorProfiles: StateFlow<Map<String, User>> = _savedCreatorProfiles.asStateFlow()
@@ -345,27 +330,12 @@ class ProfileViewModel @Inject constructor(
         )
     }
 
-    private val bioStateFlow = combine(
-        _isBioSaving,
-        _isBioEditorVisible,
-        _bioSaveError,
-        _confirmedBioOverride
-    ) { isSaving, isEditorVisible, saveError, confirmedBioOverride ->
-        BioUiState(
-            isSaving = isSaving,
-            isEditorVisible = isEditorVisible,
-            saveError = saveError,
-            confirmedBioOverride = confirmedBioOverride
-        )
-    }
-
     val uiState: StateFlow<ProfileUiState> = combine(
         profileContentFlow,
         playbackStateFlow,
-        bioStateFlow,
         _targetUserId,
         _targetPersonaId
-    ) { content, playback, bioState, targetUserId, targetPersonaId ->
+    ) { content, playback, targetUserId, targetPersonaId ->
         val data = content.data
         val currentUid = authRepository.currentUser.value?.uid
         
@@ -382,26 +352,8 @@ class ProfileViewModel @Inject constructor(
             ProfileTab.PUBLISHED
         }
 
-        val baseUser = data?.userProfile
-        val bioOverride = bioState.confirmedBioOverride
-        val effectiveUser = if (
-            isActuallySelf &&
-            baseUser != null &&
-            bioOverride != null &&
-            (baseUser.id == bioOverride.first || currentUid == bioOverride.first)
-        ) {
-            if (baseUser.bio == bioOverride.second) {
-                _confirmedBioOverride.compareAndSet(bioOverride, null)
-                baseUser
-            } else {
-                baseUser.copy(bio = bioOverride.second)
-            }
-        } else {
-            baseUser
-        }
-
         ProfileUiState(
-            userProfile = effectiveUser,
+            userProfile = data?.userProfile,
             sigilConfig = content.sigilConfig,
             isSelf = isActuallySelf,
             isResonating = data?.isResonating ?: false,
@@ -423,9 +375,6 @@ class ProfileViewModel @Inject constructor(
             currentPosition = playback.position.inWholeMilliseconds,
             durationMs = playback.duration.inWholeMilliseconds,
             isError = content.isError,
-            isBioSaving = bioState.isSaving,
-            isBioEditorVisible = isActuallySelf && bioState.isEditorVisible,
-            bioSaveError = bioState.saveError,
         )
     }.catch { e ->
         _message.value = ErrorMessageMapper.map(e)
@@ -439,11 +388,10 @@ class ProfileViewModel @Inject constructor(
         viewModelScope.launch {
             _isRefreshing.value = true
             
-            // Reset pagination and confirmed bio override so authoritative refresh takes precedence
+            // Reset pagination so authoritative refresh takes precedence
             _additionalPublishedArtifacts.value = emptyList()
             _lastArtifactDocument.value = null
             _hasMorePublished.value = true
-            _confirmedBioOverride.value = null
             
             _refreshTrigger.value += 1
             delay(800.milliseconds)
@@ -503,66 +451,8 @@ class ProfileViewModel @Inject constructor(
     }
 
     fun setTarget(userId: String?, personaId: String?) {
-        _isBioEditorVisible.value = false
-        _bioSaveError.value = null
-        _confirmedBioOverride.value = null
         savedStateHandle["userId"] = userId
         savedStateHandle["personaId"] = personaId
-    }
-
-    fun openBioEditor() {
-        if (!uiState.value.isSelf || uiState.value.isLoading || uiState.value.userProfile == null) return
-        _bioSaveError.value = null
-        _isBioEditorVisible.value = true
-    }
-
-    fun dismissBioEditor() {
-        if (_isBioSaving.value) return
-        _isBioEditorVisible.value = false
-        _bioSaveError.value = null
-    }
-
-    fun saveBio(rawBio: String) {
-        if (!uiState.value.isSelf) return
-        val validation = BioValidator().validate(rawBio)
-        if (!validation.isValid) {
-            _bioSaveError.value = UiText.DynamicString(validation.errorMessage ?: "Invalid bio")
-            return
-        }
-        val uid = currentUserId?.takeIf { it.isNotBlank() }
-        if (uid == null) {
-            _bioSaveError.value = UiText.StringResource(R.string.unauthenticated_presence)
-            return
-        }
-        if (!_isBioSaving.compareAndSet(false, true)) return
-
-        _bioSaveError.value = null
-        viewModelScope.launch {
-            try {
-                val sanitizedBio = validation.sanitizedBio
-                profileInteractionUseCase.updateBio(uid, sanitizedBio)
-                    .onSuccess { persistedBio ->
-                        _confirmedBioOverride.value = uid to persistedBio
-                        _isBioEditorVisible.value = false
-                        _bioSaveError.value = null
-                        _message.value = if (persistedBio.isEmpty()) {
-                            UiText.StringResource(R.string.bio_removed)
-                        } else {
-                            UiText.StringResource(R.string.bio_saved)
-                        }
-                    }
-                    .onFailure { e ->
-                        diagnosticLogger.error(DiagnosticCategory.PROFILE, "BIO_SAVE_FAILED", mapOf(LogKeys.USER_ID to uid), e)
-                        _bioSaveError.value = ErrorMessageMapper.map(e)
-                    }
-            } finally {
-                _isBioSaving.value = false
-            }
-        }
-    }
-
-    fun removeBio() {
-        saveBio("")
     }
 
     fun toggleResonance() {

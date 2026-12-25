@@ -256,6 +256,39 @@ class RecordingRepositoryTest {
     }
 
     @Test
+    fun `reindexed published manifest is inserted as PUBLISHED and not as active draft`() = runTest {
+        val publishedId = "published_draft_789"
+        val manifest = DraftManifest(
+            draftId = publishedId,
+            userId = TEST_USER_ID,
+            createdAt = System.currentTimeMillis(),
+            mimeType = "audio/m4a",
+            title = "Published Title",
+            isPublished = true,
+            remoteArtifactId = "published_draft_789"
+        )
+
+        coEvery { draftDao.getAllDraftsByUserId(TEST_USER_ID) } returns emptyList()
+        every { localDraftManager.findOrphanedDraftDirectories(emptySet()) } returns listOf(publishedId)
+        every { localDraftManager.readManifest(publishedId) } returns manifest
+
+        val tempWav = File("non_existent.wav")
+        val tempM4a = File.createTempFile("published", ".m4a")
+        every { localDraftManager.createDraftFile(publishedId, "wav") } returns tempWav
+        every { localDraftManager.createDraftFile(publishedId, "m4a") } returns tempM4a
+
+        coEvery { draftDao.getActiveRecordings(TEST_USER_ID) } returns emptyList()
+        coEvery { draftDao.getDraftsByLifecycle(any(), any()) } returns emptyList()
+
+        repository.recoverInterruptedDrafts()
+
+        coVerify(exactly = 1) { draftDao.insert(match { it.id == publishedId && it.lifecycle == ArtifactLifecycle.PUBLISHED }) }
+        coVerify(exactly = 0) { publishingOrchestrator.ensureProcessingActive(publishedId) }
+
+        tempM4a.delete()
+    }
+
+    @Test
     fun `createDraft should fail when writeManifest fails`() = runTest {
         val draftId = "failed_manifest_draft"
         val expectedError = IOException("Disk full or permission denied")

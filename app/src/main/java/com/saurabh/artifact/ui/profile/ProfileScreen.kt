@@ -18,7 +18,6 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.paging.compose.collectAsLazyPagingItems
-import com.saurabh.artifact.ui.profile.components.BioEditorSheet
 import com.saurabh.artifact.ui.profile.components.ProfileHeader
 import com.saurabh.artifact.ui.profile.components.draftSection
 import com.saurabh.artifact.ui.profile.components.userArtifactsList
@@ -37,8 +36,6 @@ fun ProfileScreen(
     onNavigateToPublish: (String) -> Unit = {},
     onNavigateToResonanceList: (String, String, String) -> Unit = { _, _, _ -> },
     onNavigateToArtifactResonators: ((String, Boolean) -> Unit)? = null,
-    onSaveBio: ((String) -> Unit)? = null,
-    onRemoveBio: (() -> Unit)? = null,
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -157,9 +154,6 @@ fun ProfileScreen(
                                 uiState.userProfile?.id?.let { id ->
                                     onNavigateToResonanceList(id, "resonance_out", "Following")
                                 }
-                            },
-                            onEditBioClick = {
-                                viewModel.openBioEditor()
                             },
                             isLoading = uiState.isLoading,
                             isActionLoading = uiState.isActionLoading
@@ -372,25 +366,5 @@ fun ProfileScreen(
                 }
             }
         }
-    }
-
-    val activeUser = uiState.userProfile
-    if (uiState.isBioEditorVisible && uiState.isSelf && activeUser != null) {
-        BioEditorSheet(
-            initialBio = activeUser.bio,
-            isSaving = uiState.isBioSaving,
-            saveErrorMessage = uiState.bioSaveError?.asString(context),
-            onSave = { sanitizedBio ->
-                onSaveBio?.invoke(sanitizedBio)
-                viewModel.saveBio(sanitizedBio)
-            },
-            onRemove = {
-                onRemoveBio?.invoke()
-                viewModel.removeBio()
-            },
-            onDismiss = {
-                viewModel.dismissBioEditor()
-            },
-        )
     }
 }

@@ -99,6 +99,7 @@ fun RecordingScreen(
     onBack: () -> Unit,
     promptId: String? = null,
     promptText: String? = null,
+    onNavigateToMyQuestionBank: () -> Unit = {},
     viewModel: RecordingViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -344,6 +345,7 @@ fun RecordingScreen(
             glowAlpha = glowAlpha,
             onNextPrompt = { viewModel.nextPrompt() },
             onRetryPrompt = { viewModel.retryPromptHydration() },
+            onNavigateToMyQuestionBank = onNavigateToMyQuestionBank,
             onPrimaryActionClick = { currentRequestPermission() },
             onPauseClick = { viewModel.pauseRecording() },
             onResumeClick = { viewModel.resumeRecording() },
@@ -365,6 +367,7 @@ fun RecordingScreenContent(
     glowAlpha: Float = 0.1f,
     onNextPrompt: () -> Unit = {},
     onRetryPrompt: () -> Unit = {},
+    onNavigateToMyQuestionBank: () -> Unit = {},
     onPrimaryActionClick: () -> Unit = {},
     onPauseClick: () -> Unit = {},
     onResumeClick: () -> Unit = onPauseClick,
@@ -902,6 +905,91 @@ fun RecordingScreenContent(
                                     color = GoldAura500.copy(alpha = 0.4f),
                                     strokeWidth = 2.dp
                                 )
+                            } else if (uiState.isPersonalBankCompleted) {
+                                Text(
+                                    text = "MY QUESTIONS COMPLETED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFFDE59),
+                                    letterSpacing = 2.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "You've completed all your personal questions!",
+                                    style = MaterialTheme.typography.displaySmall.copy(
+                                        fontWeight = FontWeight.Light,
+                                        fontSize = 18.sp
+                                    ),
+                                    color = Color.White,
+                                    textAlign = TextAlign.Start,
+                                    lineHeight = 24.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "${uiState.personalQuestionProgress.consumedCount} of ${uiState.personalQuestionProgress.populatedCount} questions completed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFDE59).copy(alpha = 0.9f),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "You've answered every question in your personal question bank. Add new questions whenever you're ready to continue.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    textAlign = TextAlign.Start
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                TextButton(
+                                    onClick = onNavigateToMyQuestionBank,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = Color(0xFFFFDE59)
+                                    ),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text(
+                                        text = "Manage My Questions →",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            } else if (uiState.isPersonalBankEmpty) {
+                                Text(
+                                    text = "MY QUESTION BANK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFFDE59),
+                                    letterSpacing = 2.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Your personal question bank is currently empty.",
+                                    style = MaterialTheme.typography.displaySmall.copy(
+                                        fontWeight = FontWeight.Light,
+                                        fontSize = 18.sp
+                                    ),
+                                    color = Color.White,
+                                    textAlign = TextAlign.Start,
+                                    lineHeight = 24.sp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Add questions to My Question Bank in Settings to reflect on your own questions.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    textAlign = TextAlign.Start
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                TextButton(
+                                    onClick = onNavigateToMyQuestionBank,
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = Color(0xFFFFDE59)
+                                    ),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text(
+                                        text = "Add Questions →",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             } else {
                                 Text(
                                     text = "REFLECTION PROMPT",

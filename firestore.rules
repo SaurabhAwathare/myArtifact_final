@@ -94,12 +94,7 @@ service cloud.firestore {
              newR >= oldR;
     }
 
-    function isValidBioUpdate(oldData, newData) {
-      return !newData.diff(oldData).affectedKeys().hasAny(['bio']) ||
-             ('bio' in newData &&
-              newData.bio is string &&
-              newData.bio.size() <= 160);
-    }
+
 
     function isCreationStatusValid(data) {
       let status = data.get('status', 'PENDING_UPLOAD');
@@ -181,7 +176,7 @@ service cloud.firestore {
              data.keys().hasAll([
                'id', 'anonymousId', 'anonymousName', 'anonymousSigil', 'sigilSeed',
                'sigilColor', 'sigilConfig', 'emotionalProfile', 'isAnonymous',
-               'createdAt', 'bio', 'resonanceInCount', 'resonanceOutCount',
+               'createdAt', 'resonanceInCount', 'resonanceOutCount',
                'followersCount', 'followingCount', 'artifactsCount', 'totalContributions',
                'lastPromptId', 'identityMetadata', 'schemaVersion'
              ]) &&
@@ -212,8 +207,7 @@ service cloud.firestore {
              data.emotionalProfile is string &&
              data.emotionalProfile.size() >= 1 &&
              data.emotionalProfile.size() <= 64 &&
-             data.bio is string &&
-             data.bio == '' &&
+             (!('bio' in data) || (data.bio is string && data.bio == '')) &&
              data.lastPromptId is string &&
              data.lastPromptId == '' &&
              data.schemaVersion is int &&
@@ -256,8 +250,7 @@ service cloud.firestore {
                       'emotionPreferences', 'lastActivityTimestamp', 'softStreakCount', 'lastSeen',
                       'resonanceInCount', 'resonanceOutCount', 'followersCount', 'followingCount'
                     ]) &&
-                    isValidIdentityUpdate(resource.data, request.resource.data) &&
-                    isValidBioUpdate(resource.data, request.resource.data);
+                    isValidIdentityUpdate(resource.data, request.resource.data);
 
       allow delete: if false;
 

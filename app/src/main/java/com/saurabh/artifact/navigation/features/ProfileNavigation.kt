@@ -75,6 +75,12 @@ fun NavGraphBuilder.profileNavigation(
         )
     }
 
+    val onNavigateToMyQuestionBank = {
+        navController.navigate(MyQuestionBank) {
+            launchSingleTop = true
+        }
+    }
+
     composable<Settings> {
         // Logout navigation is authoritatively handled by MainViewModel's global
         // authentication state observer (AppStartupState.Ready(startDestination = Login)).
@@ -84,7 +90,14 @@ fun NavGraphBuilder.profileNavigation(
             onBackClick = onBack,
             onLogoutSuccess = {},
             onNavigateToIdentity = onNavigateToIdentity,
-            onCustomizeAvatar = onNavigateToIdentity
+            onCustomizeAvatar = onNavigateToIdentity,
+            onNavigateToMyQuestionBank = onNavigateToMyQuestionBank
+        )
+    }
+
+    composable<MyQuestionBank> {
+        com.saurabh.artifact.ui.settings.questionbank.MyQuestionBankScreen(
+            onBackClick = onBack
         )
     }
 

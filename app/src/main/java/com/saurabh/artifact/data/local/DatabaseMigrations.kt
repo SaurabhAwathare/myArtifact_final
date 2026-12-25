@@ -419,6 +419,47 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Migration 89 -> 90: Profile Bio Removal.
+     * Safely recreates 'current_user_profile' table without the obsolete 'bio' column.
+     * Preserves all user profile identity records, progression counters, sigil configurations,
+     * and avatar data during migration.
+     */
+    val MIGRATION_89_90 = object : Migration(89, 90) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `_current_user_profile_new` (
+                    `id` TEXT NOT NULL,
+                    `anonymousId` TEXT NOT NULL,
+                    `anonymousName` TEXT NOT NULL,
+                    `anonymousSigil` TEXT NOT NULL,
+                    `sigilSeed` TEXT NOT NULL,
+                    `sigilColor` TEXT NOT NULL,
+                    `sigilConfigJson` TEXT NOT NULL,
+                    `cachedProgressionCount` INTEGER NOT NULL,
+                    `lastUpdated` INTEGER NOT NULL,
+                    `avatarConfigJson` TEXT,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT INTO `_current_user_profile_new` (
+                    `id`, `anonymousId`, `anonymousName`, `anonymousSigil`, `sigilSeed`,
+                    `sigilColor`, `sigilConfigJson`, `cachedProgressionCount`, `lastUpdated`, `avatarConfigJson`
+                )
+                SELECT `id`, `anonymousId`, `anonymousName`, `anonymousSigil`, `sigilSeed`,
+                       `sigilColor`, `sigilConfigJson`, `cachedProgressionCount`, `lastUpdated`, `avatarConfigJson`
+                FROM `current_user_profile`
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE `current_user_profile`")
+            db.execSQL("ALTER TABLE `_current_user_profile_new` RENAME TO `current_user_profile`")
+        }
+    }
+
     val ALL_MIGRATIONS = arrayOf(
         MIGRATION_60_61,
         MIGRATION_61_62,
@@ -440,6 +481,7 @@ object DatabaseMigrations {
         MIGRATION_84_85,
         MIGRATION_85_86,
         MIGRATION_86_87,
-        MIGRATION_87_88
+        MIGRATION_87_88,
+        MIGRATION_89_90
     )
 }

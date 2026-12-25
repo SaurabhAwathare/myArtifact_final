@@ -86,6 +86,10 @@ data class FeedUiState(
     val isMnemonicSaved: Boolean = false,
     val atmosphereStatement: String? = null,
     val error: UiError? = null,
+    val questionSource: com.saurabh.artifact.model.QuestionSource = com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS,
+    val personalQuestionProgress: com.saurabh.artifact.repository.PersonalQuestionProgress = com.saurabh.artifact.repository.PersonalQuestionProgress(),
+    val isPersonalBankEmpty: Boolean = false,
+    val isPersonalBankCompleted: Boolean = false
 )
 
 @HiltViewModel
@@ -116,7 +120,9 @@ class FeedViewModel @Inject constructor(
     private val userRepository: UserRepository? = null,
     private val feedErrorClassifier: FeedErrorClassifier? = null,
     private val databaseEncryptionManager: DatabaseEncryptionManager? = null,
-    private val userProfileManager: com.saurabh.artifact.repository.UserProfileManager? = null
+    private val userProfileManager: com.saurabh.artifact.repository.UserProfileManager? = null,
+    private val settingsRepository: com.saurabh.artifact.repository.SettingsRepository? = null,
+    private val personalQuestionRepository: com.saurabh.artifact.repository.PersonalQuestionRepository? = null
 ) : ViewModel(), MemoryTrimable {
 
     suspend fun classifyFeedError(error: Throwable): FeedErrorClassification {
@@ -515,28 +521,99 @@ class FeedViewModel @Inject constructor(
                     return@launch
                 }
 
-                val currentPromptId = _uiState.value.reflectionPrompt?.id
+                val activeSource = settingsRepository?.userSettings?.first()?.questionSource
+                    ?: com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS
 
-                val result = getReflectionPromptUseCase.getPromptForDiscovery(
-                    userId = currentUid,
-                    currentPromptId = currentPromptId,
-                    emotion = selectedEmotion.value,
-                    context = context
-                )
+                if (activeSource == com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS) {
+                    val progress = personalQuestionRepository?.getProgress(currentUid)
+                        ?: com.saurabh.artifact.repository.PersonalQuestionProgress()
 
-                val prompt = when (val selection = result.selectionResult) {
-                    is PromptSelectionResult.Success -> selection.prompt
-                    is PromptSelectionResult.BatchExhausted,
-                    is PromptSelectionResult.CatalogExhausted,
-                    is PromptSelectionResult.Error -> null
-                }
+                    if (progress.populatedCount == 0) {
+                        _uiState.update {
+                            it.copy(
+                                questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                reflectionPrompt = null,
+                                isPersonalBankEmpty = true,
+                                isPersonalBankCompleted = false,
+                                personalQuestionProgress = progress
+                            )
+                        }
+                        return@launch
+                    }
 
-                _uiState.update {
-                    it.copy(
-                        safetyLevel = result.safetyLevel,
-                        isCrisis = result.isCrisis,
-                        reflectionPrompt = prompt
+                    val result = getReflectionPromptUseCase.getPersonalPromptForDiscovery(
+                        userId = currentUid,
+                        emotion = selectedEmotion.value,
+                        context = context
                     )
+
+                    when (val selection = result.selectionResult) {
+                        is PromptSelectionResult.Success -> {
+                            _uiState.update {
+                                it.copy(
+                                    questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                    safetyLevel = result.safetyLevel,
+                                    isCrisis = result.isCrisis,
+                                    reflectionPrompt = selection.prompt,
+                                    isPersonalBankEmpty = false,
+                                    isPersonalBankCompleted = false,
+                                    personalQuestionProgress = progress
+                                )
+                            }
+                        }
+                        is PromptSelectionResult.CatalogExhausted,
+                        is PromptSelectionResult.BatchExhausted -> {
+                            _uiState.update {
+                                it.copy(
+                                    questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                    safetyLevel = result.safetyLevel,
+                                    isCrisis = result.isCrisis,
+                                    reflectionPrompt = null,
+                                    isPersonalBankEmpty = false,
+                                    isPersonalBankCompleted = true,
+                                    personalQuestionProgress = progress
+                                )
+                            }
+                        }
+                        is PromptSelectionResult.Error -> {
+                            _uiState.update {
+                                it.copy(
+                                    questionSource = com.saurabh.artifact.model.QuestionSource.MY_QUESTIONS,
+                                    reflectionPrompt = null,
+                                    isPersonalBankEmpty = false,
+                                    isPersonalBankCompleted = false,
+                                    personalQuestionProgress = progress
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val currentPromptId = _uiState.value.reflectionPrompt?.id
+
+                    val result = getReflectionPromptUseCase.getPromptForDiscovery(
+                        userId = currentUid,
+                        currentPromptId = currentPromptId,
+                        emotion = selectedEmotion.value,
+                        context = context
+                    )
+
+                    val prompt = when (val selection = result.selectionResult) {
+                        is PromptSelectionResult.Success -> selection.prompt
+                        is PromptSelectionResult.BatchExhausted,
+                        is PromptSelectionResult.CatalogExhausted,
+                        is PromptSelectionResult.Error -> null
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            questionSource = com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS,
+                            safetyLevel = result.safetyLevel,
+                            isCrisis = result.isCrisis,
+                            reflectionPrompt = prompt,
+                            isPersonalBankEmpty = false,
+                            isPersonalBankCompleted = false
+                        )
+                    }
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e

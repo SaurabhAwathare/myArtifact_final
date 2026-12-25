@@ -28,6 +28,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import com.saurabh.artifact.domain.auth.CleanupEventKey
 import com.saurabh.artifact.data.local.UserSessionManager
 import kotlinx.coroutines.flow.first
@@ -142,22 +143,34 @@ class SettingsRepository @Inject constructor(
     private val autoLockKey = booleanPreferencesKey("auto_lock_enabled")
     private val stealthModeKey = booleanPreferencesKey("stealth_mode_enabled")
 
-    val userSettings: Flow<UserSettings> = context.dataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
-        .map { preferences ->
-            UserSettings(
-                isAnonymousMode = preferences[anonymousModeKey] ?: true,
-                notificationsEnabled = preferences[notificationsKey] ?: true,
-                smartRemindersEnabled = preferences[smartRemindersKey] ?: true,
-                emotionalSafetyEnabled = preferences[emotionalSafetyKey] ?: true,
-                dataCollectionConsent = preferences[dataConsentKey] ?: false,
-                biometricLockEnabled = preferences[biometricLockKey] ?: false,
-                autoLockEnabled = preferences[autoLockKey] ?: true,
-                stealthModeEnabled = preferences[stealthModeKey] ?: false
-            )
-        }
+    private fun getQuestionSourceKey(userId: String?): androidx.datastore.preferences.core.Preferences.Key<String>? {
+        if (userId.isNullOrBlank()) return null
+        return androidx.datastore.preferences.core.stringPreferencesKey("question_source_$userId")
+    }
+
+    val userSettings: Flow<UserSettings> = combine(
+        context.dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it },
+        authRepository.currentUser
+    ) { preferences, currentUser ->
+        val uid = currentUser?.uid?.takeIf { it.isNotBlank() } ?: authRepository.currentUserId.takeIf { it.isNotBlank() }
+        val sourceKey = getQuestionSourceKey(uid)
+        val sourceStr = if (sourceKey != null) preferences[sourceKey] else null
+        val source = sourceStr?.let {
+            runCatching { com.saurabh.artifact.model.QuestionSource.valueOf(it) }.getOrNull()
+        } ?: com.saurabh.artifact.model.QuestionSource.ARTIFACT_QUESTIONS
+
+        UserSettings(
+            isAnonymousMode = preferences[anonymousModeKey] ?: true,
+            notificationsEnabled = preferences[notificationsKey] ?: true,
+            smartRemindersEnabled = preferences[smartRemindersKey] ?: true,
+            emotionalSafetyEnabled = preferences[emotionalSafetyKey] ?: true,
+            dataCollectionConsent = preferences[dataConsentKey] ?: false,
+            biometricLockEnabled = preferences[biometricLockKey] ?: false,
+            autoLockEnabled = preferences[autoLockKey] ?: true,
+            stealthModeEnabled = preferences[stealthModeKey] ?: false,
+            questionSource = source
+        )
+    }
 
     // Remote settings synchronization
     private var remoteListener: com.google.firebase.firestore.ListenerRegistration? = null
@@ -242,7 +255,8 @@ class SettingsRepository @Inject constructor(
         }
     }
 
-    private suspend fun updateLocalSettings(settings: UserSettings) {
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun updateLocalSettings(settings: UserSettings) {
         context.dataStore.edit { preferences ->
             preferences[anonymousModeKey] = settings.isAnonymousMode
             preferences[notificationsKey] = settings.notificationsEnabled
@@ -252,10 +266,14 @@ class SettingsRepository @Inject constructor(
             preferences[biometricLockKey] = settings.biometricLockEnabled
             preferences[autoLockKey] = settings.autoLockEnabled
             preferences[stealthModeKey] = settings.stealthModeEnabled
+            // NOTE: questionSource is local-only and excluded from Firestore sync (@Exclude).
+            // Do NOT overwrite local DataStore sourceKey from remoteSettings!
         }
     }
 
     suspend fun updateSettings(settings: UserSettings) {
+        val uid = authRepository.currentUser.value?.uid?.takeIf { it.isNotBlank() } ?: authRepository.currentUserId.takeIf { it.isNotBlank() }
+        val sourceKey = getQuestionSourceKey(uid)
         context.dataStore.edit { preferences ->
             preferences[anonymousModeKey] = settings.isAnonymousMode
             preferences[notificationsKey] = settings.notificationsEnabled
@@ -265,6 +283,9 @@ class SettingsRepository @Inject constructor(
             preferences[biometricLockKey] = settings.biometricLockEnabled
             preferences[autoLockKey] = settings.autoLockEnabled
             preferences[stealthModeKey] = settings.stealthModeEnabled
+            if (sourceKey != null) {
+                preferences[sourceKey] = settings.questionSource.name
+            }
         }
         syncToRemote(settings)
     }
@@ -283,11 +304,17 @@ class SettingsRepository @Inject constructor(
 
     suspend fun signOut(): Result<Unit> {
         return try {
-            // Clear local preferences (Settings)
-            context.dataStore.edit { it.clear() }
-            
-            // Note: Broader session cleanup and Auth signOut is now handled by LogoutCoordinator.
-            // We only clear our own DataStore here for separation of concerns.
+            // Clear transient local preferences while preserving UID-scoped local preferences
+            context.dataStore.edit { preferences ->
+                preferences.remove(anonymousModeKey)
+                preferences.remove(notificationsKey)
+                preferences.remove(smartRemindersKey)
+                preferences.remove(emotionalSafetyKey)
+                preferences.remove(dataConsentKey)
+                preferences.remove(biometricLockKey)
+                preferences.remove(autoLockKey)
+                preferences.remove(stealthModeKey)
+            }
             
             Result.success(Unit)
         } catch (e: Exception) {
@@ -302,6 +329,16 @@ class SettingsRepository @Inject constructor(
         if (userId.isEmpty()) return Result.failure(Exception("Not logged in"))
         val coordinator = logoutCoordinator.get()
         coordinator.beginAccountDeletion(userId)
+
+        // Clear UID-scoped question source preference on account deletion
+        val sourceKey = getQuestionSourceKey(userId)
+        if (sourceKey != null) {
+            try {
+                context.dataStore.edit { preferences ->
+                    preferences.remove(sourceKey)
+                }
+            } catch (_: Exception) {}
+        }
 
         return try {
             val sessionId = userSessionManager.localSessionId.first() ?: "UNKNOWN"

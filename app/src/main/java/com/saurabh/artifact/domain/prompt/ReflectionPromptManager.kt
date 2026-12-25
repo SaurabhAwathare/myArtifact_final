@@ -19,6 +19,7 @@ import javax.inject.Singleton
 class ReflectionPromptManager @Inject constructor(
     private val promptRepository: PromptRepository,
     private val promptSyncRepository: Lazy<PromptSyncRepository>? = null,
+    private val personalQuestionRepository: Lazy<com.saurabh.artifact.repository.PersonalQuestionRepository>? = null,
 ) {
 
     /**
@@ -66,6 +67,17 @@ class ReflectionPromptManager @Inject constructor(
         currentPromptId: String? = null
     ): PromptSelectionResult = withContext(Dispatchers.IO) {
         promptRepository.getPromptForBatch(userId, batchNumber, currentPromptId)
+    }
+
+    /**
+     * Fetches the next unconsumed personal question for account [userId].
+     * Does not consume the prompt.
+     */
+    suspend fun getNextPersonalPromptForUser(
+        userId: String
+    ): PromptSelectionResult = withContext(Dispatchers.IO) {
+        if (personalQuestionRepository == null) return@withContext PromptSelectionResult.CatalogExhausted
+        personalQuestionRepository.get().getNextUnconsumedQuestion(userId)
     }
 
     /**

@@ -55,6 +55,9 @@ data class ResonanceList(
 object Settings : Route
 
 @Serializable
+object MyQuestionBank : Route
+
+@Serializable
 object DebugMenu : Route
 
 @Serializable

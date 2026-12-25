@@ -1,5 +1,6 @@
 package com.saurabh.artifact.navigation.features
 
+import androidx.compose.runtime.remember
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
@@ -12,6 +13,7 @@ import com.saurabh.artifact.navigation.DraftList
 import com.saurabh.artifact.navigation.Home
 import com.saurabh.artifact.navigation.InstantRecord
 import com.saurabh.artifact.navigation.MnemonicReveal
+import com.saurabh.artifact.navigation.MyQuestionBank
 import com.saurabh.artifact.navigation.PostRecordingDecision
 import com.saurabh.artifact.navigation.PreRecordingWarning
 import com.saurabh.artifact.navigation.PublishApproval
@@ -81,6 +83,13 @@ fun NavGraphBuilder.recordingNavigation(
 
     composable<InstantRecord> { backStackEntry ->
         val route = backStackEntry.toRoute<InstantRecord>()
+        val onNavigateToMyQuestionBank = remember(navController) {
+            {
+                navController.navigate(MyQuestionBank) {
+                    launchSingleTop = true
+                }
+            }
+        }
         RecordingScreen(
             promptId = route.promptId,
             promptText = route.prompt,
@@ -92,7 +101,8 @@ fun NavGraphBuilder.recordingNavigation(
                     launchSingleTop = true
                 }
             },
-            onBack = onBack
+            onBack = onBack,
+            onNavigateToMyQuestionBank = onNavigateToMyQuestionBank
         )
     }
 
