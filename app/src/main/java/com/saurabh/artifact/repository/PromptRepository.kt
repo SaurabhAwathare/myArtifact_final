@@ -142,6 +142,68 @@ class PromptRepository @Inject constructor(
     }
 
     /**
+     * Selects an eligible unconsumed prompt specifically for Home Page discovery card.
+     * Restricts selection exclusively to Batches 2, 3, 4, 5, and 6.
+     * Never selects Batch 1 questions.
+     */
+    suspend fun getPromptForDiscovery(
+        userId: String,
+        currentPromptId: String? = null
+    ): PromptSelectionResult = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) {
+            return@withContext PromptSelectionResult.Error(IllegalArgumentException("User ID must not be blank"))
+        }
+        val syncResult = syncPromptsFromAsset()
+        if (syncResult.isFailure) {
+            return@withContext PromptSelectionResult.Error(
+                syncResult.exceptionOrNull() ?: IllegalStateException("Prompt asset synchronization failed")
+            )
+        }
+
+        val discoveryBatches = listOf(2, 3, 4, 5, 6)
+
+        var startBatchIndex = 0
+        var tryAfterCurrent = false
+
+        if (!currentPromptId.isNullOrBlank()) {
+            try {
+                val derivedBatch = deriveBatchFromId(currentPromptId)
+                val index = discoveryBatches.indexOf(derivedBatch)
+                if (index != -1) {
+                    startBatchIndex = index
+                    tryAfterCurrent = true
+                }
+            } catch (_: IllegalArgumentException) {
+                // If ID format is invalid or not in discovery batches, start from index 0 (Batch 2)
+            }
+        }
+
+        if (tryAfterCurrent && !currentPromptId.isNullOrBlank()) {
+            val currentBatch = discoveryBatches[startBatchIndex]
+            val entity = promptDao.get().getNextUnconsumedPromptInBatchAfter(userId, currentBatch, currentPromptId)
+            if (entity != null) {
+                return@withContext PromptSelectionResult.Success(entity.toDomainModel(), currentBatch)
+            }
+        }
+
+        for (i in 0 until discoveryBatches.size) {
+            val batchIndex = (startBatchIndex + (if (tryAfterCurrent) i + 1 else i)) % discoveryBatches.size
+            val batchNumber = discoveryBatches[batchIndex]
+            val entity = promptDao.get().getNextUnconsumedPromptInBatch(userId, batchNumber)
+            if (entity != null) {
+                return@withContext PromptSelectionResult.Success(entity.toDomainModel(), batchNumber)
+            }
+        }
+
+        val totalUnconsumed = promptDao.get().getTotalUnconsumedCount(userId)
+        if (totalUnconsumed == 0 && promptDao.get().getPromptCount() > 0) {
+            PromptSelectionResult.CatalogExhausted
+        } else {
+            PromptSelectionResult.BatchExhausted
+        }
+    }
+
+    /**
      * Advances session progression starting from [startBatchNumber] through 1..8 wrap-around.
      * Returns first unconsumed prompt for [userId], skipping exhausted batches.
      * Returns [PromptSelectionResult.CatalogExhausted] if all catalog prompts are consumed.

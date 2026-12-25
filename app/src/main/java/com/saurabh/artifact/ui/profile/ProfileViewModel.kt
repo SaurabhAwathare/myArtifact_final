@@ -619,17 +619,33 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun playAudio(artifact: Artifact) {
+    private val _expandedChapterArtifactId = MutableStateFlow<String?>(null)
+    val expandedChapterArtifactId: StateFlow<String?> = _expandedChapterArtifactId.asStateFlow()
+
+    fun toggleChapterCarousel(artifactId: String) {
+        _expandedChapterArtifactId.value = if (_expandedChapterArtifactId.value == artifactId) null else artifactId
+    }
+
+    fun playAudio(artifact: Artifact, initialPositionMs: Long? = null) {
         if (artifact.audioUrl.isEmpty()) {
             _message.value = UiText.StringResource(R.string.no_voice_yet)
             return
         }
 
-        if (playbackCoordinator.currentArtifact.value?.id == artifact.id) {
-            playbackCoordinator.togglePlayPause()
+        val currentActive = playbackCoordinator.currentArtifact.value
+        if (currentActive?.id == artifact.id) {
+            if (initialPositionMs != null) {
+                playbackCoordinator.seekTo(initialPositionMs.milliseconds)
+                if (!playbackCoordinator.isPlaying.value) {
+                    playbackCoordinator.togglePlayPause()
+                }
+            } else {
+                playbackCoordinator.togglePlayPause()
+            }
         } else {
             playbackCoordinator.playArtifact(
-                artifact,
+                artifact = artifact,
+                initialPosition = (initialPositionMs ?: 0L).milliseconds,
                 source = PlaybackSource.PROFILE_PLAYBACK
             )
         }

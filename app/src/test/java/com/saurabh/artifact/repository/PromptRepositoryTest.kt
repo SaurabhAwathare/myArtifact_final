@@ -220,6 +220,51 @@ class PromptRepositoryTest {
     }
 
     @Test
+    fun `getPromptForDiscovery never selects Batch 1 and selects from Batches 2-6`() = runBlocking {
+        coEvery { promptDao.getPromptCount() } returns 20
+        coEvery { promptDao.getTotalUnconsumedCount("user_123") } returns 15
+        val p2 = PromptEntity("B2_001", "Q2", PromptCategory.GENERAL, EmotionalTone.GENTLE, depthLevel = 1, batchNumber = 2)
+        coEvery { promptDao.getNextUnconsumedPromptInBatch("user_123", 2) } returns p2
+
+        val result = repository.getPromptForDiscovery("user_123")
+
+        assertTrue(result is PromptSelectionResult.Success)
+        val success = result as PromptSelectionResult.Success
+        assertEquals("B2_001", success.prompt.id)
+        assertEquals(2, success.batchNumber)
+        coVerify(exactly = 0) { promptDao.getNextUnconsumedPromptInBatch("user_123", 1) }
+    }
+
+    @Test
+    fun `getPromptForDiscovery with currentPromptId advances to next prompt or next batch in 2-6`() = runBlocking {
+        coEvery { promptDao.getPromptCount() } returns 20
+        val p2_2 = PromptEntity("B2_002", "Q2_2", PromptCategory.GENERAL, EmotionalTone.GENTLE, depthLevel = 1, batchNumber = 2)
+        coEvery { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 2, "B2_001") } returns p2_2
+
+        val result = repository.getPromptForDiscovery("user_123", currentPromptId = "B2_001")
+
+        assertTrue(result is PromptSelectionResult.Success)
+        val success = result as PromptSelectionResult.Success
+        assertEquals("B2_002", success.prompt.id)
+        assertEquals(2, success.batchNumber)
+        coVerify { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 2, "B2_001") }
+    }
+
+    @Test
+    fun `getPromptForDiscovery wraps around from Batch 6 to Batch 2`() = runBlocking {
+        coEvery { promptDao.getPromptCount() } returns 20
+        coEvery { promptDao.getNextUnconsumedPromptInBatchAfter("user_123", 6, "B6_010") } returns null
+        coEvery { promptDao.getNextUnconsumedPromptInBatch("user_123", 2) } returns PromptEntity("B2_001", "Q2_1", PromptCategory.GENERAL, EmotionalTone.GENTLE, depthLevel = 1, batchNumber = 2)
+
+        val result = repository.getPromptForDiscovery("user_123", currentPromptId = "B6_010")
+
+        assertTrue(result is PromptSelectionResult.Success)
+        val success = result as PromptSelectionResult.Success
+        assertEquals("B2_001", success.prompt.id)
+        assertEquals(2, success.batchNumber)
+    }
+
+    @Test
     fun `getNextPromptInProgression begins at Batch 1 and advances sequentially skipping exhausted batches`() = runBlocking {
         coEvery { promptDao.getPromptCount() } returns 10
         coEvery { promptDao.getTotalUnconsumedCount("user_123") } returns 5

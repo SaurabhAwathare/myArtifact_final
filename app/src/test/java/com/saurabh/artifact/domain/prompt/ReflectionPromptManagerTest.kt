@@ -53,4 +53,16 @@ class ReflectionPromptManagerTest {
         assertEquals(expectedResult, result)
         coVerify(exactly = 1) { promptRepository.getPromptForBatch("user_123", 1, "B1_001") }
     }
+
+    @Test
+    fun `getPromptForDiscovery should delegate to promptRepository getPromptForDiscovery`() = runBlocking {
+        val expectedPrompt = ReflectionPrompt(id = "B3_005", question = "Test discovery prompt?", category = PromptCategory.GENERAL, batchNumber = 3)
+        val expectedResult = PromptSelectionResult.Success(expectedPrompt, 3)
+        coEvery { promptRepository.getPromptForDiscovery("user_123", "B3_004") } returns expectedResult
+
+        val result = manager.getPromptForDiscovery("user_123", "B3_004")
+
+        assertEquals(expectedResult, result)
+        coVerify(exactly = 1) { promptRepository.getPromptForDiscovery("user_123", "B3_004") }
+    }
 }

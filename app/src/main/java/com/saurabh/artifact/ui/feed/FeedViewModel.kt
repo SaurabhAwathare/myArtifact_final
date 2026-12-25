@@ -517,9 +517,8 @@ class FeedViewModel @Inject constructor(
 
                 val currentPromptId = _uiState.value.reflectionPrompt?.id
 
-                val result = getReflectionPromptUseCase.getPromptForBatch(
+                val result = getReflectionPromptUseCase.getPromptForDiscovery(
                     userId = currentUid,
-                    batchNumber = 1,
                     currentPromptId = currentPromptId,
                     emotion = selectedEmotion.value,
                     context = context

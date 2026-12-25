@@ -45,6 +45,7 @@ fun ProfileScreen(
     val savedIds by viewModel.savedIds.collectAsStateWithLifecycle(emptySet())
     val savedArtifacts = viewModel.savedArtifacts.collectAsLazyPagingItems()
     val savedCreatorProfiles by viewModel.savedCreatorProfiles.collectAsStateWithLifecycle()
+    val expandedChapterArtifactId by viewModel.expandedChapterArtifactId.collectAsStateWithLifecycle()
 
     LaunchedEffect(savedArtifacts.itemSnapshotList.items) {
         viewModel.resolveSavedCreators(savedArtifacts.itemSnapshotList.items)
@@ -266,7 +267,10 @@ fun ProfileScreen(
                                     creatorProfile = if (!uiState.isSelf) uiState.userProfile else null,
                                     viewedPersonaId = viewedPersonaId,
                                     viewedUid = viewedUid,
-                                    isPublishedList = true
+                                    isPublishedList = true,
+                                    expandedChapterArtifactId = expandedChapterArtifactId,
+                                    onChapterCountClick = { viewModel.toggleChapterCarousel(it) },
+                                    onChapterSelect = { artifact, chapter -> viewModel.playAudio(artifact, initialPositionMs = chapter.startTimeMs) }
                                 )
                             }
                         }
@@ -304,7 +308,10 @@ fun ProfileScreen(
                                         },
                                         onDelete = { artifact -> 
                                             viewModel.deletePublishedArtifact(artifact.id)
-                                        }
+                                        },
+                                        expandedChapterArtifactId = expandedChapterArtifactId,
+                                        onChapterCountClick = { viewModel.toggleChapterCarousel(it) },
+                                        onChapterSelect = { artifact, chapter -> viewModel.playAudio(artifact, initialPositionMs = chapter.startTimeMs) }
                                     )
                                 }
 
@@ -353,7 +360,10 @@ fun ProfileScreen(
                                         cb(artifact.id, artifact.userId == viewModel.currentUserId || uiState.isSelf)
                                     }
                                 },
-                                creatorProfiles = savedCreatorProfiles
+                                creatorProfiles = savedCreatorProfiles,
+                                expandedChapterArtifactId = expandedChapterArtifactId,
+                                onChapterCountClick = { viewModel.toggleChapterCarousel(it) },
+                                onChapterSelect = { artifact, chapter -> viewModel.playAudio(artifact, initialPositionMs = chapter.startTimeMs) }
                             )
                         }
                     }

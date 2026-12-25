@@ -79,7 +79,10 @@ fun LazyListScope.userArtifactsList(
     creatorProfiles: Map<String, User> = emptyMap(),
     viewedPersonaId: String? = null,
     viewedUid: String? = null,
-    isPublishedList: Boolean = false
+    isPublishedList: Boolean = false,
+    expandedChapterArtifactId: String? = null,
+    onChapterCountClick: ((String) -> Unit)? = null,
+    onChapterSelect: ((Artifact, com.saurabh.artifact.model.ArtifactChapter) -> Unit)? = null,
 ) {
     val effectiveViewedPersonaId = viewedPersonaId?.trim()?.takeIf { it.isNotBlank() }
         ?: creatorProfile?.anonymousId?.trim()?.takeIf { it.isNotBlank() }
@@ -136,7 +139,10 @@ fun LazyListScope.userArtifactsList(
                     onUnsave = { onSaveClick(artifact) },
                     onResonatorsCountClick = onResonatorsCountClick?.let { cb -> { cb(artifact) } },
                     creatorProfile = effectiveCreatorProfile,
-                    showCreatorIdentity = !belongsToViewedProfile
+                    showCreatorIdentity = !belongsToViewedProfile,
+                    isChaptersExpanded = expandedChapterArtifactId == artifact.id,
+                    onChapterCountClick = onChapterCountClick,
+                    onChapterSelect = onChapterSelect
                 )
             }
         }
@@ -196,7 +202,10 @@ fun LazyListScope.userArtifactsList(
     creatorProfiles: Map<String, User> = emptyMap(),
     viewedPersonaId: String? = null,
     viewedUid: String? = null,
-    isPublishedList: Boolean = false
+    isPublishedList: Boolean = false,
+    expandedChapterArtifactId: String? = null,
+    onChapterCountClick: ((String) -> Unit)? = null,
+    onChapterSelect: ((Artifact, com.saurabh.artifact.model.ArtifactChapter) -> Unit)? = null,
 ) {
     val effectiveViewedPersonaId = viewedPersonaId?.trim()?.takeIf { it.isNotBlank() }
         ?: creatorProfile?.anonymousId?.trim()?.takeIf { it.isNotBlank() }
@@ -251,7 +260,10 @@ fun LazyListScope.userArtifactsList(
                     onUnsave = { onSaveClick(artifact) },
                     onResonatorsCountClick = onResonatorsCountClick?.let { cb -> { cb(artifact) } },
                     creatorProfile = effectiveCreatorProfile,
-                    showCreatorIdentity = !belongsToViewedProfile
+                    showCreatorIdentity = !belongsToViewedProfile,
+                    isChaptersExpanded = expandedChapterArtifactId == artifact.id,
+                    onChapterCountClick = onChapterCountClick,
+                    onChapterSelect = onChapterSelect
                 )
             }
         }

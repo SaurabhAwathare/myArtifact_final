@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.os.ConfigurationCompat
 import com.saurabh.artifact.R
 import com.saurabh.artifact.model.Artifact
+import com.saurabh.artifact.model.ArtifactChapter
 import com.saurabh.artifact.model.ArtifactReactionCounts
 import com.saurabh.artifact.model.AuthorSnapshot
 import com.saurabh.artifact.model.Emotion
@@ -55,6 +56,8 @@ import com.saurabh.artifact.model.User
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
 import com.saurabh.artifact.ui.components.AmbientWaveform
 import com.saurabh.artifact.ui.components.ArtifactAvatar
+import com.saurabh.artifact.ui.components.ArtifactChapterCarousel
+import com.saurabh.artifact.ui.components.ChapterCountControl
 import com.saurabh.artifact.ui.components.ResonanceDisplay
 import com.saurabh.artifact.ui.components.WaveformContext
 import com.saurabh.artifact.ui.player.components.ModerationBanner
@@ -97,6 +100,9 @@ fun ProfileArtifactCard(
     onResonatorsCountClick: (() -> Unit)? = null,
     creatorProfile: User? = null,
     showCreatorIdentity: Boolean = true,
+    isChaptersExpanded: Boolean = false,
+    onChapterCountClick: ((String) -> Unit)? = null,
+    onChapterSelect: ((Artifact, ArtifactChapter) -> Unit)? = null,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
@@ -111,16 +117,7 @@ fun ProfileArtifactCard(
         dateFormat.format(artifact.createdAt.toDate())
     }
 
-    val displayEmotions = remember(artifact.effectiveEmotions) {
-        artifact.effectiveEmotions.take(3).mapNotNull { raw ->
-            if (raw.isBlank()) return@mapNotNull null
-            val emotionEnum = Emotion.entries.find { 
-                it.label.equals(raw, ignoreCase = true) || 
-                it.name.equals(raw, ignoreCase = true) 
-            }
-            emotionEnum?.label?.lowercase() ?: raw.trim().lowercase()
-        }.filter { it.isNotBlank() }
-    }
+    val hasChapters = !isDraft && artifact.chapters.isNotEmpty()
 
     val effectiveDurationMs = artifact.durationMs
     val formattedDuration = remember(effectiveDurationMs, configuration) {
@@ -249,40 +246,6 @@ fun ProfileArtifactCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-
-                        if (displayEmotions.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                displayEmotions.forEach { emotionLabel ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(MaterialTheme.shapes.small)
-                                            .background(ArtifactTheme.colors.surfaceLoom)
-                                            .border(
-                                                width = 1.dp,
-                                                color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                                shape = MaterialTheme.shapes.small
-                                            )
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .semantics {
-                                                contentDescription = "Emotion: $emotionLabel"
-                                            }
-                                    ) {
-                                        Text(
-                                            text = emotionLabel,
-                                            style = ArtifactTheme.typography.labelSmall,
-                                            color = ArtifactTheme.colors.onSurfaceAura,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     Spacer(modifier = Modifier.width(Spacing.Small))
@@ -300,7 +263,7 @@ fun ProfileArtifactCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(if (displayEmotions.isNotEmpty()) Spacing.Medium else Spacing.Large))
+                Spacer(modifier = Modifier.height(Spacing.Large))
 
                 // Center: Audio Controls & Waveform
                 Row(
@@ -366,16 +329,26 @@ fun ProfileArtifactCard(
                     }
                 }
 
-                // Bottom Row: Contextual Metadata (Draft Status or Reaction Counts at Bottom-Right)
-                val showBottomRow = isDraft || artifact.reactionCount > 0
+                // Bottom Row: Contextual Metadata (Chapters, Draft Status or Reaction Counts)
+                val showBottomRow = isDraft || artifact.reactionCount > 0 || hasChapters
                 if (showBottomRow) {
                     Spacer(modifier = Modifier.height(Spacing.Medium))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (hasChapters) {
+                            ChapterCountControl(
+                                chapterCount = artifact.chapters.size,
+                                isExpanded = isChaptersExpanded,
+                                onClick = { onChapterCountClick?.invoke(artifact.id) }
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+
                         if (isDraft) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -408,6 +381,17 @@ fun ProfileArtifactCard(
                             )
                         }
                     }
+                }
+
+                if (hasChapters && isChaptersExpanded) {
+                    Spacer(modifier = Modifier.height(Spacing.Medium))
+                    ArtifactChapterCarousel(
+                        chapters = artifact.chapters,
+                        onChapterClick = { chapter ->
+                            onChapterSelect?.invoke(artifact, chapter)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

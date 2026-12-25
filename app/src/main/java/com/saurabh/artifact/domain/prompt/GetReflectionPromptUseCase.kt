@@ -113,6 +113,50 @@ class GetReflectionPromptUseCase @Inject constructor(
         )
     }
 
+    /**
+     * Home Page discovery prompt selection with safety evaluation.
+     * Restricts selection to Batches 2-6.
+     * Does not advance session progression or consume the prompt.
+     */
+    suspend fun getPromptForDiscovery(
+        userId: String,
+        currentPromptId: String? = null,
+        emotion: String? = null,
+        context: String? = null,
+    ): SessionPromptResult = withContext(Dispatchers.Default) {
+        val assessment = safetyEvaluator.evaluate(listOfNotNull(emotion, context).joinToString(" "))
+        adManager.updateSafetyContext(assessment)
+
+        if (assessment.isCrisis) {
+            val crisisPrompt = assessment.suggestedPrompt
+            return@withContext SessionPromptResult(
+                selectionResult = if (crisisPrompt != null) PromptSelectionResult.Success(crisisPrompt, crisisPrompt.batchNumber) else PromptSelectionResult.CatalogExhausted,
+                safetyLevel = assessment.level,
+                isCrisis = true,
+            )
+        }
+
+        if ((assessment.level == SafetyLevel.MEDIUM) && (assessment.suggestedPrompt != null)) {
+            val suggested = assessment.suggestedPrompt
+            return@withContext SessionPromptResult(
+                selectionResult = PromptSelectionResult.Success(suggested, suggested.batchNumber),
+                safetyLevel = assessment.level,
+                isCrisis = false,
+            )
+        }
+
+        val selectionResult = reflectionPromptManager.getPromptForDiscovery(
+            userId = userId,
+            currentPromptId = currentPromptId
+        )
+
+        SessionPromptResult(
+            selectionResult = selectionResult,
+            safetyLevel = assessment.level,
+            isCrisis = false,
+        )
+    }
+
     suspend operator fun invoke(
         progressionCount: Int,
         emotion: String?,

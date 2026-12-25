@@ -137,23 +137,6 @@ fun ArtifactCard(
             fallbackTitle = "A quiet moment shared..."
         )
     }
-    
-    val displayEmotions = remember(artifact.effectiveEmotions, selectedEmotionFilter) {
-        if (!selectedEmotionFilter.isNullOrBlank()) {
-            emptyList()
-        } else {
-            artifact.effectiveEmotions.take(3).mapNotNull { raw ->
-                if (raw.isBlank()) return@mapNotNull null
-                val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
-                    it.label.equals(raw, ignoreCase = true) || 
-                    it.name.equals(raw, ignoreCase = true) 
-                }
-                val displayLabel = emotionEnum?.label?.lowercase() ?: raw.trim().lowercase()
-                val a11yLabel = emotionEnum?.label ?: raw.trim()
-                if (displayLabel.isBlank()) null else displayLabel to a11yLabel
-            }
-        }
-    }
 
     val resolvedIdentity = remember(artifact, creatorProfile) {
         ResolvedCreatorIdentity.resolve(artifact, creatorProfile)
@@ -480,7 +463,7 @@ fun ArtifactCard(
                         }
 
                         val showResonance = hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0
-                        val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.size >= 2
+                        val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.isNotEmpty()
 
                         if (showResonance || hasChapters) {
                             Spacer(modifier = Modifier.height(Spacing.Medium))
@@ -881,7 +864,7 @@ fun ChapterCountControl(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = "$chapterCount Chapters",
+                text = if (chapterCount == 1) "1 Chapter" else "$chapterCount Chapters",
                 style = ArtifactTheme.typography.labelSmall,
                 color = if (isExpanded) Color(0xFFFFB74D) else ArtifactTheme.colors.onSurfaceAura,
                 fontWeight = FontWeight.SemiBold

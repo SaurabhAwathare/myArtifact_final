@@ -431,7 +431,7 @@ fun ImmersivePlayerScreen(
 
                     // 3.5 Full-Width Chapters Selector Bar (Relocated Below Waveform & Above Playback Controls)
                     val chapters = artifact?.chapters ?: emptyList()
-                    if (chapters.size >= 2) {
+                    if (chapters.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(if (isCompactHeight) 4.dp else 8.dp))
                         ChapterSelectorBar(
                             activeChapter = uiState.activeChapter,
@@ -507,7 +507,7 @@ fun ImmersivePlayerScreen(
 
             // Chapter Selector Sheet Overlay
             val chapters = artifact?.chapters ?: emptyList()
-            if (uiState.showChapterSelector && chapters.size >= 2) {
+            if (uiState.showChapterSelector && chapters.isNotEmpty()) {
                 ChapterSelectorSheet(
                     chapters = chapters,
                     activeChapter = uiState.activeChapter,

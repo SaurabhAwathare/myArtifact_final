@@ -164,4 +164,21 @@ class GetReflectionPromptUseCaseTest {
 
         coVerify(exactly = 0) { reflectionPromptManager.getPromptForBatch(any(), any(), any()) }
     }
+
+    @Test
+    fun `getPromptForDiscovery with low risk calls reflectionPromptManager getPromptForDiscovery`() = runTest {
+        val prompt = ReflectionPrompt(id = "B3_002", question = "Batch 3 Q", category = PromptCategory.GENERAL, batchNumber = 3)
+        val selectionResult = PromptSelectionResult.Success(prompt, 3)
+        val safetyResult = SafetyResult(level = SafetyLevel.LOW, isCrisis = false)
+
+        every { safetyEvaluator.evaluate("") } returns safetyResult
+        coEvery { reflectionPromptManager.getPromptForDiscovery("user_123", "B3_001") } returns selectionResult
+
+        val result = useCase.getPromptForDiscovery("user_123", currentPromptId = "B3_001")
+
+        assertEquals(selectionResult, result.selectionResult)
+        assertEquals(SafetyLevel.LOW, result.safetyLevel)
+        assertEquals(false, result.isCrisis)
+        coVerify(exactly = 1) { reflectionPromptManager.getPromptForDiscovery("user_123", "B3_001") }
+    }
 }

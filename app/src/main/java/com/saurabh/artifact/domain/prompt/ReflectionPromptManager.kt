@@ -69,6 +69,17 @@ class ReflectionPromptManager @Inject constructor(
     }
 
     /**
+     * Fetches an eligible unconsumed prompt for Home Page discovery card (restricted to Batches 2-6).
+     * Does not advance session progression or consume the prompt.
+     */
+    suspend fun getPromptForDiscovery(
+        userId: String,
+        currentPromptId: String? = null
+    ): PromptSelectionResult = withContext(Dispatchers.IO) {
+        promptRepository.getPromptForDiscovery(userId, currentPromptId)
+    }
+
+    /**
      * Permanently marks a prompt as consumed for the specified [userId].
      */
     suspend fun markPromptConsumed(

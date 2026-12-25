@@ -168,8 +168,14 @@ class RecordingViewModel @Inject constructor(
                             _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
                             userSessionManager.setActivePromptId(null)
                         } else {
-                            _uiState.update { it.copy(showPromptRetry = false) }
-                            selectPromptAfterHydration(currentUid)
+                            val isEstablished = promptManager.isHydrationEstablished(currentUid)
+                            if (isEstablished) {
+                                _uiState.update { it.copy(showPromptRetry = false) }
+                                selectPromptAfterHydration(currentUid)
+                            } else {
+                                _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = true) }
+                                userSessionManager.setActivePromptId(null)
+                            }
                         }
                     }
                 }
@@ -244,6 +250,14 @@ class RecordingViewModel @Inject constructor(
         }
     }
 
+    private suspend fun syncInitialChapterIfNecessary(userId: String, prompt: ReflectionPrompt?) {
+        if (userId.isBlank() || prompt == null) return
+        val activeDraft = recordingSessionManager.getAuthoritativeActiveDraft(userId)
+        if (activeDraft != null && activeDraft.lifecycle == ArtifactLifecycle.RECORDING && activeDraft.chapters.isEmpty()) {
+            recordingSessionManager.recordNextPromptChapter(prompt.id, prompt.question)
+        }
+    }
+
     private suspend fun selectPromptAfterHydration(currentUid: String) {
         // If current prompt is already present, verify it is approved and unconsumed for currentUid
         val existingPrompt = _uiState.value.currentPrompt
@@ -252,6 +266,7 @@ class RecordingViewModel @Inject constructor(
             val isConsumed = promptManager.isPromptConsumed(currentUid, existingPrompt.id)
             if (isApproved && !isConsumed) {
                 _uiState.update { it.copy(isPromptVisible = true, showPromptRetry = false) }
+                syncInitialChapterIfNecessary(currentUid, existingPrompt)
                 return
             } else {
                 _uiState.update { it.copy(currentPrompt = null) }
@@ -275,6 +290,7 @@ class RecordingViewModel @Inject constructor(
                     _uiState.update { it.copy(currentPrompt = approvedPrompt, isPromptVisible = true, showPromptRetry = false) }
                     currentSessionBatch = approvedPrompt.batchNumber
                     userSessionManager.setActivePromptId(approvedPrompt.id)
+                    syncInitialChapterIfNecessary(currentUid, approvedPrompt)
                     return
                 }
             }
@@ -293,6 +309,7 @@ class RecordingViewModel @Inject constructor(
                     _uiState.update { it.copy(currentPrompt = approvedPrompt, isPromptVisible = true, showPromptRetry = false) }
                     currentSessionBatch = approvedPrompt.batchNumber
                     userSessionManager.setActivePromptId(approvedPrompt.id)
+                    syncInitialChapterIfNecessary(currentUid, approvedPrompt)
                     return
                 }
             }
@@ -307,6 +324,7 @@ class RecordingViewModel @Inject constructor(
                 if (!isConsumed) {
                     _uiState.update { it.copy(currentPrompt = activePrompt, isPromptVisible = true, showPromptRetry = false) }
                     currentSessionBatch = activePrompt.batchNumber
+                    syncInitialChapterIfNecessary(currentUid, activePrompt)
                     return
                 }
             }
@@ -318,6 +336,7 @@ class RecordingViewModel @Inject constructor(
                 _uiState.update { it.copy(currentPrompt = result.prompt, isPromptVisible = true, showPromptRetry = false) }
                 currentSessionBatch = result.batchNumber
                 userSessionManager.setActivePromptId(result.prompt.id)
+                syncInitialChapterIfNecessary(currentUid, result.prompt)
             }
             is PromptSelectionResult.CatalogExhausted,
             is PromptSelectionResult.BatchExhausted,
@@ -327,6 +346,7 @@ class RecordingViewModel @Inject constructor(
                     _uiState.update { it.copy(currentPrompt = fallback, isPromptVisible = true, showPromptRetry = false) }
                     currentSessionBatch = fallback.batchNumber
                     userSessionManager.setActivePromptId(fallback.id)
+                    syncInitialChapterIfNecessary(currentUid, fallback)
                 } else {
                     diagnosticLogger.info(DiagnosticCategory.RECORDING, "PROMPT_CATALOG_EXHAUSTED", mapOf("userId" to currentUid))
                     _uiState.update { it.copy(currentPrompt = null, isPromptVisible = false, showPromptRetry = false) }
@@ -376,6 +396,25 @@ class RecordingViewModel @Inject constructor(
                 if (state.status == RecordingStatus.COMPLETED && state.draftId.isNotEmpty()) {
                     diagnosticLogger.info(DiagnosticCategory.RECORDING, "RECORDING_FINALIZED", mapOf(LogKeys.DRAFT_ID to state.draftId))
                     
+                    val currentPrompt = uiState.value.currentPrompt
+                    val currentUid = authRepository.currentUser.value?.uid ?: sessionUserId
+                    if (!currentUid.isNullOrBlank() && currentPrompt != null) {
+                        viewModelScope.launch {
+                            val consumeResult = promptManager.markPromptConsumed(
+                                userId = currentUid,
+                                promptId = currentPrompt.id
+                            )
+                            if (consumeResult.isFailure) {
+                                diagnosticLogger.error(
+                                    DiagnosticCategory.RECORDING,
+                                    "PROMPT_CONSUMPTION_FAILED_ON_FINALIZED",
+                                    mapOf("userId" to currentUid, "promptId" to currentPrompt.id),
+                                    consumeResult.exceptionOrNull()
+                                )
+                            }
+                        }
+                    }
+
                     viewModelScope.launch {
                         _navigationEvents.send(state.draftId)
                     }
@@ -407,8 +446,26 @@ class RecordingViewModel @Inject constructor(
     }
 
     fun stopRecording() {
+        val currentPrompt = uiState.value.currentPrompt
+        val currentUid = authRepository.currentUser.value?.uid ?: sessionUserId
+
         recordingSessionManager.stopSession()
+
         viewModelScope.launch {
+            if (!currentUid.isNullOrBlank() && currentPrompt != null) {
+                val consumeResult = promptManager.markPromptConsumed(
+                    userId = currentUid,
+                    promptId = currentPrompt.id
+                )
+                if (consumeResult.isFailure) {
+                    diagnosticLogger.error(
+                        DiagnosticCategory.RECORDING,
+                        "PROMPT_CONSUMPTION_FAILED_ON_STOP",
+                        mapOf("userId" to currentUid, "promptId" to currentPrompt.id),
+                        consumeResult.exceptionOrNull()
+                    )
+                }
+            }
             userSessionManager.setActivePromptId(null)
         }
     }
@@ -441,6 +498,7 @@ class RecordingViewModel @Inject constructor(
                     _uiState.update { it.copy(currentPrompt = approved, isPromptVisible = true, showPromptRetry = false) }
                     currentSessionBatch = approved.batchNumber
                     userSessionManager.setActivePromptId(approved.id)
+                    syncInitialChapterIfNecessary(currentUid, approved)
                     return@launch
                 }
             }
@@ -451,6 +509,7 @@ class RecordingViewModel @Inject constructor(
                     _uiState.update { it.copy(currentPrompt = approved, isPromptVisible = true, showPromptRetry = false) }
                     currentSessionBatch = approved.batchNumber
                     userSessionManager.setActivePromptId(approved.id)
+                    syncInitialChapterIfNecessary(currentUid, approved)
                     return@launch
                 }
             }
