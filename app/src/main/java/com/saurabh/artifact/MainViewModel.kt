@@ -672,27 +672,36 @@ class MainViewModel @Inject constructor(
                 }
             }
 
-            // Auth absent (currentUid is empty) OR logout / dirty state
-            val targetUid = when {
-                pendingDeletionUid != null -> pendingDeletionUid
-                owningUid != null -> owningUid
-                else -> ""
-            }
+            // If current user is validly authenticated and matches owningUid, a leftover isLoggingOut flag is stale.
+            if (isLoggingOut && currentUid.isNotEmpty() && !isDeletionInterrupted && !isUidMismatch && !isDirtyLoggedOut) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "STALE_LOGOUT_FLAG_CLEARED_FOR_ACTIVE_USER",
+                    mapOf("uid" to currentUid)
+                )
+                sessionManager.setLoggingOut(false)
+            } else {
+                // Auth absent (currentUid is empty) OR logout / dirty state
+                val targetUid = when {
+                    pendingDeletionUid != null -> pendingDeletionUid
+                    owningUid != null -> owningUid
+                    else -> ""
+                }
 
-            val reason = when {
-                isDeletionInterrupted -> "pending_deletion_auth_absent"
-                isLoggingOut -> "interrupted_logout"
-                isUidMismatch -> "uid_mismatch"
-                else -> "dirty_logged_out"
-            }
-            
-            diagnosticLogger.info(
-                DiagnosticCategory.AUTH, 
-                "STARTUP_BOUNDARY_CLEANUP_TRIGGERED", 
-                mapOf("reason" to reason, "targetUid" to targetUid)
-            )
-            
-            return try {
+                val reason = when {
+                    isDeletionInterrupted -> "pending_deletion_auth_absent"
+                    isLoggingOut -> "interrupted_logout"
+                    isUidMismatch -> "uid_mismatch"
+                    else -> "dirty_logged_out"
+                }
+
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH, 
+                    "STARTUP_BOUNDARY_CLEANUP_TRIGGERED", 
+                    mapOf("reason" to reason, "targetUid" to targetUid)
+                )
+
+                return try {
                 _isCleaning.value = true
                 val localSessionId = sessionManager.localSessionId.first()
                 val key = CleanupEventKey(
@@ -740,6 +749,7 @@ class MainViewModel @Inject constructor(
                 false
             } finally {
                 _isCleaning.value = false
+            }
             }
         }
         return true
@@ -972,7 +982,7 @@ class MainViewModel @Inject constructor(
                                             targetUid = authRepository.currentUserId,
                                             sessionInstanceId = sessionManager.localSessionId.first() ?: "UNKNOWN"
                                         )
-                                        logoutCoordinator.performFullCleanup(key)
+                                        logoutCoordinator.performRecoverableErrorCleanup(key)
                                     } catch (cleanupErr: Exception) {
                                         diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_SESSION_CLEANUP_FAILED", throwable = cleanupErr)
                                     } finally {
@@ -1025,7 +1035,7 @@ class MainViewModel @Inject constructor(
                                     targetUid = authRepository.currentUserId,
                                     sessionInstanceId = sessionManager.localSessionId.first() ?: "UNKNOWN"
                                 )
-                                logoutCoordinator.performFullCleanup(key)
+                                logoutCoordinator.performRecoverableErrorCleanup(key)
                             } catch (cleanupErr: Exception) {
                                 diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_SESSION_CLEANUP_FAILED", throwable = cleanupErr)
                             } finally {

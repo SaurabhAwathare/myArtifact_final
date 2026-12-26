@@ -493,16 +493,81 @@ open class UserRepository @Inject constructor(
                 emotionalProfile = "New Soul"
             )
 
-            val privateSettingsMap = mapOf(
-                "email" to (currentUser.email ?: ""),
-                "realName" to (currentUser.displayName ?: "")
-            )
-
             val newUsernameRef = usernamesCollection.document(anonymousName.lowercase().trim())
+
+            // ALL TRANSACTION READS MUST PRECEDE ALL TRANSACTION WRITES
+            val privateSnapshot = transaction[privateRef]
             transaction[newUsernameRef]
 
-            transaction[userRef] = newProfile
-            transaction.set(privateRef, privateSettingsMap, SetOptions.merge())
+            val desiredEmail = currentUser.email ?: ""
+            val desiredRealName = currentUser.displayName ?: ""
+
+            val privateFieldsToWrite = mutableMapOf<String, Any>()
+            val needsPrivateSettingsWrite = if (!privateSnapshot.exists()) {
+                privateFieldsToWrite["email"] = desiredEmail
+                privateFieldsToWrite["realName"] = desiredRealName
+                privateFieldsToWrite["isAdmin"] = false
+                privateFieldsToWrite["accountStatus"] = "ACTIVE"
+                true
+            } else {
+                // If private/settings document already exists (e.g. created during session transfer or device claim),
+                // do NOT perform a merge/update to private/settings during initial root profile creation.
+                // Merging to an existing private/settings document triggers 'allow update', which enforces 'isActiveSession(uid)'
+                // and fails if the gRPC stream header token is not yet propagated.
+                false
+            }
+
+            val newProfileMap = hashMapOf<String, Any?>(
+                "id" to currentUser.uid,
+                "anonymousId" to anonymousId,
+                "anonymousName" to anonymousName,
+                "anonymousSigil" to anonymousSigil,
+                "sigilSeed" to seed,
+                "sigilColor" to "#FFD700",
+                "sigilConfig" to hashMapOf<String, Any>(
+                    "seed" to seed,
+                    "version" to 3
+                ),
+                "emotionalProfile" to "New Soul",
+                "isAnonymous" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "resonanceInCount" to 0L,
+                "resonanceOutCount" to 0L,
+                "followersCount" to 0L,
+                "followingCount" to 0L,
+                "artifactsCount" to 0L,
+                "totalContributions" to 0L,
+                "lastPromptId" to "",
+                "identityMetadata" to hashMapOf<String, Any?>(
+                    "lastIdentityChangeAt" to null,
+                    "identityChangeCount30Days" to 0,
+                    "emergencyResetCount" to 0,
+                    "identityResetVersion" to 0L,
+                    "lastCompletedIdentityVersion" to 0L,
+                    "resetStartedAt" to null,
+                    "resetCompletedAt" to null
+                ),
+                "schemaVersion" to 2
+            )
+
+            // TRANSACTION WRITES
+            transaction[userRef] = newProfileMap
+
+            if (needsPrivateSettingsWrite) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "PROFILE_REGISTRATION_CREATING_PRIVATE_SETTINGS",
+                    mapOf(LogKeys.USER_ID to currentUser.uid)
+                )
+                transaction.set(privateRef, privateFieldsToWrite, SetOptions.merge())
+            } else {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "PROFILE_REGISTRATION_SKIP_SETTINGS_WRITE",
+                    mapOf(LogKeys.USER_ID to currentUser.uid)
+                )
+            }
+
             transaction[newUsernameRef] = mapOf(
                 "reserved" to true,
                 "status" to "ACTIVE",
@@ -544,6 +609,16 @@ open class UserRepository @Inject constructor(
             val userRef = usersCollection.document(targetUserId)
             val privateRef = userRef.collection("private").document("settings")
 
+            // Pre-synchronize Auth token with activeSessionId claim before attempt 1
+            val preSynced = syncFirestoreAuthToken(currentUser)
+            if (preSynced) {
+                diagnosticLogger.info(
+                    DiagnosticCategory.AUTH,
+                    "FIRESTORE_AUTH_TOKEN_PRE_SYNCED",
+                    mapOf(LogKeys.USER_ID to targetUserId)
+                )
+            }
+
             // 2. Atomic Check & Create via Transaction with bounded fast retry for PERMISSION_DENIED
             val maxAttempts = 5
             val initialBackoffMs = 200L
@@ -581,6 +656,14 @@ open class UserRepository @Inject constructor(
                     )
                     if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                         lastException = e
+                        val synced = syncFirestoreAuthToken(currentUser)
+                        if (synced) {
+                            diagnosticLogger.info(
+                                DiagnosticCategory.AUTH,
+                                "FIRESTORE_AUTH_TOKEN_SYNCED_ON_RETRY",
+                                mapOf(LogKeys.USER_ID to targetUserId, "attempt" to attempt)
+                            )
+                        }
                     } else {
                         throw e
                     }
@@ -623,6 +706,21 @@ open class UserRepository @Inject constructor(
         } catch (e: Exception) {
             diagnosticLogger.error(DiagnosticCategory.AUTH, "REGISTRATION_FAILED", throwable = e)
             Result.failure(AppError.from(e))
+        }
+    }
+
+    internal suspend fun syncFirestoreAuthToken(currentUser: FirebaseUser): Boolean {
+        return try {
+            val tokenResult = currentUser.getIdToken(true).await()
+            val activeSessionId = tokenResult.claims["activeSessionId"] as? String
+            if (activeSessionId.isNullOrEmpty()) {
+                false
+            } else {
+                kotlinx.coroutines.yield()
+                true
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

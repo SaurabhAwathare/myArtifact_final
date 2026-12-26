@@ -88,7 +88,8 @@ class LogoutCoordinator @Inject constructor(
 
     private data class CleanupScopeKey(
         val eventKey: CleanupEventKey,
-        val isAccountDeletion: Boolean
+        val isAccountDeletion: Boolean,
+        val isRecoverableError: Boolean = false
     )
 
     private data class AccountDeletionRegistration(
@@ -342,7 +343,17 @@ class LogoutCoordinator @Inject constructor(
      * Deduplicated using immutable CleanupEventKey.
      */
     suspend fun performFullCleanup(key: CleanupEventKey? = null): CleanupResult {
-        return performScopedCleanup(key = key, isAccountDeletion = false)
+        return performScopedCleanup(key = key, isAccountDeletion = false, isRecoverableError = false)
+    }
+
+    /**
+     * Dedicated local cleanup for recoverable authentication/registration failures
+     * (e.g. STARTUP_SESSION_INVALID_RECOVERING).
+     * Clears cached identity state while preserving LOCAL_SESSION_ID and device key info
+     * for the same user, preventing indiscriminate session wiping on transient errors.
+     */
+    suspend fun performRecoverableErrorCleanup(key: CleanupEventKey? = null): CleanupResult {
+        return performScopedCleanup(key = key, isAccountDeletion = false, isRecoverableError = true)
     }
 
     /**
@@ -353,7 +364,7 @@ class LogoutCoordinator @Inject constructor(
      * BlockStore, prompt hydration state, and recovery wrappers while preserving app-wide configuration.
      */
     suspend fun performAccountDeletionCleanup(key: CleanupEventKey? = null): CleanupResult {
-        return performScopedCleanup(key = key, isAccountDeletion = true)
+        return performScopedCleanup(key = key, isAccountDeletion = true, isRecoverableError = false)
     }
 
     /**
@@ -475,11 +486,16 @@ class LogoutCoordinator @Inject constructor(
 
     private suspend fun performScopedCleanup(
         key: CleanupEventKey?,
-        isAccountDeletion: Boolean
+        isAccountDeletion: Boolean,
+        isRecoverableError: Boolean = false
     ): CleanupResult {
         val cleanupKey = key ?: createEventKey()
         val isKnown = cleanupKey.isKnown
-        val scopeKey = CleanupScopeKey(eventKey = cleanupKey, isAccountDeletion = isAccountDeletion)
+        val scopeKey = CleanupScopeKey(
+            eventKey = cleanupKey,
+            isAccountDeletion = isAccountDeletion,
+            isRecoverableError = isRecoverableError
+        )
 
         if (isKnown) {
             val (existingResult, activeDeferred) = stateMutex.withLock {
@@ -557,7 +573,11 @@ class LogoutCoordinator @Inject constructor(
                     )
                     postLockCached
                 } else {
-                    val executed = runLocalCleanup(cleanupKey, isAccountDeletion = isAccountDeletion)
+                    val executed = runLocalCleanup(
+                        cleanupKey,
+                        isAccountDeletion = isAccountDeletion,
+                        isRecoverableError = isRecoverableError
+                    )
                     if (isKnown) {
                         stateMutex.withLock {
                             // Only cache fully successful local cleanups so partial failures can safely retry.
@@ -738,7 +758,8 @@ class LogoutCoordinator @Inject constructor(
 
     private suspend fun runLocalCleanup(
         key: CleanupEventKey,
-        isAccountDeletion: Boolean = false
+        isAccountDeletion: Boolean = false,
+        isRecoverableError: Boolean = false
     ): CleanupResult = withContext(ioDispatcher) {
         diagnosticLogger.info(
             DiagnosticCategory.AUTH,
@@ -982,7 +1003,14 @@ class LogoutCoordinator @Inject constructor(
 
         if (roomSuccess) {
             try {
-                sessionManager.clear()
+                if (isRecoverableError) {
+                    sessionManager.clearIdentityCacheAndSession(
+                        expectedUid = key.targetUid,
+                        preserveLocalSessionId = true
+                    )
+                } else {
+                    sessionManager.clear()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1083,16 +1111,11 @@ class LogoutCoordinator @Inject constructor(
             )
         } else if (!isAccountDeletion || roomSuccess) {
             try {
-                val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }
-                val closeScope = CoroutineScope(ioDispatcher + SupervisorJob() + handler)
-                val closeJob = closeScope.launch {
+                withContext(NonCancellable) {
                     try {
                         databaseHolder.get().closeDatabase()
                     } catch (_: Throwable) {}
                 }
-                try {
-                    closeJob.join()
-                } catch (_: Throwable) {}
                 isDatabaseClosedByCleanup = true
                 diagnosticLogger.info(DiagnosticCategory.AUTH, "LOGOUT_CLOSE_DB_SUCCESS")
             } catch (e: Exception) {
@@ -1123,6 +1146,9 @@ class LogoutCoordinator @Inject constructor(
         // PHASE D: Finalize
         diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_D")
         diagnosticSessionManager?.rotateSession()
+        try {
+            sessionManager.setLoggingOut(false)
+        } catch (_: Exception) {}
 
         CleanupResult(
             status = CleanupStatus.COMPLETED,

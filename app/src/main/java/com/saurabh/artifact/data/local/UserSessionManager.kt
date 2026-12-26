@@ -469,10 +469,29 @@ class UserSessionManager @Inject constructor(
      * Does NOT invoke BlockStoreManager.clear().
      */
     suspend fun clearIdentityCache(expectedUid: String) {
+        clearIdentityCacheAndSession(expectedUid = expectedUid, preserveLocalSessionId = true)
+    }
+
+    /**
+     * Clears cached identity state for [expectedUid].
+     * When [preserveLocalSessionId] is true AND [expectedUid] matches the current owner (or owner is unset),
+     * operational session parameters (LOCAL_SESSION_ID, activeDeviceKeyId, activeDevicePublicKey) are preserved.
+     * If the current owner differs from [expectedUid] or [preserveLocalSessionId] is false, local session state is
+     * removed to ensure account switching cannot retain another user's session.
+     */
+    suspend fun clearIdentityCacheAndSession(expectedUid: String, preserveLocalSessionId: Boolean = false) {
         if (expectedUid.isBlank()) return
         dataStore.edit { preferences ->
             val currentOwner = preferences[PreferencesKeys.OWNING_UID]
-            if (currentOwner == expectedUid) {
+            val isSameUser = currentOwner == null || currentOwner == expectedUid
+
+            if (!isSameUser || !preserveLocalSessionId) {
+                preferences.remove(PreferencesKeys.LOCAL_SESSION_ID)
+                preferences.remove(PreferencesKeys.ACTIVE_DEVICE_KEY_ID)
+                preferences.remove(PreferencesKeys.ACTIVE_DEVICE_PUBLIC_KEY)
+            }
+
+            if (currentOwner == expectedUid || currentOwner == null) {
                 preferences.remove(PreferencesKeys.OWNING_UID)
                 preferences.remove(PreferencesKeys.ANONYMOUS_ID)
                 preferences.remove(PreferencesKeys.USERNAME)
