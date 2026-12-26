@@ -8,8 +8,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import com.saurabh.artifact.ui.theme.Spacing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,7 +139,11 @@ fun AppRoot(
         mainViewModel.start()
     }
 
-    when (startupState) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        ProductionDebugWarningBanner()
+
+        Box(modifier = Modifier.weight(1f)) {
+            when (startupState) {
         is AppStartupState.Rescue -> {
             val view = LocalView.current
             RescueScreen(
@@ -285,6 +302,41 @@ fun AppRoot(
         }
         else -> {
             SplashUI(stage = stage)
+        }
+    }
+        }
+    }
+}
+
+/**
+ * Displays a prominent, persistent warning banner when running in a Production Debug environment.
+ * Evaluates [BuildConfig.DEBUG] == true && [BuildConfig.FIREBASE_ENV] == "PROD".
+ * Never renders for stagingDebug or prodRelease builds.
+ */
+@Composable
+fun ProductionDebugWarningBanner(modifier: Modifier = Modifier) {
+    if (BuildConfig.DEBUG && BuildConfig.FIREBASE_ENV == "PROD") {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            color = Color(0xFF331C00), // Obsidian amber background
+            contentColor = Color(0xFFFFB74D) // Bright warning amber text
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = Spacing.Medium, vertical = Spacing.ExtraSmall),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "⚠️ CONNECTED TO PRODUCTION FIREBASE",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFFB74D),
+                    maxLines = 1
+                )
+            }
         }
     }
 }

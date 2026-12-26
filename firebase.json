@@ -1,6 +1,9 @@
 {
   "functions": {
-    "source": "functions"
+    "source": "functions",
+    "predeploy": [
+      "node scripts/confirm_prod_deploy.js"
+    ]
   },
   "auth": {
     "providers": {
@@ -14,10 +17,16 @@
   },
   "firestore": {
     "rules": "firestore.rules",
-    "indexes": "firestore.indexes.json"
+    "indexes": "firestore.indexes.json",
+    "predeploy": [
+      "node scripts/confirm_prod_deploy.js"
+    ]
   },
   "storage": {
-    "rules": "storage.rules"
+    "rules": "storage.rules",
+    "predeploy": [
+      "node scripts/confirm_prod_deploy.js"
+    ]
   },
   "hosting": {
     "public": "public",

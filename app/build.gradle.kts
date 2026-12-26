@@ -96,13 +96,6 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
     flavorDimensions += "environment"
 
     productFlavors {
-        create("prod") {
-            dimension = "environment"
-            buildConfigField("String", "FIREBASE_ENV", "\"PROD\"")
-            buildConfigField("String", "FIREBASE_PROJECT_ID", "\"myartifact-555e3\"")
-            manifestPlaceholders["deepLinkHost"] = "myartifact-555e3.web.app"
-            manifestPlaceholders["deepLinkSecondaryHost"] = "myartifact-555e3.firebaseapp.com"
-        }
         create("staging") {
             dimension = "environment"
             applicationIdSuffix = ".staging"
@@ -111,6 +104,13 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
             manifestPlaceholders["deepLinkHost"] = "myartifact-staging.web.app"
             manifestPlaceholders["deepLinkSecondaryHost"] = "myartifact-staging.firebaseapp.com"
             manifestPlaceholders["appLabel"] = "@string/app_name_staging"
+        }
+        create("prod") {
+            dimension = "environment"
+            buildConfigField("String", "FIREBASE_ENV", "\"PROD\"")
+            buildConfigField("String", "FIREBASE_PROJECT_ID", "\"myartifact-555e3\"")
+            manifestPlaceholders["deepLinkHost"] = "myartifact-555e3.web.app"
+            manifestPlaceholders["deepLinkSecondaryHost"] = "myartifact-555e3.firebaseapp.com"
         }
     }
 
@@ -325,6 +325,45 @@ tasks.configureEach {
                 )
             }
         }
+    }
+}
+
+// Production Release Gatekeeper: Evaluates task graph before execution to block direct and indirect production release builds
+gradle.taskGraph.whenReady {
+    val hasUnfilledProdRelease = allTasks.any { task ->
+        val name = task.name
+        (name.contains("Prod", ignoreCase = true) || name.contains("Production", ignoreCase = true)) &&
+        (name.contains("Release", ignoreCase = true) || name.contains("Bundle", ignoreCase = true)) &&
+        (name.startsWith("package", ignoreCase = true) || name.startsWith("bundle", ignoreCase = true) || name.startsWith("assemble", ignoreCase = true)) &&
+        !name.contains("Staging", ignoreCase = true) &&
+        !name.contains("Test", ignoreCase = true)
+    }
+
+    val isAuthorized = providers.gradleProperty("allowProductionRelease")
+        .orNull
+        ?.toBoolean() ?: false
+
+    if (hasUnfilledProdRelease && !isAuthorized) {
+        throw GradleException(
+            """
+            ================================================================================
+            ⛔ PRODUCTION RELEASE BLOCKED.
+            
+            The Gradle task execution graph contains production release packaging tasks.
+            To explicitly authorize production release packaging, pass the authorization flag:
+            
+                ./gradlew <task> -PallowProductionRelease=true
+                
+            Examples:
+                ./gradlew app:assembleProdRelease -PallowProductionRelease=true
+                ./gradlew app:bundleProdRelease -PallowProductionRelease=true
+                
+            For ordinary development, use stagingDebug instead:
+                ./gradlew app:assembleStagingDebug
+                ./gradlew app:installStagingDebug
+            ================================================================================
+            """.trimIndent()
+        )
     }
 }
 

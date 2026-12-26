@@ -23,7 +23,7 @@ import androidx.room.TypeConverters
         SuppressedArtifactEntity::class,
         PersonalQuestionEntity::class,
     ],
-    version = 90,
+    version = 91,
     autoMigrations = [
         AutoMigration(from = 64, to = 65),
         AutoMigration(from = 65, to = 66),
@@ -34,7 +34,8 @@ import androidx.room.TypeConverters
         AutoMigration(from = 72, to = 73),
         AutoMigration(from = 86, to = 87),
         AutoMigration(from = 87, to = 88),
-        AutoMigration(from = 88, to = 89)
+        AutoMigration(from = 88, to = 89),
+        AutoMigration(from = 90, to = 91)
     ],
     exportSchema = true,
 )

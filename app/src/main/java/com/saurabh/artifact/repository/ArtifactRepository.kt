@@ -821,7 +821,8 @@ class ArtifactRepository @Inject constructor(
             conversationMetadata = ArtifactConversationMetadata(
                 primaryStyle = entity.primaryStyle
             ),
-            episodeNumber = entity.episodeNumber
+            episodeNumber = entity.episodeNumber,
+            chapters = entity.chapters
         )
     }
 
@@ -875,7 +876,8 @@ class ArtifactRepository @Inject constructor(
             resonanceDepth = artifact.resonanceDepth,
             humanIntegrityFactor = artifact.humanIntegrityFactor,
             lastUpdated = System.currentTimeMillis(),
-            episodeNumber = artifact.episodeNumber
+            episodeNumber = artifact.episodeNumber,
+            chapters = artifact.chapters
         )
     }
 
