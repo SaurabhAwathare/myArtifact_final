@@ -168,13 +168,27 @@ fun ArtifactPlayerView(
                     onAuthorClick = onAuthorClick,
                     onChapterSelect = { chapter -> viewModel.seekToChapter(chapter) },
                     onToggleChapterSelector = { viewModel.setShowChapterSelector(!uiState.showChapterSelector) },
-                    onDismissChapterSelector = { viewModel.setShowChapterSelector(false) }
+                    onDismissChapterSelector = { viewModel.setShowChapterSelector(false) },
+                    onDisagreeClick = { viewModel.onDisagreeClick() }
+                )
+            }
+        }
+
+        // 1.5 DISAGREE EXPLANATION SHEET
+        val currentArtifact = uiState.currentArtifact
+        if (uiState.showDisagreeExplanationSheet && currentArtifact != null) {
+            Box(modifier = Modifier.zIndex(ZIndexTokens.MODAL_OVERLAYS)) {
+                com.saurabh.artifact.ui.components.DisagreeExplanationSheet(
+                    onDismiss = { viewModel.dismissDisagreeExplanationSheet() },
+                    onSubmitComment = { _ ->
+                        // Submitting explanation creates a standard comment using existing comment pipeline
+                        showCommentSheet = true
+                    }
                 )
             }
         }
 
         // 2. COMMENT SYSTEM
-        val currentArtifact = uiState.currentArtifact
         if (showCommentSheet && currentArtifact != null) {
             Box(modifier = Modifier.zIndex(ZIndexTokens.MODAL_OVERLAYS)) {
                 com.saurabh.artifact.ui.comment.components.CommentSheetHost(

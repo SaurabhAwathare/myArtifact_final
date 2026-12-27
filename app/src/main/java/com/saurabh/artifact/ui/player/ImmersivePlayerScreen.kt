@@ -77,7 +77,8 @@ fun ImmersivePlayerScreen(
     onAuthorClick: (String) -> Unit = {},
     onChapterSelect: (com.saurabh.artifact.model.ArtifactChapter) -> Unit = {},
     onToggleChapterSelector: () -> Unit = {},
-    onDismissChapterSelector: () -> Unit = {}
+    onDismissChapterSelector: () -> Unit = {},
+    onDisagreeClick: () -> Unit = {}
 ) {
     var showTranscript by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -492,13 +493,16 @@ fun ImmersivePlayerScreen(
                                 onSaveClick = onSaveClick,
                                 onCommentClick = onCommentClick,
                                 isCommentEnabled = uiState.isThresholdMet,
-                                commentDisabledReason = if (!uiState.isThresholdMet) "Listen to at least 95% of this Artifact before joining the conversation." else null,
+                                commentDisabledReason = if (!uiState.isThresholdMet) "Listen to at least 50% of this Artifact before joining the conversation." else null,
                                 isOwner = uiState.isOwner,
                                 showSave = true,
                                 qualifiedPlayCount = uiState.qualifiedPlayCount,
                                 showQualifiedPlayCount = !isVerifiedDraft && artifact != null && uiState.loadState != PlayerLoadState.LOADING,
                                 commentCount = uiState.commentCount,
-                                savedCount = uiState.savedCount
+                                savedCount = uiState.savedCount,
+                                onDisagreeClick = onDisagreeClick,
+                                disagreeCount = uiState.disagreeCount,
+                                isDisliked = uiState.isDisliked
                             )
                         }
                     }
@@ -692,9 +696,9 @@ fun ListeningCoverageIndicator(
         val clampedCoverage = coveragePercent.coerceIn(0f, 1f)
         val percentageInt = (clampedCoverage * 100).toInt()
         val endConditionText = if (isPlaybackEnded) "end reached" else "full listen required"
-        val statusText = "Listening: $percentageInt% • 95% & $endConditionText to comment"
+        val statusText = "Listening: $percentageInt% • 50% & $endConditionText to comment"
         val accessibilityEndText = if (isPlaybackEnded) "end reached" else "full listen required"
-        val accessibilityText = "Listening coverage $percentageInt percent, 95 percent and $accessibilityEndText to comment"
+        val accessibilityText = "Listening coverage $percentageInt percent, 50 percent and $accessibilityEndText to comment"
 
         Column(
             modifier = modifier

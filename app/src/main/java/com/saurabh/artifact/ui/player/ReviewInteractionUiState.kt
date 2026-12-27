@@ -11,6 +11,6 @@ data class ReviewInteractionUiState(
     val coveragePercent: Float = 0f,
     val isThresholdMet: Boolean = false,
     val isPlaybackEnded: Boolean = false,
-    val requiredCoverage: Float = 0.95f,
+    val requiredCoverage: Float = 0.50f,
     val isReachedEndRequired: Boolean = true
 )

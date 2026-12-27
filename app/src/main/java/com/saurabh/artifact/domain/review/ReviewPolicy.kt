@@ -4,7 +4,7 @@ package com.saurabh.artifact.domain.review
  * Configuration for what constitutes a "meaningful review" for an artifact.
  */
 data class ReviewPolicy(
-    val minCoverage: Float = 0.95f,
+    val minCoverage: Float = 0.50f,
     val requireReachedEnd: Boolean = true
 ) {
     /**

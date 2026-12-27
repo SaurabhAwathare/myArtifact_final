@@ -526,28 +526,36 @@ open class UserRepository @Inject constructor(
                 "sigilColor" to "#FFD700",
                 "sigilConfig" to hashMapOf<String, Any>(
                     "seed" to seed,
-                    "version" to 3
+                    "version" to 3,
+                    "palette" to "AURORA",
+                    "variant" to "LIGHT",
+                    "style" to "OUTLINE",
+                    "weight" to 2.0
                 ),
                 "emotionalProfile" to "New Soul",
                 "isAnonymous" to true,
+                "dominantEmotion" to null,
+                "usernameUpdatedAt" to null,
                 "createdAt" to FieldValue.serverTimestamp(),
-                "resonanceInCount" to 0L,
-                "resonanceOutCount" to 0L,
-                "followersCount" to 0L,
-                "followingCount" to 0L,
-                "artifactsCount" to 0L,
-                "totalContributions" to 0L,
+                "bio" to "",
+                "resonanceInCount" to 0,
+                "resonanceOutCount" to 0,
+                "followersCount" to 0,
+                "followingCount" to 0,
+                "artifactsCount" to 0,
+                "totalContributions" to 0,
                 "lastPromptId" to "",
                 "identityMetadata" to hashMapOf<String, Any?>(
                     "lastIdentityChangeAt" to null,
                     "identityChangeCount30Days" to 0,
                     "emergencyResetCount" to 0,
-                    "identityResetVersion" to 0L,
-                    "lastCompletedIdentityVersion" to 0L,
+                    "identityResetVersion" to 0,
+                    "lastCompletedIdentityVersion" to 0,
                     "resetStartedAt" to null,
                     "resetCompletedAt" to null
                 ),
-                "schemaVersion" to 2
+                "schemaVersion" to 2,
+                "avatarConfig" to null
             )
 
             // TRANSACTION WRITES

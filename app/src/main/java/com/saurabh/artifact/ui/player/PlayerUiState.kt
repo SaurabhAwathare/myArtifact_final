@@ -32,6 +32,9 @@ data class PlayerUiState(
 
     // Interaction State
     val isResonated: Boolean = false,
+    val isDisliked: Boolean = false,
+    val disagreeCount: Long = 0L,
+    val showDisagreeExplanationSheet: Boolean = false,
     val resonanceSyncStatus: InteractionSyncStatus = InteractionSyncStatus.SYNCED,
     val selectedReactionType: ReactionType = ReactionType.I_HEAR_YOU,
     val isResonating: Boolean = false,
@@ -56,7 +59,7 @@ data class PlayerUiState(
     val isPlaybackEnded: Boolean = false,
     
     // Requirements (Policy-driven)
-    val requiredCoverage: Float = 0.95f,
+    val requiredCoverage: Float = 0.50f,
     val isReachedEndRequired: Boolean = true
 )
 

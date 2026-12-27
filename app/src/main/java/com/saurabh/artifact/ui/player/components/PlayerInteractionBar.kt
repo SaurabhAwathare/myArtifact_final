@@ -69,7 +69,10 @@ fun PlayerInteractionBar(
     qualifiedPlayCount: Long = 0L,
     showQualifiedPlayCount: Boolean = true,
     commentCount: Long = 0L,
-    savedCount: Long = 0L
+    savedCount: Long = 0L,
+    onDisagreeClick: () -> Unit = {},
+    disagreeCount: Long = 0L,
+    isDisliked: Boolean = false
 ) {
     Column(modifier = modifier) {
         Row(
@@ -95,6 +98,25 @@ fun PlayerInteractionBar(
                 onCountClick = onResonatorsCountClick,
                 syncStatus = resonanceSyncStatus,
                 isOwner = isOwner
+            )
+
+            // 2b. Disagree control (enabled after 50% listening; count revealed ONLY when isCommentEnabled == true)
+            val disagreeBadgeCount = if (isCommentEnabled && disagreeCount > 0L) disagreeCount else null
+            val disagreeBadgeDesc = if (isCommentEnabled && disagreeCount > 0L) {
+                "$disagreeCount ${if (disagreeCount == 1L) "disagreement" else "disagreements"}"
+            } else null
+
+            InteractionItem(
+                icon = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                label = "Disagree",
+                onClick = onDisagreeClick,
+                badgeCount = disagreeBadgeCount,
+                badgeContentDescription = disagreeBadgeDesc,
+                badgeProminent = isCommentEnabled,
+                isActive = isDisliked,
+                enabled = isCommentEnabled,
+                disabledReason = if (!isCommentEnabled) "Listen to at least 50% of this Artifact before expressing disagreement." else null,
+                activeColor = GoldAura400
             )
 
             // 3. Save (aligned with SavedArtifactManager persistence and aggregate savedCount)
@@ -129,7 +151,7 @@ fun PlayerInteractionBar(
                 )
             }
 
-            // 4. Comment (with commentCount badge and 95% listening gate)
+            // 4. Comment (with commentCount badge and 50% listening gate)
             InteractionItem(
                 icon = if (isCommentEnabled) Icons.Rounded.ChatBubble else Icons.Rounded.ChatBubbleOutline,
                 label = "Comment",

@@ -11,7 +11,7 @@ class ReviewInteractionUiStateMapperTest {
             coveragePercent = 0.5f,
             isThresholdMet = false,
             isPlaybackEnded = false,
-            requiredCoverage = 0.95f,
+            requiredCoverage = 0.50f,
             isReachedEndRequired = true
         )
 
@@ -26,7 +26,7 @@ class ReviewInteractionUiStateMapperTest {
         assertEquals(0.5f, reviewState.coveragePercent)
         assertEquals(false, reviewState.isThresholdMet)
         assertEquals(false, reviewState.isPlaybackEnded)
-        assertEquals(0.95f, reviewState.requiredCoverage)
+        assertEquals(0.50f, reviewState.requiredCoverage)
     }
 
     @Test

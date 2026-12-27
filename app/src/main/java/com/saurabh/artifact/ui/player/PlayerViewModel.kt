@@ -72,8 +72,31 @@ class PlayerViewModel @Inject constructor(
     private val _showChapterSelector = MutableStateFlow(false)
     val showChapterSelector: StateFlow<Boolean> = _showChapterSelector.asStateFlow()
 
+    private val _showDisagreeExplanationSheet = MutableStateFlow(false)
+    val showDisagreeExplanationSheet: StateFlow<Boolean> = _showDisagreeExplanationSheet.asStateFlow()
+
     fun setShowChapterSelector(show: Boolean) {
         _showChapterSelector.value = show
+    }
+
+    fun setShowDisagreeExplanationSheet(show: Boolean) {
+        _showDisagreeExplanationSheet.value = show
+    }
+
+    fun onDisagreeClick() {
+        if (uiState.value.isOwner) return
+        val artifactId = uiState.value.currentArtifact?.id ?: return
+        val userId = authRepository.currentUser.value?.uid ?: return
+
+        val wasDisliked = uiState.value.isDisliked
+        toggleResonate(ReactionType.DISAGREE)
+        if (!wasDisliked) {
+            _showDisagreeExplanationSheet.value = true
+        }
+    }
+
+    fun dismissDisagreeExplanationSheet() {
+        _showDisagreeExplanationSheet.value = false
     }
 
     fun seekToChapter(chapter: ArtifactChapter) {
@@ -379,7 +402,10 @@ class PlayerViewModel @Inject constructor(
             qualifiedPlayCount = static.qualifiedPlayCount,
             commentCount = static.commentCount,
             savedCount = static.savedCount,
-            isResonated = static.isResonated,
+            isResonated = static.isResonated && static.selectedReactionType != ReactionType.DISAGREE && static.selectedReactionType != ReactionType.RESPECTFUL_DISAGREEMENT,
+            isDisliked = static.selectedReactionType == ReactionType.DISAGREE || static.selectedReactionType == ReactionType.RESPECTFUL_DISAGREEMENT,
+            disagreeCount = (static.resonanceCount - 1).coerceAtLeast(0).toLong(),
+            showDisagreeExplanationSheet = _showDisagreeExplanationSheet.value,
             resonanceSyncStatus = static.resonanceSyncStatus,
             selectedReactionType = static.selectedReactionType,
             isResonating = static.isResonating,

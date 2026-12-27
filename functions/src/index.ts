@@ -1646,6 +1646,20 @@ export const onReactionIntentCreated = functions.firestore
         return;
       }
 
+      // 1.5 Server-Side Eligibility Gate: DISAGREE reactions require 50% listening eligibility (isCommentUnlocked === true)
+      const isDisagreeType = data.type === "disagree" || data.type === "respectfully_disagree" || data.type === "DISAGREE";
+      if (isDisagreeType) {
+        const engagementDoc = await db.doc(`users/${uid}/engagement/${artifactId}`).get();
+        const isUnlocked = engagementDoc.exists && engagementDoc.data()?.isCommentUnlocked === true;
+
+        if (!isUnlocked) {
+          logger.warn(`[REACTION_REJECTED] Disagree requires 50% listening eligibility (isCommentUnlocked === true) | UID=${uid} | ArtifactID=${artifactId}`);
+          await db.doc(`users/${uid}/private/interactions/reactions/${artifactId}`).delete().catch(() => undefined);
+          await snapshot.ref.delete().catch(() => undefined);
+          return;
+        }
+      }
+
       // Privacy Boundary: Block notifications for private artifacts if not by owner
       if (!artifactData.isPublic && ownerId && ownerId !== uid) {
         logger.info(`[REACTION_NOTIF] Suppressed for private artifact | ArtifactID=${artifactId}`);
