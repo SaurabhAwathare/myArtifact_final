@@ -83,14 +83,17 @@ sealed class SessionGateResult {
 }
 
 @Singleton
-class AuthRepository @Inject constructor(
+open class AuthRepository @Inject constructor(
     private val firebaseAuth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
     private val credentialManager: CredentialManager,
     private val startupCoordinator: StartupCoordinator,
     private val firebaseFunctions: FirebaseFunctions? = null,
     private val userSessionManager: UserSessionManager? = null,
+    private val deviceSecurityManager: com.saurabh.artifact.security.DeviceSecurityManager? = null,
 ) {
+    private val securityManager: com.saurabh.artifact.security.DeviceSecurityManager =
+        deviceSecurityManager ?: com.saurabh.artifact.security.DeviceSecurityManager()
     val authMutex = Mutex()
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -922,7 +925,7 @@ class AuthRepository @Inject constructor(
      * IMPORTANT: This MUST execute before [firebaseAuth.signOut] because the user's UID
      * is required for the Firestore path.
      */
-    internal suspend fun callCallable(functionName: String, data: Map<String, Any>): Map<*, *>? {
+    internal open suspend fun callCallable(functionName: String, data: Map<String, Any>): Map<*, *>? {
         val functions = firebaseFunctions ?: return null
         val callable = functions.getHttpsCallable(functionName)
         val result = callable.call(data as Any).await()
@@ -967,18 +970,64 @@ class AuthRepository @Inject constructor(
     }
 
     suspend fun transferActiveSession(deviceName: String, clientCorrelationId: String): Result<TransferResult> = authMutex.withLock {
-        if (firebaseAuth.currentUser == null) return@withLock Result.failure(AppError.Unauthenticated())
+        val currentUser = firebaseAuth.currentUser ?: return@withLock Result.failure(AppError.Unauthenticated())
+        val uid = currentUser.uid
         try {
-            val data = hashMapOf<String, Any>(
-                "deviceName" to deviceName,
-                "clientCorrelationId" to clientCorrelationId
-            )
-            val resultMap = callCallable("transferActiveSession", data)
-            val status = resultMap?.get("status") as? String
-            val activeSessionId = resultMap?.get("activeSessionId") as? String
+            var activeSessionId = _privateSettings.value?.activeSessionId
+            if (activeSessionId.isNullOrEmpty()) {
+                val tokenResult = currentUser.getIdToken(false).await()
+                activeSessionId = tokenResult.claims["activeSessionId"] as? String
+            }
+            if (activeSessionId.isNullOrEmpty()) {
+                runCatching {
+                    val snap = firestore.collection("users").document(uid)
+                        .collection("private").document("settings").get().await()
+                    activeSessionId = snap.getString("activeSessionId")
+                }
+            }
+            val effectiveSessionId = activeSessionId ?: ""
 
-            if (status == "TRANSFER_SUCCESS" && !activeSessionId.isNullOrEmpty()) {
-                userSessionManager?.setLocalSessionId(activeSessionId)
+            val devicePublicKey = securityManager.getDevicePublicKeyBase64()
+            val deviceKeyId = securityManager.getDeviceKeyId()
+            val timestamp = System.currentTimeMillis().toString()
+            val nonce = UUID.randomUUID().toString()
+
+            val tlvFields = com.saurabh.artifact.security.DeviceSecurityManager.CanonicalTlvFields(
+                uid = uid,
+                activeSessionId = effectiveSessionId,
+                deviceKeyId = deviceKeyId,
+                operationName = "TRANSFER_ACTIVE_SESSION",
+                operationVersion = "v1",
+                endpoint = "transferActiveSession",
+                timestamp = timestamp,
+                nonce = nonce,
+                payloadHash = null
+            )
+
+            val signature = securityManager.signCanonicalTlv(tlvFields)
+
+            val signatureMetadata = hashMapOf<String, Any?>(
+                "deviceKeyId" to deviceKeyId,
+                "timestamp" to timestamp,
+                "nonce" to nonce,
+                "payloadHash" to null
+            )
+
+            val data = hashMapOf<String, Any?>(
+                "deviceName" to deviceName,
+                "clientCorrelationId" to clientCorrelationId,
+                "deviceKeyId" to deviceKeyId,
+                "devicePublicKey" to devicePublicKey,
+                "signature" to signature,
+                "signatureMetadata" to signatureMetadata
+            )
+            @Suppress("UNCHECKED_CAST")
+            val resultMap = callCallable("transferActiveSession", data as Map<String, Any>)
+            val status = resultMap?.get("status") as? String
+            val newActiveSessionId = resultMap?.get("activeSessionId") as? String
+
+            if (status == "TRANSFER_SUCCESS" && !newActiveSessionId.isNullOrEmpty()) {
+                userSessionManager?.setLocalSessionId(newActiveSessionId)
                 val refreshResult = refreshSession()
                 if (refreshResult.isSuccess) {
                     _sessionState.value = SessionState.Active

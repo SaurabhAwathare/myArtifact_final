@@ -1,0 +1,38 @@
+# Gradle build outputs and caches
+.gradle/
+build/
+**/build/
+**/.gradle/
+buildOutputCleanup/
+.gradle-work/
+
+# IDE files
+.idea/caches/
+.idea/libraries/
+.idea/modules.xml
+.idea/workspace.xml
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+*.iml
+
+# Local Configuration and Secrets
+local.properties
+*.jks
+*.keystore
+*.pem
+*.p12
+*.key
+service-account*.json
+.env*
+
+# Log & Debug files
+*.log
+firestore-debug.log
+
+# Temporary tracking & dump text files
+backup_files.txt
+deleted_from_master.txt
+git_all_historical_files.txt
+master_files.txt
+p0_files.txt
+historical_ic_launcher_foreground.xml

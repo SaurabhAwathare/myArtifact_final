@@ -23,7 +23,6 @@ service firebase.storage {
     // Reservation check for draft creation/upload and draft read authorization
     function hasValidReservation(draftId) {
       return isAuth() &&
-             isNotPendingDeletion() &&
              (
                firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)/private/published_artifacts/draft_reservations/$(draftId)) ||
                firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)/private/published_artifacts/artifacts/$(draftId))

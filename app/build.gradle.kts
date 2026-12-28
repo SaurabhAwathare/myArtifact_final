@@ -310,6 +310,48 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
+fun resolveGoogleServicesProjectId(flavor: String, buildType: String): String? {
+    val candidates = listOf(
+        file("src/$flavor/$buildType/google-services.json"),
+        file("src/$buildType/$flavor/google-services.json"),
+        file("src/$flavor/google-services.json"),
+        file("src/$buildType/google-services.json"),
+        file("google-services.json")
+    )
+    val jsonFile = candidates.firstOrNull { it.exists() } ?: return null
+    val match = Regex("\"project_id\"\\s*:\\s*\"([^\"]+)\"").find(jsonFile.readText())
+    return match?.groupValues?.get(1)
+}
+
+val validateEnvironmentSafetyTask = tasks.register("validateEnvironmentSafety") {
+    group = "verification"
+    description = "Enforces strict environment separation between Staging (myartifact-staging) and Production (myartifact-555e3)."
+
+    doLast {
+        val taskRequests = gradle.startParameter.taskNames.joinToString(" ")
+
+        val isProdDebugRequested = taskRequests.contains("prodDebug", ignoreCase = true) ||
+                (taskRequests.contains("assembleDebug") && !taskRequests.contains("staging", ignoreCase = true))
+
+        if (isProdDebugRequested) {
+            throw GradleException(
+                "SECURITY VIOLATION: Development build variant 'prodDebug' connects to Production Firebase ('myartifact-555e3'). " +
+                "All Android development, debugging, and testing MUST use 'stagingDebug' targeting 'myartifact-staging' to protect production data."
+            )
+        }
+
+        val resolvedStagingProjectId = resolveGoogleServicesProjectId("staging", "debug")
+        check(resolvedStagingProjectId == "myartifact-staging") {
+            "ENVIRONMENT CONFIGURATION FAILURE: Resolved Firebase project ID for stagingDebug is '$resolvedStagingProjectId'. " +
+            "Expected 'myartifact-staging' in app/src/staging/google-services.json."
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(validateEnvironmentSafetyTask)
+}
+
 tasks.configureEach {
     if (name.contains("Staging", ignoreCase = true) && name.contains("GoogleServices", ignoreCase = true)) {
         doFirst {

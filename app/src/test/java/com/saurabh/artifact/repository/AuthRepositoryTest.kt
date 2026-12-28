@@ -212,4 +212,68 @@ class AuthRepositoryTest {
         // Verify getIdToken(true) is never invoked by AuthRepository for snapshot listener recovery
         verify(exactly = 0) { mockUser.getIdToken(true) }
     }
+
+    @Test
+    fun `transferActiveSession returns unauthenticated failure when current user is null`() = runBlocking {
+        every { firebaseAuth.currentUser } returns null
+
+        val result = repository.transferActiveSession("Pixel 10", "corr_123")
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is com.saurabh.artifact.model.AppError.Unauthenticated)
+    }
+
+    @Test
+    fun `transferActiveSession constructs canonical payload with signature and metadata`() = runBlocking {
+        val uid = "test-transfer-uid"
+        val mockUser = mockk<FirebaseUser>()
+        every { mockUser.uid } returns uid
+        every { firebaseAuth.currentUser } returns mockUser
+
+        val tokenResult = mockk<com.google.firebase.auth.GetTokenResult>()
+        every { tokenResult.claims } returns mapOf("activeSessionId" to "sess_current_123")
+        val tokenTask = mockk<Task<com.google.firebase.auth.GetTokenResult>>()
+        every { mockUser.getIdToken(any()) } returns tokenTask
+        coEvery { tokenTask.await() } returns tokenResult
+
+        var capturedPayload: Map<String, Any>? = null
+
+        val deviceSecurityManager = com.saurabh.artifact.security.DeviceSecurityManager()
+        val testRepo = object : AuthRepository(
+            firebaseAuth = firebaseAuth,
+            firestore = firestore,
+            credentialManager = credentialManager,
+            startupCoordinator = startupCoordinator,
+            firebaseFunctions = null,
+            userSessionManager = null,
+            deviceSecurityManager = deviceSecurityManager
+        ) {
+            override suspend fun callCallable(functionName: String, data: Map<String, Any>): Map<*, *>? {
+                capturedPayload = data
+                return mapOf(
+                    "status" to "TRANSFER_SUCCESS",
+                    "activeSessionId" to "sess_new_456"
+                )
+            }
+        }
+
+        val result = testRepo.transferActiveSession("Pixel 10 Pro", "corr_transfer_999")
+
+        assertTrue(result.isSuccess)
+        org.junit.Assert.assertNotNull(capturedPayload)
+
+        val payload = capturedPayload!!
+        org.junit.Assert.assertEquals("Pixel 10 Pro", payload["deviceName"])
+        org.junit.Assert.assertEquals("corr_transfer_999", payload["clientCorrelationId"])
+        org.junit.Assert.assertNotNull(payload["devicePublicKey"])
+        org.junit.Assert.assertNotNull(payload["deviceKeyId"])
+        org.junit.Assert.assertNotNull(payload["signature"])
+
+        @Suppress("UNCHECKED_CAST")
+        val metadata = payload["signatureMetadata"] as? Map<String, Any?>
+        org.junit.Assert.assertNotNull(metadata)
+        org.junit.Assert.assertEquals(payload["deviceKeyId"], metadata!!["deviceKeyId"])
+        org.junit.Assert.assertNotNull(metadata["timestamp"])
+        org.junit.Assert.assertNotNull(metadata["nonce"])
+    }
 }

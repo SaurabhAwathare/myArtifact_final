@@ -46,15 +46,19 @@ import kotlin.time.Duration.Companion.seconds
  * This repository owns the lifecycle of an artifact from local draft to public document.
  */
 @Singleton
-class ArtifactPublishingRepository @Inject constructor(
+open class ArtifactPublishingRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val firestore: FirebaseFirestore,
     private val storage: FirebaseStorage,
     private val functions: FirebaseFunctions,
     private val draftRepository: dagger.Lazy<DraftRepository>,
     private val storageManager: com.saurabh.artifact.util.StorageManager,
-    private val diagnosticLogger: DiagnosticLogger
+    private val diagnosticLogger: DiagnosticLogger,
+    private val authRepository: dagger.Lazy<AuthRepository>? = null,
+    private val deviceSecurityManager: com.saurabh.artifact.security.DeviceSecurityManager? = null,
 ) {
+    private val securityManager: com.saurabh.artifact.security.DeviceSecurityManager =
+        deviceSecurityManager ?: com.saurabh.artifact.security.DeviceSecurityManager()
 
     suspend fun uploadArtifactResumable(
         userId: String,
@@ -152,9 +156,13 @@ class ArtifactPublishingRepository @Inject constructor(
                     } catch (e: StorageException) {
                         val httpCode = e.httpResultCode
                         val isTerminated = NetworkUtils.isServerTerminatedSession(e)
-                        // Detect expired or server-terminated resumable session (404/410 or -13000 / terminated session message)
-                        if (currentSessionUri != null && (httpCode == 404 || httpCode == 410 || isTerminated)) {
-                            val logEvent = if (isTerminated) "UPLOAD_SESSION_TERMINATED" else "UPLOAD_SESSION_EXPIRED"
+                        // Detect stale (403 on existing session URI), expired (404/410), or server-terminated resumable session
+                        if (currentSessionUri != null && (httpCode == 403 || httpCode == 404 || httpCode == 410 || isTerminated)) {
+                            val logEvent = when {
+                                httpCode == 403 -> "UPLOAD_SESSION_STALE_403"
+                                isTerminated -> "UPLOAD_SESSION_TERMINATED"
+                                else -> "UPLOAD_SESSION_EXPIRED"
+                            }
                             diagnosticLogger.warn(
                                 DiagnosticCategory.STORAGE, 
                                 logEvent, 
@@ -198,9 +206,9 @@ class ArtifactPublishingRepository @Inject constructor(
 
                     val isSessionExpiredOrTerminated = e.message?.contains("Resumable session expired") == true ||
                             e.message?.contains("terminated by server") == true ||
-                            (currentSessionUri != null && e is StorageException && NetworkUtils.isServerTerminatedSession(e))
+                            (currentSessionUri != null && e is StorageException && (e.httpResultCode == 403 || NetworkUtils.isServerTerminatedSession(e)))
 
-                    if (currentSessionUri != null && e is StorageException && (e.httpResultCode == 404 || e.httpResultCode == 410 || NetworkUtils.isServerTerminatedSession(e))) {
+                    if (currentSessionUri != null && e is StorageException && (e.httpResultCode == 403 || e.httpResultCode == 404 || e.httpResultCode == 410 || NetworkUtils.isServerTerminatedSession(e))) {
                         diagnosticLogger.warn(
                             DiagnosticCategory.STORAGE, 
                             "UPLOAD_SESSION_INVALIDATED_OUTER", 
@@ -344,7 +352,57 @@ class ArtifactPublishingRepository @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         return@withContext try {
             diagnosticLogger.debug(DiagnosticCategory.FIRESTORE, "PREPARE_PUBLISH_CALLABLE_START", mapOf(LogKeys.DRAFT_ID to draftId))
-            val data = mutableMapOf<String, Any>("draftId" to draftId)
+
+            val currentUser = authRepository?.get()?.currentUser?.value
+            val uid = currentUser?.uid ?: ""
+
+            var activeSessionId = authRepository?.get()?.privateSettings?.value?.activeSessionId
+            if (activeSessionId.isNullOrEmpty() && currentUser != null) {
+                val tokenResult = currentUser.getIdToken(false).await()
+                activeSessionId = tokenResult.claims["activeSessionId"] as? String
+            }
+            if (activeSessionId.isNullOrEmpty() && uid.isNotEmpty()) {
+                runCatching {
+                    val snap = firestore.collection("users").document(uid)
+                        .collection("private").document("settings").get().await()
+                    activeSessionId = snap.getString("activeSessionId")
+                }
+            }
+            val effectiveSessionId = activeSessionId ?: ""
+
+            val devicePublicKey = securityManager.getDevicePublicKeyBase64()
+            val deviceKeyId = securityManager.getDeviceKeyId()
+            val timestamp = System.currentTimeMillis().toString()
+            val nonce = java.util.UUID.randomUUID().toString()
+
+            val tlvFields = com.saurabh.artifact.security.DeviceSecurityManager.CanonicalTlvFields(
+                uid = uid,
+                activeSessionId = effectiveSessionId,
+                deviceKeyId = deviceKeyId,
+                operationName = "PREPARE_PUBLISH",
+                operationVersion = "v1",
+                endpoint = "preparePublish",
+                timestamp = timestamp,
+                nonce = nonce,
+                payloadHash = null
+            )
+
+            val signature = securityManager.signCanonicalTlv(tlvFields)
+
+            val signatureMetadata = hashMapOf<String, Any?>(
+                "deviceKeyId" to deviceKeyId,
+                "timestamp" to timestamp,
+                "nonce" to nonce,
+                "payloadHash" to null
+            )
+
+            val data = mutableMapOf<String, Any?>(
+                "draftId" to draftId,
+                "deviceKeyId" to deviceKeyId,
+                "devicePublicKey" to devicePublicKey,
+                "signature" to signature,
+                "signatureMetadata" to signatureMetadata
+            )
             if (title != null) {
                 data["title"] = title
             }
@@ -355,18 +413,16 @@ class ArtifactPublishingRepository @Inject constructor(
             if (!transcriptDigest.isNullOrBlank()) {
                 data["transcriptDigest"] = transcriptDigest
             }
-            val result = functions.getHttpsCallable("preparePublish").call(data).await()
-            val rawData = result.data
+            @Suppress("UNCHECKED_CAST")
+            val resultMap = callCallable("preparePublish", data as Map<String, Any?>)
             diagnosticLogger.info(
                 DiagnosticCategory.FIRESTORE,
                 "PREPARE_PUBLISH_RAW_RESPONSE",
                 mapOf(
                     LogKeys.DRAFT_ID to draftId,
-                    "rawData" to rawData.toString(),
-                    "rawType" to (rawData?.javaClass?.name ?: "null")
+                    "rawData" to (resultMap?.toString() ?: "null")
                 )
             )
-            val resultMap = rawData as? Map<*, *>
             val episodeNumber = when (val raw = resultMap?.get("episodeNumber")) {
                 is Number -> raw.toLong()
                 is String -> raw.toLongOrNull()
@@ -461,5 +517,10 @@ class ArtifactPublishingRepository @Inject constructor(
             diagnosticLogger.error(DiagnosticCategory.FIRESTORE, "ARTIFACT_DOCUMENT_FINALIZE_FAILED", mapOf(LogKeys.ARTIFACT_ID to artifactId), e)
             Result.failure(e)
         }
+    }
+
+    internal open suspend fun callCallable(functionName: String, data: Map<String, Any?>): Map<*, *>? {
+        val result = functions.getHttpsCallable(functionName).call(data as Any).await()
+        return result.data as? Map<*, *>
     }
 }

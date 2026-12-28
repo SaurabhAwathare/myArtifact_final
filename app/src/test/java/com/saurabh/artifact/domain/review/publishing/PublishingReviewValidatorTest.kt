@@ -9,10 +9,43 @@ import java.util.BitSet
 class PublishingReviewValidatorTest {
 
     private val validator = PublishingReviewValidator()
-    private val policy = PublishingReviewPolicy(minCoverage = 0.95f, requireReachedEnd = true)
+    private val defaultPolicy = PublishingReviewPolicy()
+    private val strictPolicy = PublishingReviewPolicy(minCoverage = 0.95f, requireReachedEnd = true)
 
     @Test
-    fun `test publishing requires high coverage and reaching end legacy`() {
+    fun `default publishing policy allows 0 percent coverage and unreached end`() {
+        val zeroCoverageUnreachedEndEvidence = EngagementEvidence(
+            artifactId = "a",
+            versionTag = "v1",
+            durationMs = 10000L,
+            coverage = BitSet(10), // 0% coverage
+            hasReachedEnd = false,
+            reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
+        )
+
+        val result = validator.validate(zeroCoverageUnreachedEndEvidence, defaultPolicy)
+        assertTrue("Default PublishingReviewPolicy must allow 0% coverage and unreached end for Publishing Studio", result.isValid)
+        assertEquals(0.0f, result.coveragePercent, 0.001f)
+        assertFalse(result.reachedEnd)
+    }
+
+    @Test
+    fun `default publishing policy allows partial coverage under 95 percent`() {
+        val partialCoverageEvidence = EngagementEvidence(
+            artifactId = "a",
+            versionTag = "v1",
+            durationMs = 10000L,
+            coverage = BitSet(10).apply { set(0, 3) }, // 30% coverage
+            hasReachedEnd = false,
+            reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
+        )
+
+        val result = validator.validate(partialCoverageEvidence, defaultPolicy)
+        assertTrue("Default PublishingReviewPolicy must allow partial coverage under 95% without requiring end to be reached", result.isValid)
+    }
+
+    @Test
+    fun `custom strict policy requires high coverage and reaching end legacy`() {
         val evidence = EngagementEvidence(
             artifactId = "a",
             versionTag = "v1",
@@ -22,12 +55,12 @@ class PublishingReviewValidatorTest {
             reviewTrackingVersion = ReviewTrackingVersion.LEGACY_BUCKETED
         )
         
-        val result = validator.validate(evidence, policy)
+        val result = validator.validate(evidence, strictPolicy)
         assertTrue(result.isValid)
     }
 
     @Test
-    fun `test publishing requires high coverage and reaching end version 2`() {
+    fun `custom strict policy requires high coverage and reaching end version 2`() {
         val evidence = EngagementEvidence(
             artifactId = "a",
             versionTag = "v1",
@@ -37,42 +70,12 @@ class PublishingReviewValidatorTest {
             reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
         )
         
-        val result = validator.validate(evidence, policy)
+        val result = validator.validate(evidence, strictPolicy)
         assertTrue(result.isValid)
     }
 
     @Test
-    fun `test publishing fails if version 2 uses legacy segment count`() {
-        val evidence = EngagementEvidence(
-            artifactId = "a",
-            versionTag = "v1",
-            durationMs = 10000L,
-            coverage = BitSet(10).apply { set(0, 5) }, // 5 out of 10 segments = 50%
-            hasReachedEnd = true,
-            reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
-        )
-        
-        val result = validator.validate(evidence, policy)
-        assertFalse("Should be invalid if coverage is 50%", result.isValid)
-    }
-
-    @Test
-    fun `test publishing fails if end not reached even if 100% coverage`() {
-        val evidence = EngagementEvidence(
-            artifactId = "a",
-            versionTag = "v1",
-            durationMs = 10000L,
-            coverage = BitSet(10).apply { set(0, 10) }, // 100%
-            hasReachedEnd = false,
-            reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
-        )
-        
-        val result = validator.validate(evidence, policy)
-        assertFalse("Should be invalid if reachedEnd is false", result.isValid)
-    }
-
-    @Test
-    fun `test publishing fails if coverage low`() {
+    fun `custom strict policy fails if coverage under 95 percent`() {
         val evidence = EngagementEvidence(
             artifactId = "a",
             versionTag = "v1",
@@ -82,7 +85,22 @@ class PublishingReviewValidatorTest {
             reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
         )
         
-        val result = validator.validate(evidence, policy)
-        assertFalse("Should be invalid if coverage is 50%", result.isValid)
+        val result = validator.validate(evidence, strictPolicy)
+        assertFalse("Strict policy should be invalid if coverage is 50%", result.isValid)
+    }
+
+    @Test
+    fun `custom strict policy fails if end not reached`() {
+        val evidence = EngagementEvidence(
+            artifactId = "a",
+            versionTag = "v1",
+            durationMs = 10000L,
+            coverage = BitSet(10).apply { set(0, 10) }, // 100%
+            hasReachedEnd = false,
+            reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND
+        )
+        
+        val result = validator.validate(evidence, strictPolicy)
+        assertFalse("Strict policy should be invalid if reachedEnd is false", result.isValid)
     }
 }

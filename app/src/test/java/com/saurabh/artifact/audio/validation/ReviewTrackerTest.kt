@@ -10,6 +10,7 @@ import org.junit.Test
 class ReviewTrackerTest {
 
     private val ruleEngine = PublishingReviewValidator()
+    private val strictPolicy = PublishingReviewPolicy(minCoverage = 0.95f, requireReachedEnd = true)
 
     @Test
     fun `test normal playback completion legacy`() {
@@ -80,14 +81,13 @@ class ReviewTrackerTest {
     }
 
     @Test
-    fun `test seek-to-end bypass failure`() {
+    fun `test seek-to-end bypass failure under strict policy`() {
         val duration = 60000L // 60s
         val evidence = EngagementEvidence("art1", "v1", duration, reviewTrackingVersion = ReviewTrackingVersion.FIXED_ONE_SECOND)
-        val policy = PublishingReviewPolicy()
         val tracker = DefaultReviewTracker(
             initialEvidence = evidence,
-            segmentSizer = { dur, ver -> policy.getSegmentSizeMs(dur, ver) },
-            validator = { ruleEngine.validate(it, policy) }
+            segmentSizer = { dur, ver -> strictPolicy.getSegmentSizeMs(dur, ver) },
+            validator = { ruleEngine.validate(it, strictPolicy) }
         )
         
         // 1. Play 1 second
@@ -102,7 +102,7 @@ class ReviewTrackerTest {
         tracker.onPlaybackEnded()
         
         val progress = tracker.progress
-        assertFalse("Should NOT be validated if coverage is missing", progress.isValidationMet)
+        assertFalse("Should NOT be validated if coverage is missing under strict policy", progress.isValidationMet)
         assertTrue("Coverage should be low", progress.coveragePercent < 0.10f)
     }
 
