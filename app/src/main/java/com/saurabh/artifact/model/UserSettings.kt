@@ -3,6 +3,7 @@ package com.saurabh.artifact.model
 import androidx.annotation.Keep
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.PropertyName
+import com.saurabh.artifact.util.SecureString
 
 @Keep
 @IgnoreExtraProperties
@@ -34,3 +35,12 @@ data class UserSettings(
         lastSyncTimestamp = 0L
     )
 }
+
+data class UserPrivateSettings(
+    val emotionPreferences: Map<String, Int> = emptyMap(),
+    var accountStatus: String = "ACTIVE",
+    var activeSessionId: String? = null,
+    var activeDeviceName: String = "Unknown Device",
+    var secureRealName: SecureString = SecureString("".toCharArray()),
+    var secureEmail: SecureString = SecureString("".toCharArray())
+)

@@ -37,6 +37,8 @@ class IdentityRecoveryTest {
         every { Log.e(any(), any()) } returns 0
         
         mockkObject(IdentitySyncWorker)
+        mockkObject(IdentitySyncWorker.Companion)
+        mockkStatic(IdentitySyncWorker::class)
         every { IdentitySyncWorker.enqueue(any(), any(), any(), any()) } just Runs
         
         every { authRepository.userData } returns MutableStateFlow(null)
@@ -82,7 +84,8 @@ class IdentityRecoveryTest {
             id = "user123",
             identityMetadata = IdentityMetadata(
                 identityResetVersion = 6L,
-                lastCompletedIdentityVersion = 5L
+                lastCompletedIdentityVersion = 5L,
+                isIdentitySyncPending = true
             )
         )
 
@@ -111,7 +114,8 @@ class IdentityRecoveryTest {
             id = "u1", 
             identityMetadata = IdentityMetadata(
                 identityResetVersion = 5L, 
-                lastCompletedIdentityVersion = 5L
+                lastCompletedIdentityVersion = 5L,
+                isIdentitySyncPending = false
             )
         )
         userDataFlow.value = userV5
@@ -123,7 +127,8 @@ class IdentityRecoveryTest {
             id = "u1", 
             identityMetadata = IdentityMetadata(
                 identityResetVersion = 6L, 
-                lastCompletedIdentityVersion = 5L
+                lastCompletedIdentityVersion = 5L,
+                isIdentitySyncPending = true
             )
         )
         userDataFlow.value = userV6Pending

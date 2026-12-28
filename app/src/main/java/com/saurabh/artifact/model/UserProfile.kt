@@ -16,5 +16,10 @@ data class UserProfile(
     val isAnonymous: Boolean = true,
     val resonanceInCount: Long = 0,
     val resonanceOutCount: Long = 0,
+    val followersCount: Long = 0,
+    val followingCount: Long = 0,
+    val artifactsCount: Long = 0,
     val avatarConfig: AvatarConfiguration? = null
-)
+) {
+    val personaId: String get() = anonymousId
+}

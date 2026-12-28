@@ -12,8 +12,8 @@ import com.saurabh.artifact.model.RecommendationState
 @Entity(
     tableName = "artifacts",
     indices = [
-        Index(value = ["recommendationState", "createdAt", "id"]),
-        Index(value = ["emotion", "createdAt", "id"])
+        Index(value = ["recommendationState", "createdAt", "id"], orders = [Index.Order.ASC, Index.Order.ASC, Index.Order.ASC]),
+        Index(value = ["emotion", "createdAt", "id"], orders = [Index.Order.ASC, Index.Order.ASC, Index.Order.ASC])
     ]
 )
 data class ArtifactEntity(
@@ -31,27 +31,27 @@ data class ArtifactEntity(
     val title: String,
     val description: String,
     val emotion: Emotion,
-    @ColumnInfo(defaultValue = "[]") val emotions: List<Emotion> = emptyList(),
+    @ColumnInfo(defaultValue = "[]") val emotions: String = "[]",
     val primaryStyle: ConversationStyle? = null,
     val emotionTag: String,
     val playCount: Long,
-    @ColumnInfo(defaultValue = "0") val qualifiedPlayCount: Long = 0L,
+    val qualifiedPlayCount: Long = 0,
     val reactionCount: Long,
-    val commentCount: Long = 0,
-    @ColumnInfo(defaultValue = "0") val savedCount: Long = 0L,
-    val reportCount: Long = 0,
-    val safetyConcernCount: Long = 0,
-    val reporterIds: List<String> = emptyList(),
-    val amplitudeData: List<Float>,
+    val commentCount: Long,
+    val savedCount: Long = 0,
+    val reportCount: Int = 0,
+    val safetyConcernCount: Int = 0,
+    val reporterIds: String = "[]",
+    val amplitudeData: String = "[]",
     val transcriptUrl: String? = null,
     val status: ArtifactStatus = ArtifactStatus.ACTIVE,
-    @ColumnInfo(defaultValue = "ACTIVE") val recommendationState: RecommendationState = RecommendationState.ACTIVE,
+    val recommendationState: RecommendationState = RecommendationState.ACTIVE,
     val isDraft: Boolean = false,
     val isEncrypted: Boolean = false,
-    @ColumnInfo(defaultValue = "0") val identityVersion: Long = 0,
-    @ColumnInfo(defaultValue = "0") val identityPropagationVersion: Long = 0,
-    @ColumnInfo(defaultValue = "0.0") val resonanceDepth: Float = 0f,
-    @ColumnInfo(defaultValue = "1.0") val humanIntegrityFactor: Float = 1.0f,
-    val lastUpdated: Long = System.currentTimeMillis(),
-    val episodeNumber: Long? = null
+    val identityVersion: Int = 1,
+    val identityPropagationVersion: Long = 0,
+    val episodeNumber: Long? = null,
+    val resonanceDepth: Double = 0.0,
+    val humanIntegrityFactor: Double = 1.0,
+    val lastUpdated: Long = System.currentTimeMillis()
 )

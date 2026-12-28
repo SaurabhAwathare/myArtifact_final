@@ -14,5 +14,8 @@ data class UserLocalEntity(
     val sigilConfigJson: String,
     val cachedProgressionCount: Int = 0,
     val lastUpdated: Long = System.currentTimeMillis(),
-    val avatarConfigJson: String? = null
+    val avatarConfigJson: String? = null,
+    val followersCount: Long = 0,
+    val followingCount: Long = 0,
+    val artifactsCount: Long = 0
 )

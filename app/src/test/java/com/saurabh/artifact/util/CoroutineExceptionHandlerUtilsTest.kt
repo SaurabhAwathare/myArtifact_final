@@ -17,6 +17,7 @@ import org.junit.Test
 class CoroutineExceptionHandlerUtilsTest {
 
     private val crashlytics = mockk<FirebaseCrashlytics>(relaxed = true)
+    private val logcatLogger = com.saurabh.artifact.diagnostics.LogcatDiagnosticLogger(mockk(relaxed = true))
 
     @Before
     fun setup() {
@@ -30,6 +31,8 @@ class CoroutineExceptionHandlerUtilsTest {
         every { Log.i(any(), any()) } returns 0
         every { Log.w(any(), any(), any()) } returns 0
         every { Log.e(any(), any(), any()) } returns 0
+
+        com.saurabh.artifact.diagnostics.ArtifactLogger.init(logcatLogger)
     }
 
     @Test
@@ -46,8 +49,8 @@ class CoroutineExceptionHandlerUtilsTest {
             throw exception
         }.join()
 
-        // Verify ArtifactLogger.e was called (which calls Log.e)
-        verify { Log.e(com.saurabh.artifact.diagnostics.DiagnosticCategory.APP.name, message, exception) }
+        // Verify ArtifactLogger.e was called (which calls Log.e via LogcatDiagnosticLogger)
+        verify { Log.e(eq("Artifact_APP"), any(), exception) }
     }
 
     @Test

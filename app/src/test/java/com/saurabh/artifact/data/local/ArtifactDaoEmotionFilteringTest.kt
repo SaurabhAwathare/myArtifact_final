@@ -191,6 +191,11 @@ class ArtifactDaoEmotionFilteringTest {
         emotions: List<Emotion> = emptyList(),
         state: RecommendationState = RecommendationState.ACTIVE
     ): ArtifactEntity {
+        val emotionsJson = if (emotions.isNotEmpty()) {
+            emotions.joinToString(prefix = "[", postfix = "]") { "\"${it.name}\"" }
+        } else {
+            "[\"${emotion.name}\"]"
+        }
         return ArtifactEntity(
             id = id,
             userId = "user",
@@ -206,11 +211,12 @@ class ArtifactDaoEmotionFilteringTest {
             title = "Title",
             description = "Desc",
             emotion = emotion,
-            emotions = if (emotions.isNotEmpty()) emotions else listOf(emotion),
+            emotions = emotionsJson,
             emotionTag = emotion.label,
             playCount = 0,
             reactionCount = 0,
-            amplitudeData = emptyList(),
+            commentCount = 0,
+            amplitudeData = "[]",
             recommendationState = state
         )
     }

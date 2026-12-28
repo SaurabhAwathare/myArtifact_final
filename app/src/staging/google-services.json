@@ -1,0 +1,92 @@
+{
+  "project_info": {
+    "project_number": "816592765202",
+    "project_id": "myartifact-staging",
+    "storage_bucket": "myartifact-staging.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:816592765202:android:a1b87110200f72720a73cb",
+        "android_client_info": {
+          "package_name": "com.saurabh.artifact.staging"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "816592765202-0teie44pobnprs1foc4cnfooahv9aptg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.saurabh.artifact.staging",
+            "certificate_hash": "a50e880aac378e293f066c58142d3f891f64a911"
+          }
+        },
+        {
+          "client_id": "816592765202-qgn536s9m8jf1vr5nh7fg1nc5jcp0vqb.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.saurabh.artifact.staging",
+            "certificate_hash": "ca8aedbef5078af2587b4586829bf29f7feb4695"
+          }
+        },
+        {
+          "client_id": "816592765202-tsbvkkc9blcmerqsucgikua9rvq985qp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBa27rCMhKR6cm5B25lNWSx6ft3Q_rMpYY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "816592765202-tsbvkkc9blcmerqsucgikua9rvq985qp.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:816592765202:android:e001570ee5e656800a73cb",
+        "android_client_info": {
+          "package_name": "com.saurabh.artifact.staging.debug"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "816592765202-doc7u8ul7n4dm5dan0bg33f8l3b22rlk.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.saurabh.artifact.staging.debug",
+            "certificate_hash": "ca8aedbef5078af2587b4586829bf29f7feb4695"
+          }
+        },
+        {
+          "client_id": "816592765202-tsbvkkc9blcmerqsucgikua9rvq985qp.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBa27rCMhKR6cm5B25lNWSx6ft3Q_rMpYY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "816592765202-tsbvkkc9blcmerqsucgikua9rvq985qp.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

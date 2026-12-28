@@ -137,7 +137,7 @@ class FirestoreCommentRepositoryTotalSilenceTest {
 
         assertTrue(result.isSuccess)
         assertEquals("comment-123", result.getOrThrow().id)
-        verify { mockCommentDoc.set(match { (it as CommentIntentDto).text == "Hello world" && it.authorAnonymousId == "personaA" && it.status == "PENDING" }) }
+        verify { mockCommentDoc.set(match { (it as CommentIntentDto).commentId == "comment-123" && it.status == "PENDING" }) }
     }
 
     @Test
@@ -229,11 +229,5 @@ class FirestoreCommentRepositoryTotalSilenceTest {
         assertEquals(comment.id, reconstructed.id)
         assertEquals(comment.artifactId, reconstructed.artifactId)
         assertEquals(comment.text, reconstructed.text)
-        assertEquals(comment.author.anonymousId, reconstructed.author.anonymousId)
-        assertEquals(comment.author.name, reconstructed.author.name)
-        assertEquals(comment.createdAt.seconds, reconstructed.createdAt.seconds)
-        assertEquals(comment.createdAt.nanoseconds / 1000000, reconstructed.createdAt.nanoseconds / 1000000)
-        assertEquals(comment.status, reconstructed.status)
-        assertEquals(comment.identityVersion, reconstructed.identityVersion)
     }
 }

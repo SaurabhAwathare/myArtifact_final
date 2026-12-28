@@ -10,6 +10,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
+import com.saurabh.artifact.security.AppCheckHttpDataSource
 import com.saurabh.artifact.security.AppCheckTokenProvider
 import com.saurabh.artifact.security.DefaultAppCheckTokenProvider
 import com.saurabh.artifact.util.CoroutineExceptionHandlerUtils

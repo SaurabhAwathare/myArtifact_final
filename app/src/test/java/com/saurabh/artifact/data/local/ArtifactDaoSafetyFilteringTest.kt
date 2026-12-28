@@ -106,7 +106,8 @@ class ArtifactDaoSafetyFilteringTest {
             emotionTag = "happy",
             playCount = 0,
             reactionCount = 0,
-            amplitudeData = emptyList(),
+            commentCount = 0,
+            amplitudeData = "[]",
             status = ArtifactStatus.ACTIVE,
             recommendationState = recommendationState
         )

@@ -15,6 +15,11 @@ class HiltTestRunner : AndroidJUnitRunner() {
         className: String?,
         context: Context?
     ): Application {
-        return super.newApplication(cl, HiltTestApplication::class.java.name, context)
+        val app = super.newApplication(cl, HiltTestApplication::class.java.name, context)
+        try {
+            val config = androidx.work.Configuration.Builder().build()
+            androidx.work.WorkManager.initialize(app, config)
+        } catch (_: Exception) {}
+        return app
     }
 }

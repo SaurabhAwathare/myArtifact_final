@@ -753,7 +753,11 @@ class ArtifactRepository @Inject constructor(
 
     @androidx.annotation.VisibleForTesting
     internal fun mapArtifactEntityToArtifact(entity: ArtifactEntity): Artifact {
-        val emotionLabels = if (entity.emotions.isNotEmpty()) entity.emotions.map { it.label } else emptyList()
+        val parsedEmotions: List<String> = try {
+            kotlinx.serialization.json.Json.decodeFromString(entity.emotions)
+        } catch (_: Exception) {
+            emptyList()
+        }
         return Artifact(
             id = entity.id,
             userId = entity.userId,
@@ -775,26 +779,26 @@ class ArtifactRepository @Inject constructor(
             title = entity.title,
             description = entity.description,
             emotion = entity.emotion.label,
-            emotions = emotionLabels,
+            emotions = parsedEmotions,
             emotionTag = entity.emotionTag,
             playCount = entity.playCount,
             qualifiedPlayCount = entity.qualifiedPlayCount,
             reactionCount = entity.reactionCount,
             commentCount = entity.commentCount,
             savedCount = entity.savedCount,
-            reportCount = entity.reportCount,
-            safetyConcernCount = entity.safetyConcernCount,
-            reporterIds = entity.reporterIds,
-            amplitudeData = entity.amplitudeData,
+            reportCount = entity.reportCount.toLong(),
+            safetyConcernCount = entity.safetyConcernCount.toLong(),
+            reporterIds = try { kotlinx.serialization.json.Json.decodeFromString(entity.reporterIds) } catch (_: Exception) { emptyList() },
+            amplitudeData = try { kotlinx.serialization.json.Json.decodeFromString(entity.amplitudeData) } catch (_: Exception) { emptyList() },
             transcriptUrl = entity.transcriptUrl,
             status = entity.status,
             recommendationState = entity.recommendationState,
             isDraftField = entity.isDraft,
             isEncrypted = entity.isEncrypted,
-            identityVersion = entity.identityVersion,
+            identityVersion = entity.identityVersion.toLong(),
             identityPropagationVersion = entity.identityPropagationVersion,
-            resonanceDepth = entity.resonanceDepth,
-            humanIntegrityFactor = entity.humanIntegrityFactor,
+            resonanceDepth = entity.resonanceDepth.toFloat(),
+            humanIntegrityFactor = entity.humanIntegrityFactor.toFloat(),
             conversationMetadata = ArtifactConversationMetadata(
                 primaryStyle = entity.primaryStyle
             ),
@@ -830,7 +834,7 @@ class ArtifactRepository @Inject constructor(
             title = artifact.title,
             description = artifact.description,
             emotion = primaryEmotion,
-            emotions = selectedEmotions,
+            emotions = kotlinx.serialization.json.Json.encodeToString(selectedEmotions),
             primaryStyle = artifact.conversationMetadata.primaryStyle,
             emotionTag = artifact.emotionTag,
             playCount = artifact.playCount,
@@ -838,19 +842,19 @@ class ArtifactRepository @Inject constructor(
             reactionCount = artifact.reactionCount,
             commentCount = artifact.commentCount,
             savedCount = artifact.savedCount,
-            reportCount = artifact.reportCount,
-            safetyConcernCount = artifact.safetyConcernCount,
-            reporterIds = artifact.reporterIds,
-            amplitudeData = artifact.amplitudeData,
+            reportCount = artifact.reportCount.toInt(),
+            safetyConcernCount = artifact.safetyConcernCount.toInt(),
+            reporterIds = kotlinx.serialization.json.Json.encodeToString(artifact.reporterIds),
+            amplitudeData = kotlinx.serialization.json.Json.encodeToString(artifact.amplitudeData),
             transcriptUrl = artifact.transcriptUrl,
             status = artifact.status,
             recommendationState = artifact.recommendationState,
             isDraft = artifact.isDraft,
             isEncrypted = artifact.isEncrypted,
-            identityVersion = artifact.identityVersion,
+            identityVersion = artifact.identityVersion.toInt(),
             identityPropagationVersion = artifact.identityPropagationVersion,
-            resonanceDepth = artifact.resonanceDepth,
-            humanIntegrityFactor = artifact.humanIntegrityFactor,
+            resonanceDepth = artifact.resonanceDepth.toDouble(),
+            humanIntegrityFactor = artifact.humanIntegrityFactor.toDouble(),
             lastUpdated = System.currentTimeMillis(),
             episodeNumber = artifact.episodeNumber
         )

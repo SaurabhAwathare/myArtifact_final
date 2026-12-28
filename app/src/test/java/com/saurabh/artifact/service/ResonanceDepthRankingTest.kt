@@ -11,7 +11,10 @@ import kotlin.math.log10
 
 class ResonanceDepthRankingTest {
 
-    private val recommendationService = RecommendationService(mockk(relaxed = true))
+    private val safetyPolicy = mockk<com.saurabh.artifact.domain.SafetyPolicy>(relaxed = true) {
+        io.mockk.every { isEligibleForDiscovery(any(), any()) } returns true
+    }
+    private val recommendationService = RecommendationService(safetyPolicy)
     private val config = RecommendationConfig.DEFAULT
 
     @Test

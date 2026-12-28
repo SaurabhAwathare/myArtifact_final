@@ -691,7 +691,7 @@ class CommentViewModelTest {
         assertEquals(1, viewModel.uiState.value.comments.size)
         assertEquals(CommentStatus.ACTIVE, viewModel.uiState.value.comments[0].status)
 
-        val metadata = json.encodeToString(CommentPayload(id = commentId, artifactId = artifactId))
+        val metadata = json.encodeToString(CommentPayload(commentId = commentId, artifactId = artifactId))
         val deadLetter = DeadLetterInteractionEntity(
             id = 1L,
             userId = "user-123",
@@ -752,7 +752,7 @@ class CommentViewModelTest {
         assertEquals(2, viewModel.uiState.value.comments.size)
 
         // Only comment 2 failed permanently
-        val metadata2 = json.encodeToString(CommentPayload(id = commentId2, artifactId = artifactId))
+        val metadata2 = json.encodeToString(CommentPayload(commentId = commentId2, artifactId = artifactId))
         val deadLetter = DeadLetterInteractionEntity(
             id = 2L,
             userId = "user-123",
@@ -844,7 +844,7 @@ class CommentViewModelTest {
         val events = mutableListOf<CommentUiEvent>()
         val eventsJob = launch { viewModel.events.collect { events.add(it) } }
 
-        val metadata = json.encodeToString(CommentPayload(id = commentId, artifactId = artifactId))
+        val metadata = json.encodeToString(CommentPayload(commentId = commentId, artifactId = artifactId))
         val deadLetter = DeadLetterInteractionEntity(
             id = 55L,
             userId = "user-123",

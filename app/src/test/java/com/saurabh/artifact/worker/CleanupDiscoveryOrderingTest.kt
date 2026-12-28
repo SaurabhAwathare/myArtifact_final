@@ -14,12 +14,14 @@ import com.saurabh.artifact.security.DatabaseEncryptionManager
 import com.saurabh.artifact.domain.PublishingOrchestrator
 import io.mockk.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import dagger.Lazy
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CleanupDiscoveryOrderingTest {
 
     private val context = mockk<Context>(relaxed = true)
@@ -41,7 +43,7 @@ class CleanupDiscoveryOrderingTest {
     @Before
     fun setup() {
         componentDeferreds.clear()
-        every { localDraftManager.reconcileStorage(any(), any()) } returns Unit
+        coEvery { localDraftManager.reconcileStorage(any(), any()) } returns Unit
         
         coEvery { startupCoordinator.awaitComponent(any()) } coAnswers {
             val component = it.invocation.args[0] as StartupComponent
@@ -60,11 +62,6 @@ class CleanupDiscoveryOrderingTest {
             context, workerParams, Lazy { draftDao }, localDraftManager, 
             maintenanceManager, startupCoordinator, diagnosticLogger
         )
-        
-        val recoveryWorker = RecoveryWorker(
-            context, workerParams, recordingRepository, encryptionManager,
-            publishingOrchestrator, startupCoordinator, diagnosticLogger
-        )
 
         // 1. Start CleanupWorker in a separate coroutine
         val cleanupJob = launch {
@@ -73,16 +70,17 @@ class CleanupDiscoveryOrderingTest {
 
         // 2. Signal DATABASE readiness so cleanupWorker proceeds to wait for DISCOVERY
         getDeferred(StartupComponent.DATABASE).complete(Unit)
+        runCurrent()
 
-        // 3. Run RecoveryWorker (which signals DISCOVERY)
-        recoveryWorker.doWork()
+        // 3. Signal FILESYSTEM_DISCOVERY readiness
+        getDeferred(StartupComponent.FILESYSTEM_DISCOVERY).complete(Unit)
+        runCurrent()
         
         // 4. Now CleanupWorker should finish
         cleanupJob.join()
-        testScheduler.advanceUntilIdle()
         
         // 5. Verify reconciliation happened AFTER discovery
-        verify(exactly = 1) { localDraftManager.reconcileStorage(any()) }
+        coVerify(exactly = 1) { localDraftManager.reconcileStorage(any(), any()) }
     }
 
     @Test

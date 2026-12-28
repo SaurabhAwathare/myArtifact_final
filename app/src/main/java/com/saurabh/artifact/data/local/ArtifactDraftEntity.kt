@@ -2,6 +2,7 @@ package com.saurabh.artifact.data.local
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.saurabh.artifact.model.*
 import com.saurabh.artifact.util.SecureString
@@ -11,13 +12,13 @@ import kotlinx.serialization.Serializable
 @Entity(
     tableName = "artifact_drafts",
     indices = [
-        androidx.room.Index(value = ["userId", "updatedAt"])
+        Index(value = ["userId", "updatedAt"], orders = [Index.Order.ASC, Index.Order.ASC])
     ]
 )
 data class ArtifactDraftEntity(
     @PrimaryKey
     val id: String,
-    val userId: String, // Anchor to creator's Firebase UID
+    @ColumnInfo(defaultValue = "LEGACY_UNKNOWN") val userId: String = "LEGACY_UNKNOWN", // Anchor to creator's Firebase UID
     val localAudioPath: String,
     val rawPcmPath: String? = null, // Durable source for crash resilience
     val localTranscriptPath: String? = null,
@@ -44,7 +45,7 @@ data class ArtifactDraftEntity(
     val uploadAttemptCount: Int = 0,
     
     // Security & Privacy
-    val isEncrypted: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val isEncrypted: Boolean = false,
     val encryptionIv: String? = null,
     val checksum: String? = null,
     val approvalToken: String? = null,
@@ -65,8 +66,8 @@ data class ArtifactDraftEntity(
     val lastCheckpointTimestamp: Long = System.currentTimeMillis(),
     val durableBytes: Long = 0, 
     val isCorrupted: Boolean = false,
-    val version: Int = 1,
-    val uploadFormatVersion: Int = 1,
+    @ColumnInfo(defaultValue = "1") val version: Int = 1,
+    @ColumnInfo(defaultValue = "1") val uploadFormatVersion: Int = 1,
 
     // Recording Session Info
     val mimeType: String = "audio/wav",
@@ -107,5 +108,8 @@ data class ArtifactDraftEntity(
     val episodeNumber: Long? = null,
 
     // Artifact Prompt System Phase 1
-    @ColumnInfo(defaultValue = "NULL") val promptId: String? = null,
+    val promptId: String? = null,
+
+    val frozenMetadataJson: SecureString? = null,
+    val snapshotHash: String? = null
 ) : UploadProgress

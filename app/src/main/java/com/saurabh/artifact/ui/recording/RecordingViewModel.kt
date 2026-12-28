@@ -16,6 +16,7 @@ import com.saurabh.artifact.repository.ArtifactRepository
 import com.saurabh.artifact.repository.AuthRepository
 import com.saurabh.artifact.repository.PromptHydrationState
 import com.saurabh.artifact.repository.PromptRepository
+import com.saurabh.artifact.repository.SettingsRepository
 import com.saurabh.artifact.repository.UserRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -35,6 +36,7 @@ class RecordingViewModel @Inject constructor(
     private val recordingSessionManager: RecordingSessionManager,
     private val savedStateHandle: SavedStateHandle,
     private val diagnosticLogger: DiagnosticLogger,
+    private val settingsRepository: SettingsRepository? = null,
 ) : ViewModel() {
 
     private var currentSessionBatch: Int = 1
@@ -343,6 +345,32 @@ class RecordingViewModel @Inject constructor(
                     DiagnosticCategory.RECORDING,
                     "PROMPT_NAV_REJECTED_UNAPPROVED",
                     mapOf("userId" to currentUid, "promptId" to navPromptId)
+                )
+            }
+        }
+
+        // Priority 1.5: Personal Question Bank Selection
+        val navQuestionSource = savedStateHandle.get<String>("questionSource")?.uppercase()
+        val configuredSource = settingsRepository?.questionSource?.firstOrNull()?.uppercase() ?: "DEFAULT"
+        val activeQuestionSource = navQuestionSource ?: configuredSource
+
+        if (activeQuestionSource == "PERSONAL") {
+            val personalPrompts = promptRepository.getPersonalPromptsForUser(currentUid)
+            if (personalPrompts.isNotEmpty()) {
+                val personalPrompt = personalPrompts.first()
+                diagnosticLogger.info(
+                    DiagnosticCategory.RECORDING,
+                    "PERSONAL_QUESTION_SELECTED",
+                    mapOf("userId" to currentUid, "promptId" to personalPrompt.id)
+                )
+                _uiState.update { it.copy(currentPrompt = personalPrompt, isPromptVisible = true, showPromptRetry = false) }
+                userSessionManager.setActivePromptId(personalPrompt.id)
+                return
+            } else {
+                diagnosticLogger.info(
+                    DiagnosticCategory.RECORDING,
+                    "PERSONAL_QUESTION_BANK_EMPTY",
+                    mapOf("userId" to currentUid)
                 )
             }
         }

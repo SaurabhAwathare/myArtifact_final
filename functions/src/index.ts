@@ -12,18 +12,127 @@ import {checkRateLimitTx} from "./util/moderation/rateLimit";
 import {
   claimFirstDeviceHandler,
   transferActiveSessionHandler,
+  enrollDeviceHandler,
+  recoverActiveSessionHandler,
+  createUploadSessionHandler,
+  cancelUploadSessionHandler,
   assertActiveSession,
+  verifyTier3DeviceSignature,
+  requestAccountDeletionHandler,
+  isAccountDrainingOrDeleted,
+  reconcileDrainingAccountOperations,
+  attemptDrainingOrphanCleanup,
+  sweepDrainingAccountReconciliation,
+  executePhaseBFullAccountDeletionPipeline,
+  executePhaseBAccountDeletion,
+  sweepPhaseBAccountDeletion,
+  getAccountDeletionExecutionGateConfig,
+  isExecutionGatePermitted,
+  claimPhaseBExecution,
+  renewPhaseBLease,
+  recordStageCompletion,
+  finalizeFirestoreCleanup,
+  executePhaseBFirestoreCleanupEngine,
+  executeStage1ResonanceCleanup,
+  executeStage2UserArtifactsCleanup,
+  executeStage3UserEngagementCleanup,
+  executeStage4IdentityProfilesCleanup,
+  executeStage5UserTreeCleanup,
+  STAGE_1_RESONANCE_CLEANUP,
+  STAGE_2_USER_ARTIFACTS_CLEANUP,
+  STAGE_3_USER_ENGAGEMENT_CLEANUP,
+  STAGE_4_IDENTITY_PROFILES_CLEANUP,
+  STAGE_5_USER_TREE_CLEANUP,
+  PHASE_B_STAGES,
+  SafeBulkWriterExecutor,
+  LeaseHeartbeatManager,
 } from "./session";
+import { assertAppCheck } from "./util/appCheck";
 import { resolveStorageBucket } from "./util/storage";
 import { processNotificationDelivery, recoverExpiredNotificationLeases } from "./notification_delivery";
 import { resolveAvatarConfiguration } from "./util/validation/avatar";
 import { aggregatePlayEventTx } from "./play_aggregation";
 import { aggregateSavedArtifactTx } from "./saved_aggregation";
 import { runPlayReconciliationScanner } from "./play_reconciliation_scanner";
-export { resolveStorageBucket, runPlayReconciliationScanner };
+import { retryFailedUploadCancellations, cleanupExpiredUploadRegistryRecords, sweepQueryDStaleUploadIntents, checkClockHealth } from "./recovery_scanner";
+export {
+  resolveStorageBucket,
+  runPlayReconciliationScanner,
+  retryFailedUploadCancellations,
+  cleanupExpiredUploadRegistryRecords,
+  sweepQueryDStaleUploadIntents,
+  checkClockHealth,
+  reconcileDrainingAccountOperations,
+  attemptDrainingOrphanCleanup,
+  sweepDrainingAccountReconciliation,
+  executePhaseBFullAccountDeletionPipeline,
+  executePhaseBAccountDeletion,
+  sweepPhaseBAccountDeletion,
+  claimPhaseBExecution,
+  renewPhaseBLease,
+  recordStageCompletion,
+  finalizeFirestoreCleanup,
+  executePhaseBFirestoreCleanupEngine,
+  executeStage1ResonanceCleanup,
+  executeStage2UserArtifactsCleanup,
+  executeStage3UserEngagementCleanup,
+  executeStage4IdentityProfilesCleanup,
+  executeStage5UserTreeCleanup,
+  STAGE_1_RESONANCE_CLEANUP,
+  STAGE_2_USER_ARTIFACTS_CLEANUP,
+  STAGE_3_USER_ENGAGEMENT_CLEANUP,
+  STAGE_4_IDENTITY_PROFILES_CLEANUP,
+  STAGE_5_USER_TREE_CLEANUP,
+  PHASE_B_STAGES,
+  SafeBulkWriterExecutor,
+  LeaseHeartbeatManager,
+};
 
 if (!admin.apps.length) {
   admin.initializeApp();
+}
+
+const VALID_HTTPS_ERROR_CODES = new Set([
+  "cancelled",
+  "unknown",
+  "invalid-argument",
+  "deadline-exceeded",
+  "not-found",
+  "already-exists",
+  "permission-denied",
+  "resource-exhausted",
+  "failed-precondition",
+  "aborted",
+  "out-of-range",
+  "unimplemented",
+  "internal",
+  "unavailable",
+  "data-loss",
+  "unauthenticated",
+]);
+
+/**
+ * Robust check for Firebase HttpsError instances and valid duck-typed HttpsErrors.
+ * Prevents prototype/module loader mismatches from swallowing recognized HttpsErrors.
+ */
+export function isHttpsError(error: any): boolean {
+  if (!error || typeof error !== "object") return false;
+  if (error instanceof functions.https.HttpsError) return true;
+  return (
+    typeof error.code === "string" &&
+    VALID_HTTPS_ERROR_CODES.has(error.code) &&
+    typeof error.message === "string"
+  );
+}
+
+/**
+ * Ensures an HttpsError or duck-typed error is returned as a proper HttpsError instance.
+ */
+export function toHttpsError(error: any): functions.https.HttpsError {
+  if (error instanceof functions.https.HttpsError) {
+    return error;
+  }
+  return new functions.https.HttpsError(error.code, error.message, error.details);
 }
 
 /**
@@ -85,7 +194,7 @@ async function deleteQueryBatch(
  * Authoritatively updates all documents returned by a query in batches.
  * Uses BulkWriter for high-throughput updates.
  */
-async function updateQueryBatch(
+export async function updateQueryBatch(
   db: admin.firestore.Firestore,
   query: admin.firestore.Query,
   updates: any,
@@ -188,17 +297,21 @@ export const onArtifactCleanupTrigger = functions
       }
 
       if (!audioDeleted && userId) {
-        // Safety Net: Predictable path deletion for incomplete/abandoned artifacts
-        const predictablePath = `artifacts/${userId}_${artifactId}.m4a`;
-        try {
-          await bucket.file(predictablePath).delete();
-          logger.info(`[CLEANUP] Audio | SafetyNet DELETED | Path=${predictablePath}`);
-          audioDeleted = true;
-        } catch (e: any) {
-          if (e.code === 404) {
-            logger.info(`[CLEANUP] Audio | SafetyNet 404 | Path=${predictablePath}`);
-          } else {
-            logger.error(`[CLEANUP] Audio | SafetyNet Error | Path=${predictablePath}:`, e);
+        // Safety Net: Predictable path deletion for legacy and modern artifacts
+        const predictablePaths = [
+          `artifacts/${userId}_${artifactId}.m4a`,
+          `artifacts/${artifactId}.m4a`,
+        ];
+        for (const predictablePath of predictablePaths) {
+          try {
+            await bucket.file(predictablePath).delete();
+            logger.info(`[CLEANUP] Audio | SafetyNet DELETED | Path=${predictablePath}`);
+            audioDeleted = true;
+            break;
+          } catch (e: any) {
+            if (e.code !== 404) {
+              logger.error(`[CLEANUP] Audio | SafetyNet Error | Path=${predictablePath}:`, e);
+            }
           }
         }
       }
@@ -224,14 +337,20 @@ export const onArtifactCleanupTrigger = functions
       }
 
       if (!transcriptDeleted && userId) {
-        // Safety Net for Transcripts
-        const predictablePath = `transcripts/${userId}_${artifactId}.json`;
-        try {
-          await bucket.file(predictablePath).delete();
-          logger.info(`[CLEANUP] Transcript | SafetyNet DELETED | Path=${predictablePath}`);
-          transcriptDeleted = true;
-        } catch (e: any) {
-          // 404 is expected
+        // Safety Net for Transcripts: Try both legacy and canonical storage paths
+        const predictablePaths = [
+          `transcripts/${userId}_${artifactId}.json`,
+          `transcripts/${artifactId}.json`,
+        ];
+        for (const predictablePath of predictablePaths) {
+          try {
+            await bucket.file(predictablePath).delete();
+            logger.info(`[CLEANUP] Transcript | SafetyNet DELETED | Path=${predictablePath}`);
+            transcriptDeleted = true;
+            break;
+          } catch (e: any) {
+            // 404 is expected if already deleted or path doesn't exist
+          }
         }
       }
 
@@ -370,6 +489,8 @@ export const onReactionCreated = functions.firestore
 
 /**
  * Updates global reaction aggregates when a reaction is deleted.
+ * Idempotent with reaction_deletion_tombstones check.
+ * Protects against missing aggregate documents by not recreating them.
  */
 export const onReactionDeleted = functions.firestore
   .document("artifact_reactions/{reactionId}")
@@ -378,36 +499,66 @@ export const onReactionDeleted = functions.firestore
     if (!data) return null;
 
     const artifactId = data.artifactId;
-    const typeId = data.type;
+    const typeId = data.type || "like";
+    const reactionId = context.params.reactionId;
     const db = admin.firestore();
     const eventId = context.eventId;
 
     return withIdempotency(`react_dec_${eventId}`, async (transaction) => {
       logger.info(`[REACTION] Decrementing counts | ArtifactID=${artifactId} | Type=${typeId}`);
 
-      const artifactRef = db.collection("artifacts").doc(artifactId);
-      const artifactDoc = await transaction.get(artifactRef);
+      const tombstoneRef = db.doc(`reaction_deletion_tombstones/${reactionId}`);
+      const aggregateRef = db.doc(`artifact_reaction_counts/${artifactId}`);
+      const artifactRef = db.doc(`artifacts/${artifactId}`);
 
-      // 1. Update Aggregate Document
-      const aggregateRef = db.collection("artifact_reaction_counts").doc(artifactId);
-      transaction.set(
-        aggregateRef,
-        {
-          totalCount: FieldValue.increment(-1),
-          [`breakdown.${typeId}`]: FieldValue.increment(-1),
-          lastUpdated: FieldValue.serverTimestamp(),
-        },
-        {merge: true}
-      );
+      const [tombstoneSnap, aggregateSnap, artifactDoc] = await Promise.all([
+        transaction.get(tombstoneRef),
+        transaction.get(aggregateRef),
+        transaction.get(artifactRef),
+      ]);
 
-      // 2. Update Main Artifact Metadata
+      const tombData = tombstoneSnap.exists ? tombstoneSnap.data() : null;
+      const isTombstone = tombData && (tombData.deletedAt || tombData.stage === "STAGE_3" || tombData.reactionId);
+
+      if (isTombstone) {
+        logger.info(`[REACTION] Tombstone exists for reactionId=${reactionId}, ALREADY_PROCESSED`);
+        return "ALREADY_PROCESSED";
+      }
+
+      // Create deletion marker
+      transaction.set(tombstoneRef, {
+        deletedAt: FieldValue.serverTimestamp(),
+        reactionId,
+        artifactId,
+        eventId,
+      });
+
+      // If aggregate missing (e.g., deleted during Stage 2), commit tombstone without recreating aggregate
+      if (!aggregateSnap.exists) {
+        logger.info(`[REACTION] Aggregate missing for artifactId=${artifactId}, committed tombstone without recreating aggregate`);
+        return null;
+      }
+
+      const aggData = aggregateSnap.data() || {};
+      const currentTotal = typeof aggData.totalCount === "number" ? aggData.totalCount : 1;
+      const currentType = aggData.breakdown && typeof aggData.breakdown[typeId] === "number" ? aggData.breakdown[typeId] : 1;
+
+      transaction.update(aggregateRef, {
+        totalCount: Math.max(0, currentTotal - 1),
+        [`breakdown.${typeId}`]: Math.max(0, currentType - 1),
+        lastUpdated: FieldValue.serverTimestamp(),
+      });
+
       if (artifactDoc.exists) {
+        const artData = artifactDoc.data() || {};
+        const currentCount = typeof artData.reactionCount === "number" ? artData.reactionCount : 1;
         transaction.update(artifactRef, {
-          reactionCount: FieldValue.increment(-1),
+          reactionCount: Math.max(0, currentCount - 1),
         });
       }
 
       logger.info(`[REACTION] Successfully queued transactional count decrements | ArtifactID=${artifactId}`);
+      return null;
     });
   });
 
@@ -420,7 +571,12 @@ export interface ProcessFollowRequest {
   targetAnonId: string;
   operationId: string;
   intentCreatedAtMs: number;
-  expectedBaseGeneration: number;
+  action: "FOLLOW" | "UNFOLLOW";
+  expectedBaseGeneration?: number;
+  nonce?: string;
+  signatureMetadata?: {
+    nonce?: string;
+  };
 }
 
 export interface ProcessFollowResult {
@@ -454,7 +610,10 @@ export async function processFollowTx(
   operationId: string,
   intentCreatedAtMs: number,
   expectedBaseGeneration: number = 0,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  nonce?: string | null,
+  verifiedDeviceKeyId?: string | null,
+  verifiedSessionId?: string | null
 ): Promise<ProcessFollowResult> {
   // 1. Input Validation
   if (!actorUid || typeof actorUid !== "string" || actorUid.trim() === "") {
@@ -505,6 +664,48 @@ export async function processFollowTx(
       // -----------------------------------------------------------------
       // PHASE 1: READ-BEFORE-WRITE (LEDGER FIRST)
       // -----------------------------------------------------------------
+      // Transaction-level Tombstone Check for Actor
+      const actorTombstoneRef = db.collection("deleted_users").doc(actorUid);
+      const actorSettingsRef = db.doc(`users/${actorUid}/private/settings`);
+      const nonceRef = nonce ? db.doc(`users/${actorUid}/nonces/${nonce}`) : null;
+
+      const actorTombstoneSnap = await transaction.get(actorTombstoneRef);
+      if (actorTombstoneSnap.exists) {
+        return { status: "INVALID_INPUT", generation: 0 };
+      }
+
+      if (!verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Active session context required.");
+      }
+
+      const actorSettingsSnap = await transaction.get(actorSettingsRef);
+      if (!actorSettingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+      const actorSettings = actorSettingsSnap.data() || {};
+      if (!actorSettings.activeSessionId || actorSettings.activeSessionId !== verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+      if (actorSettings.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof actorSettings.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = actorSettings.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(actorSettings.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
+      if (nonceRef && nonceSnap && nonceSnap.exists) {
+        const existingNonce = nonceSnap.data();
+        if (existingNonce?.operationId !== operationId) {
+          throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
+        }
+      }
+
       const opSnap = await transaction.get(opLedgerRef);
       const relSnap = await transaction.get(relMasterRef);
 
@@ -554,6 +755,7 @@ export async function processFollowTx(
 
       const actorUserRef = db.collection("users").doc(actorUid);
       const targetUserRef = db.collection("users").doc(targetUid);
+      const targetTombstoneRef = db.collection("deleted_users").doc(targetUid);
       const resonanceOutRef = actorUserRef.collection("resonance_out").doc(targetAnonId);
       const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
       const targetSettingsRef = targetUserRef.collection("private").doc("settings");
@@ -565,6 +767,7 @@ export async function processFollowTx(
       const [
         actorUserSnap,
         targetUserSnap,
+        targetTombstoneSnap,
         outSnap,
         inSnap,
         settingsSnap,
@@ -573,12 +776,17 @@ export async function processFollowTx(
       ] = await Promise.all([
         transaction.get(actorUserRef),
         transaction.get(targetUserRef),
+        transaction.get(targetTombstoneRef),
         transaction.get(resonanceOutRef),
         transaction.get(resonanceInRef),
         transaction.get(targetSettingsRef),
         transaction.get(targetIgnoreRef),
         transaction.get(notifRef),
       ]);
+
+      if (targetTombstoneSnap.exists) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
 
       if (!actorUserSnap.exists || !targetUserSnap.exists) {
         return { status: "REJECTED_USER_MISSING", generation: currentGen };
@@ -628,6 +836,7 @@ export async function processFollowTx(
         if (isOutMissing) {
           transaction.set(resonanceOutRef, {
             targetAnonymousId: targetAnonId,
+            actorAnonymousId: actorAnonId,
             status: "ACTIVE",
             generation: currentGen,
             operationId: operationId,
@@ -637,6 +846,7 @@ export async function processFollowTx(
         if (isInMissing) {
           transaction.set(resonanceInRef, {
             followerAnonymousId: actorAnonId,
+            targetAnonymousId: targetAnonId,
             status: "ACTIVE",
             generation: currentGen,
             operationId: operationId,
@@ -654,6 +864,16 @@ export async function processFollowTx(
           ttlExpireAt: ttlExpireAt,
           executedAt: ts,
         });
+
+        if (nonceRef) {
+          transaction.set(nonceRef, {
+            uid: actorUid,
+            consumedAt: ts,
+            operation: "TOGGLE_FOLLOW",
+            operationId: operationId,
+          });
+        }
+
         return { status: "ACCEPTED_ALREADY_ACTIVE", generation: currentGen };
       }
 
@@ -689,6 +909,7 @@ export async function processFollowTx(
       // Write 3 & 4: Outgoing & Incoming Projections
       transaction.set(resonanceOutRef, {
         targetAnonymousId: targetAnonId,
+        actorAnonymousId: actorAnonId,
         status: "ACTIVE",
         generation: nextGen,
         operationId: operationId,
@@ -697,6 +918,7 @@ export async function processFollowTx(
 
       transaction.set(resonanceInRef, {
         followerAnonymousId: actorAnonId,
+        targetAnonymousId: targetAnonId,
         status: "ACTIVE",
         generation: nextGen,
         operationId: operationId,
@@ -734,326 +956,648 @@ export async function processFollowTx(
         });
       }
 
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid: actorUid,
+          consumedAt: ts,
+          operation: "TOGGLE_FOLLOW",
+          operationId: operationId,
+        });
+      }
+
       return { status: "SUCCESS", generation: nextGen };
     });
   } catch (err: any) {
+    if (err instanceof functions.https.HttpsError) throw err;
     logger.error(`[PROCESS_FOLLOW_TX_ERROR] Actor=${actorUid} | Target=${targetAnonId} | Error=${err?.message || err}`);
+    return { status: "TRANSIENT_INFRASTRUCTURE_FAILURE", generation: 0 };
+  }
+}
+
+export interface ProcessUnfollowResult {
+  status:
+    | "SUCCESS"
+    | "DUPLICATE_SUCCESS"
+    | "ACCEPTED_ALREADY_INACTIVE"
+    | "REJECTED_STALE_BASE_GENERATION"
+    | "INVALID_BASE_GENERATION"
+    | "INVALID_INPUT"
+    | "REJECTED_EXPIRED_INTENT"
+    | "REJECTED_USER_MISSING"
+    | "REJECTED_SELF_ACTION"
+    | "TRANSIENT_INFRASTRUCTURE_FAILURE"
+    | "OPERATION_ID_PAYLOAD_MISMATCH";
+  generation: number;
+}
+
+/**
+ * Authoritative SMGA Unfollow Transaction Implementation.
+ */
+export async function processUnfollowTx(
+  actorUid: string,
+  targetAnonId: string,
+  operationId: string,
+  intentCreatedAtMs: number,
+  expectedBaseGeneration: number = 0,
+  nowMs: number = Date.now(),
+  nonce?: string | null,
+  verifiedDeviceKeyId?: string | null,
+  verifiedSessionId?: string | null
+): Promise<ProcessUnfollowResult> {
+  if (!actorUid || typeof actorUid !== "string" || actorUid.trim() === "") {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (!targetAnonId || typeof targetAnonId !== "string" || targetAnonId.trim() === "") {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (!operationId || typeof operationId !== "string" || operationId.trim() === "") {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (typeof intentCreatedAtMs !== "number" || isNaN(intentCreatedAtMs) || intentCreatedAtMs <= 0) {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+  if (typeof expectedBaseGeneration !== "number" || isNaN(expectedBaseGeneration) || expectedBaseGeneration < 0) {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+
+  if (intentCreatedAtMs > nowMs + 5 * 60 * 1000) {
+    return { status: "INVALID_INPUT", generation: 0 };
+  }
+
+  const db = admin.firestore();
+
+  let targetUid: string | null = null;
+  const mappingDoc = await db.collection("persona_mapping").doc(targetAnonId).get();
+  if (mappingDoc.exists) {
+    targetUid = mappingDoc.data()?.userId || null;
+  }
+  if (!targetUid) {
+    const userQuery = await db.collection("users").where("anonymousId", "==", targetAnonId).limit(1).get();
+    if (!userQuery.empty) {
+      targetUid = userQuery.docs[0].id;
+    }
+  }
+
+  const actorUserDocPre = await db.collection("users").doc(actorUid).get();
+  const actorAnonId: string | null = actorUserDocPre.exists ? (actorUserDocPre.data()?.anonymousId || null) : null;
+
+  const relMasterRef = db.collection("users").doc(actorUid).collection("relationships").doc(targetAnonId);
+  const opLedgerRef = relMasterRef.collection("operations").doc(operationId);
+
+  try {
+    return await db.runTransaction(async (transaction) => {
+      const actorTombstoneRef = db.collection("deleted_users").doc(actorUid);
+      const actorSettingsRef = db.doc(`users/${actorUid}/private/settings`);
+      const nonceRef = nonce ? db.doc(`users/${actorUid}/nonces/${nonce}`) : null;
+
+      const actorTombstoneSnap = await transaction.get(actorTombstoneRef);
+      if (actorTombstoneSnap.exists) {
+        return { status: "INVALID_INPUT", generation: 0 };
+      }
+
+      if (!verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Active session context required.");
+      }
+
+      const actorSettingsSnap = await transaction.get(actorSettingsRef);
+      if (!actorSettingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+      const actorSettings = actorSettingsSnap.data() || {};
+      if (!actorSettings.activeSessionId || actorSettings.activeSessionId !== verifiedSessionId) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+      if (actorSettings.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof actorSettings.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = actorSettings.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(actorSettings.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
+      if (nonceRef && nonceSnap && nonceSnap.exists) {
+        const existingNonce = nonceSnap.data();
+        if (existingNonce?.operationId !== operationId) {
+          throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
+        }
+      }
+
+      const opSnap = await transaction.get(opLedgerRef);
+      const relSnap = await transaction.get(relMasterRef);
+
+      const relData = relSnap.exists ? relSnap.data() : null;
+      const currentGen: number = typeof relData?.generation === "number" ? relData.generation : 0;
+      const currentState: string = relData?.state || "INACTIVE";
+
+      if (opSnap.exists) {
+        const opData = opSnap.data();
+        if (opData?.action !== "UNFOLLOW") {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        if (opData?.expectedBaseGeneration !== undefined && opData.expectedBaseGeneration !== expectedBaseGeneration) {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        if (opData?.actorUid !== undefined && opData.actorUid !== actorUid) {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        if (opData?.targetAnonId !== undefined && opData.targetAnonId !== targetAnonId) {
+          return { status: "OPERATION_ID_PAYLOAD_MISMATCH", generation: currentGen };
+        }
+        const recordedGen = typeof opData?.generation === "number" ? opData.generation : currentGen;
+        return { status: "DUPLICATE_SUCCESS", generation: recordedGen };
+      }
+
+      if (nowMs - intentCreatedAtMs > 90 * 24 * 60 * 60 * 1000) {
+        return { status: "REJECTED_EXPIRED_INTENT", generation: currentGen };
+      }
+
+      if (!targetUid || !actorAnonId) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
+      if (actorUid === targetUid || actorAnonId === targetAnonId) {
+        return { status: "REJECTED_SELF_ACTION", generation: currentGen };
+      }
+
+      const actorUserRef = db.collection("users").doc(actorUid);
+      const targetUserRef = db.collection("users").doc(targetUid);
+      const targetTombstoneRef = db.collection("deleted_users").doc(targetUid);
+      const resonanceOutRef = actorUserRef.collection("resonance_out").doc(targetAnonId);
+      const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
+
+      const nextGen = currentGen + 1;
+
+      const [
+        actorUserSnap,
+        targetUserSnap,
+        targetTombstoneSnap,
+        outSnap,
+        inSnap,
+      ] = await Promise.all([
+        transaction.get(actorUserRef),
+        transaction.get(targetUserRef),
+        transaction.get(targetTombstoneRef),
+        transaction.get(resonanceOutRef),
+        transaction.get(resonanceInRef),
+      ]);
+
+      if (targetTombstoneSnap.exists) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
+
+      if (!actorUserSnap.exists || !targetUserSnap.exists) {
+        return { status: "REJECTED_USER_MISSING", generation: currentGen };
+      }
+
+      if (expectedBaseGeneration !== currentGen) {
+        if (expectedBaseGeneration < currentGen) {
+          return { status: "REJECTED_STALE_BASE_GENERATION", generation: currentGen };
+        } else {
+          return { status: "INVALID_BASE_GENERATION", generation: currentGen };
+        }
+      }
+
+      const ts = FieldValue.serverTimestamp();
+      const ttlExpireAt = new Date(nowMs + 90 * 24 * 60 * 60 * 1000);
+
+      if (currentState === "INACTIVE") {
+        const isOutPresent = outSnap.exists;
+        const isInPresent = inSnap.exists;
+
+        if (isOutPresent) {
+          transaction.delete(resonanceOutRef);
+          transaction.update(actorUserRef, {
+            resonanceOutCount: FieldValue.increment(-1),
+            followingCount: FieldValue.increment(-1),
+          });
+        }
+        if (isInPresent) {
+          transaction.delete(resonanceInRef);
+          transaction.update(targetUserRef, {
+            resonanceInCount: FieldValue.increment(-1),
+            followersCount: FieldValue.increment(-1),
+          });
+        }
+
+        transaction.set(opLedgerRef, {
+          operationId: operationId,
+          action: "UNFOLLOW",
+          status: "ALREADY_INACTIVE",
+          generation: currentGen,
+          expectedBaseGeneration: expectedBaseGeneration,
+          actorUid: actorUid,
+          targetAnonId: targetAnonId,
+          ttlExpireAt: ttlExpireAt,
+          executedAt: ts,
+        });
+
+        if (nonceRef) {
+          transaction.set(nonceRef, {
+            uid: actorUid,
+            consumedAt: ts,
+            operation: "TOGGLE_FOLLOW",
+            operationId: operationId,
+          });
+        }
+
+        return { status: "ACCEPTED_ALREADY_INACTIVE", generation: currentGen };
+      }
+
+      transaction.set(relMasterRef, {
+        targetAnonymousId: targetAnonId,
+        state: "INACTIVE",
+        generation: nextGen,
+        lastOperationId: operationId,
+        lastAction: "UNFOLLOW",
+        intentCreatedAt: intentCreatedAtMs,
+        stateUpdatedAt: ts,
+        createdAt: relSnap.exists ? (relData?.createdAt || ts) : ts,
+      });
+
+      transaction.set(opLedgerRef, {
+        operationId: operationId,
+        action: "UNFOLLOW",
+        status: "EXECUTED",
+        generation: nextGen,
+        expectedBaseGeneration: expectedBaseGeneration,
+        actorUid: actorUid,
+        targetAnonId: targetAnonId,
+        ttlExpireAt: ttlExpireAt,
+        executedAt: ts,
+      });
+
+      if (outSnap.exists) {
+        transaction.delete(resonanceOutRef);
+      }
+      if (inSnap.exists) {
+        transaction.delete(resonanceInRef);
+      }
+
+      transaction.update(actorUserRef, {
+        resonanceOutCount: FieldValue.increment(-1),
+        followingCount: FieldValue.increment(-1),
+        relationshipMutationSeq: FieldValue.increment(1),
+      });
+
+      transaction.update(targetUserRef, {
+        resonanceInCount: FieldValue.increment(-1),
+        followersCount: FieldValue.increment(-1),
+        relationshipMutationSeq: FieldValue.increment(1),
+      });
+
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid: actorUid,
+          consumedAt: ts,
+          operation: "TOGGLE_FOLLOW",
+          operationId: operationId,
+        });
+      }
+
+      return { status: "SUCCESS", generation: nextGen };
+    });
+  } catch (err: any) {
+    if (err instanceof functions.https.HttpsError) throw err;
+    logger.error(`[PROCESS_UNFOLLOW_TX_ERROR] Actor=${actorUid} | Target=${targetAnonId} | Error=${err?.message || err}`);
     return { status: "TRANSIENT_INFRASTRUCTURE_FAILURE", generation: 0 };
   }
 }
 
 /**
  * Callable Cloud Function: processFollow
- * Authoritatively handles SMGA follow requests from authenticated clients.
+ * Authoritatively handles SMGA follow and unfollow requests from authenticated clients.
  */
-export const processFollow = functions.https.onCall(
-  async (data: any, context: functions.https.CallableContext): Promise<ProcessFollowResult> => {
-    if (!context.auth) {
-      throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
-    }
-    const actorUid = context.auth.uid;
+export const processFollow = functions.runWith({ enforceAppCheck: true }).https.onCall(
+  async (data: any, context: functions.https.CallableContext): Promise<ProcessFollowResult | ProcessUnfollowResult> => {
+    assertAppCheck(context);
+    const uid = await assertActiveSession(context);
     const targetAnonId = data?.targetAnonId;
     const operationId = data?.operationId;
     const intentCreatedAtMs = data?.intentCreatedAtMs;
     const expectedBaseGeneration = data?.expectedBaseGeneration ?? 0;
+    const action = data?.action;
 
-    return await processFollowTx(actorUid, targetAnonId, operationId, intentCreatedAtMs, expectedBaseGeneration);
+    if (typeof action !== "string" || (action !== "FOLLOW" && action !== "UNFOLLOW")) {
+      throw new functions.https.HttpsError(
+        "invalid-argument",
+        "Invalid or missing action. Action must be explicitly 'FOLLOW' or 'UNFOLLOW'."
+      );
+    }
+
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+    const nonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
+
+    if (action === "UNFOLLOW") {
+      return await processUnfollowTx(
+        uid,
+        targetAnonId,
+        operationId,
+        intentCreatedAtMs,
+        expectedBaseGeneration,
+        Date.now(),
+        nonce,
+        null,
+        tokenActiveSessionId
+      );
+    }
+
+    return await processFollowTx(
+      uid,
+      targetAnonId,
+      operationId,
+      intentCreatedAtMs,
+      expectedBaseGeneration,
+      Date.now(),
+      nonce,
+      null,
+      tokenActiveSessionId
+    );
   }
 );
 
-export async function processFollowIntentTx(
-  uid: string,
-  targetAnonId: string,
-  nowMs: number = Date.now()
-): Promise<void> {
-  const db = admin.firestore();
-  const intentRef = db.collection("users").doc(uid)
-    .collection("private").doc("intents")
-    .collection("follow").doc(targetAnonId);
-
-  // 1. Read Intent Document
-  const intentSnap = await intentRef.get();
-  if (!intentSnap.exists) {
-    logger.warn(`[FOLLOW_INTENT] Intent document missing | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    return;
-  }
-  const intentData = intentSnap.data() || {};
-  const currentStatus = intentData.status;
-
-  // Terminal states check
-  if (
-    currentStatus === "PROCESSED" ||
-    currentStatus === "REJECTED_NOT_FOUND" ||
-    currentStatus === "REJECTED_INVALID" ||
-    currentStatus === "REJECTED_STALE_LEGACY_INTENT"
-  ) {
-    logger.info(`[FOLLOW_INTENT] Terminal state (${currentStatus}) - no-op | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    return;
-  }
-
-  if (intentData.action && intentData.action !== "FOLLOW") {
-    logger.warn(`[FOLLOW_INTENT] Unhandled action (${intentData.action}) | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    return;
-  }
-
-  // 2. Establish Trustworthy Intent Creation Timestamp and Stable Operation ID
-  let intentCreatedAtMs: number | null = null;
-  if (typeof intentData.intentCreatedAtMs === "number" && !isNaN(intentData.intentCreatedAtMs) && intentData.intentCreatedAtMs > 0) {
-    intentCreatedAtMs = intentData.intentCreatedAtMs;
-  } else if (typeof intentData.createdAt === "number" && !isNaN(intentData.createdAt) && intentData.createdAt > 0) {
-    intentCreatedAtMs = intentData.createdAt;
-  } else if (intentData.createdAt && typeof intentData.createdAt.toMillis === "function") {
-    intentCreatedAtMs = intentData.createdAt.toMillis();
-  } else if (typeof intentData.createdAt === "string") {
-    const parsed = new Date(intentData.createdAt).getTime();
-    if (!isNaN(parsed) && parsed > 0) {
-      intentCreatedAtMs = parsed;
-    }
-  }
-
-  if (!intentCreatedAtMs && intentSnap.createTime && typeof intentSnap.createTime.toMillis === "function") {
-    intentCreatedAtMs = intentSnap.createTime.toMillis();
-  }
-
-  if (!intentCreatedAtMs || isNaN(intentCreatedAtMs) || intentCreatedAtMs <= 0) {
-    logger.error(`[FOLLOW_INTENT] Cannot establish safe intent creation identity | UID=${uid} | TargetAnonID=${targetAnonId}`);
-    const intentUpdate: any = {
-      status: "REJECTED_INVALID",
-      rejectionReason: "Missing trustworthy creation timestamp/identity",
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    await intentRef.update(intentUpdate);
-    return;
-  }
-
-  let operationId: string;
-  if (typeof intentData.clientOperationId === "string" && intentData.clientOperationId.trim().length > 0) {
-    operationId = intentData.clientOperationId.trim();
-  } else {
-    operationId = `legacy_follow_${uid}_${targetAnonId}_${intentCreatedAtMs}`;
-  }
-
-  // 3. Read Current Master Relationship State
-  const relMasterRef = db.collection("users").doc(uid).collection("relationships").doc(targetAnonId);
-  const relSnap = await relMasterRef.get();
-  const relData = relSnap.exists ? relSnap.data() : null;
-  const currentGen: number = typeof relData?.generation === "number" ? relData.generation : 0;
-  const currentState: string = relData?.state || "INACTIVE";
-
-  // 4. Legacy Compatibility Rules
-  // Rule A: Inactive relationship at generation > 0 -> Mark as REJECTED_STALE_LEGACY_INTENT
-  if (currentState !== "ACTIVE" && currentGen > 0) {
-    logger.warn(`[FOLLOW_INTENT] Rejecting stale legacy intent for inactive relationship at gen ${currentGen} | UID=${uid} | Target=${targetAnonId}`);
-    const intentUpdate: any = {
-      status: "REJECTED_STALE_LEGACY_INTENT",
-      rejectionReason: `Legacy intent cannot reactivate relationship at generation ${currentGen}`,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-    return;
-  }
-
-  // Rule B: Active relationship or Gen 0 Inactive -> Delegate to authoritative processFollowTx
-  const expectedBaseGen = currentState === "ACTIVE" ? currentGen : 0;
-  const res = await processFollowTx(uid, targetAnonId, operationId, intentCreatedAtMs, expectedBaseGen, nowMs);
-
-  // 5. Update Intent Document based on processFollowTx Result
-  if (res.status === "SUCCESS" || res.status === "DUPLICATE_SUCCESS" || res.status === "ACCEPTED_ALREADY_ACTIVE") {
-    const intentUpdate: any = {
-      status: "PROCESSED",
-      processedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  } else if (res.status === "RATE_LIMITED") {
-    logger.warn(`[FOLLOW_INTENT] Rate limit exceeded for UID=${uid} | Wait=${res.waitTimeMs}ms`);
-    const intentUpdate: any = {
-      status: "RATE_LIMITED",
-      rateLimitResetAt: res.rateLimitResetAt || (nowMs + 60000),
-      waitTimeMs: res.waitTimeMs || 60000,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  } else if (res.status === "REJECTED_STALE_BASE_GENERATION" || res.status === "INVALID_BASE_GENERATION") {
-    const intentUpdate: any = {
-      status: "REJECTED_STALE_LEGACY_INTENT",
-      rejectionReason: `Base generation mismatch (${res.status})`,
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  } else if (res.status === "REJECTED_USER_MISSING") {
-    await intentRef.update({
-      status: "REJECTED_NOT_FOUND",
-      rejectionReason: `Target persona or user missing: ${targetAnonId}`,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  } else if (res.status === "REJECTED_SELF_ACTION" || res.status === "INVALID_INPUT" || res.status === "REJECTED_EXPIRED_INTENT") {
-    await intentRef.update({
-      status: "REJECTED_INVALID",
-      rejectionReason: `Invalid legacy follow intent (${res.status})`,
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  } else if (res.status === "REJECTED_IGNORED") {
-    const intentUpdate: any = {
-      status: "PROCESSED",
-      processedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    };
-    if (intentData.clientRetryRequestedAt !== undefined) {
-      intentUpdate.lastConsumedRetryAt = intentData.clientRetryRequestedAt;
-    }
-    await intentRef.update(intentUpdate);
-  }
-}
+export const toggleFollow = processFollow;
 
 /**
- * Core handler logic for follow intent onWrite trigger.
+ * Callable Cloud Function: processUnfollow
+ * Authoritatively handles SMGA unfollow requests from authenticated clients.
  */
-export async function handleFollowIntentWrite(change: any, context: any) {
-  const uid = context.params.uid;
-  const targetAnonId = context.params.targetAnonId;
+export const processUnfollow = functions.runWith({ enforceAppCheck: true }).https.onCall(
+  async (data: any, context: functions.https.CallableContext): Promise<ProcessUnfollowResult> => {
+    assertAppCheck(context);
+    const uid = await assertActiveSession(context);
+    const targetAnonId = data?.targetAnonId;
+    const operationId = data?.operationId;
+    const intentCreatedAtMs = data?.intentCreatedAtMs;
+    const expectedBaseGeneration = data?.expectedBaseGeneration ?? 0;
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+    const nonce = typeof data?.signatureMetadata?.nonce === "string" ? data.signatureMetadata.nonce : (typeof data?.nonce === "string" ? data.nonce : null);
 
-  const beforeData = change.before.exists ? change.before.data() : null;
-  const afterData = change.after.exists ? change.after.data() : null;
+    return await processUnfollowTx(
+      uid,
+      targetAnonId,
+      operationId,
+      intentCreatedAtMs,
+      expectedBaseGeneration,
+      Date.now(),
+      nonce,
+      null,
+      tokenActiveSessionId
+    );
+  }
+);
 
-  // 1. Ignore document deletions
-  if (!afterData) return null;
+/**
+ * Callable Cloud Function: toggleResonation
+ * Authoritatively handles signed resonation toggles with active session enforcement.
+ */
+export const toggleResonation = functions.runWith({ enforceAppCheck: true }).https.onCall(
+  async (data: any, context: functions.https.CallableContext) => {
+    const verifiedSig = await verifyTier3DeviceSignature(
+      context,
+      "TOGGLE_RESONATION",
+      "toggleResonation",
+      data?.signature,
+      data?.signatureMetadata,
+      data
+    );
+    const uid = verifiedSig.uid;
+    const verifiedDeviceKeyId = verifiedSig.deviceKeyId;
+    const nonce = verifiedSig.nonce;
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
 
-  // 2. Initial Submission
-  if (!change.before.exists) {
-    const status = afterData.status || "PENDING";
-    if (
-      status === "PROCESSED" ||
-      status === "REJECTED_NOT_FOUND" ||
-      status === "REJECTED_INVALID" ||
-      status === "REJECTED_STALE_LEGACY_INTENT"
-    ) {
-      logger.info(`[FOLLOW_TRIGGER] Initial document in terminal state (${status}) - skipping`);
-      return null;
+    const artifactId = typeof data?.artifactId === "string" ? data.artifactId.trim() : null;
+    if (!artifactId) {
+      throw new functions.https.HttpsError("invalid-argument", "Valid artifactId is required.");
     }
-    return processFollowIntentTx(uid, targetAnonId);
-  }
-
-  // 3. Authorized Retry Check
-  const prevStatus = beforeData?.status;
-  const isRateLimited = prevStatus === "RATE_LIMITED";
-  const newRetryReq = afterData.clientRetryRequestedAt;
-  const oldRetryReq = beforeData?.clientRetryRequestedAt;
-  const lastConsumed = afterData.lastConsumedRetryAt || 0;
-
-  const isRetryRequested = (
-    isRateLimited &&
-    typeof newRetryReq === "number" &&
-    (typeof oldRetryReq !== "number" || newRetryReq > oldRetryReq) &&
-    newRetryReq > lastConsumed
-  );
-
-  if (isRetryRequested) {
-    logger.info(`[FOLLOW_TRIGGER] Authorized retry requested | UID=${uid} | TargetAnonID=${targetAnonId} | RetryAt=${newRetryReq}`);
-    return processFollowIntentTx(uid, targetAnonId);
-  }
-
-  // Skip backend-generated status updates or unhandled field modifications
-  return null;
-}
-
-/**
- * Authoritatively handles follow creation and retries using an onWrite trigger.
- */
-export const onFollowIntentWritten = functions
-  .runWith({ failurePolicy: true })
-  .firestore
-  .document("users/{uid}/private/intents/follow/{targetAnonId}")
-  .onWrite(handleFollowIntentWrite);
-
-/**
- * Handles unfollow intent.
- */
-export const onFollowIntentDeleted = functions
-  .runWith({ failurePolicy: true })
-  .firestore
-  .document("users/{uid}/private/intents/follow/{targetAnonId}")
-  .onDelete(async (snapshot, context) => {
-    const uid = context.params.uid;
-    const targetAnonId = context.params.targetAnonId;
 
     const db = admin.firestore();
 
-    // 1. Resolve recipient UID
-    const mappingDoc = await db.collection("persona_mapping").doc(targetAnonId).get();
-    let finalTargetUserId = mappingDoc.data()?.userId;
+    return await db.runTransaction(async (transaction) => {
+      const nonceRef = nonce ? db.doc(`users/${uid}/nonces/${nonce}`) : null;
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const artifactRef = db.doc(`artifacts/${artifactId}`);
+      const reactionRef = db.doc(`artifacts/${artifactId}/reactions/${uid}`);
 
-    if (!finalTargetUserId) {
-      const userQuery = await db.collection("users").where("anonymousId", "==", targetAnonId).limit(1).get();
-      if (userQuery.empty) {
-        throw new Error(`[UNFOLLOW_ERROR] Recipient identity cannot be resolved for targetAnonId=${targetAnonId}`);
-      }
-      finalTargetUserId = userQuery.docs[0].id;
-    }
+      // ALL READS FIRST
+      const [nonceSnap, tombstoneSnap, settingsSnap, artifactSnap, reactionSnap] = await Promise.all([
+        nonceRef ? transaction.get(nonceRef) : Promise.resolve(null),
+        transaction.get(tombstoneRef),
+        transaction.get(settingsRef),
+        transaction.get(artifactRef),
+        transaction.get(reactionRef),
+      ]);
 
-    // 2. Resolve follower's persona (to find the resonance_in record)
-    const actorDoc = await db.collection("users").doc(uid).get();
-    const actorAnonId = actorDoc.data()?.anonymousId;
-    if (!actorAnonId) {
-      throw new Error(`[UNFOLLOW_ERROR] Actor identity or anonymousId missing for UID=${uid}`);
-    }
-
-    const currentUserRef = db.collection("users").doc(uid);
-    const targetUserRef = db.collection("users").doc(finalTargetUserId);
-
-    const resonanceOutRef = currentUserRef.collection("resonance_out").doc(targetAnonId);
-    const resonanceInRef = targetUserRef.collection("resonance_in").doc(actorAnonId);
-
-    await db.runTransaction(async (transaction) => {
-      // Perform all reads before writes inside transaction
-      const currentUserDoc = await transaction.get(currentUserRef);
-      const targetUserDoc = await transaction.get(targetUserRef);
-      const outDoc = await transaction.get(resonanceOutRef);
-      const inDoc = await transaction.get(resonanceInRef);
-
-      // Exit idempotently if neither marker exists
-      if (!outDoc.exists && !inDoc.exists) {
-        return;
+      // CHECKS SECOND
+      if (nonceSnap && nonceSnap.exists) {
+        throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
       }
 
-      // Process resonance_out marker independently
-      if (outDoc.exists) {
-        transaction.delete(resonanceOutRef);
-        if (currentUserDoc.exists) {
-          transaction.update(currentUserRef, {
-            resonanceOutCount: FieldValue.increment(-1),
-            followingCount: FieldValue.increment(-1),
-          });
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
+      }
+
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
         }
       }
 
-      // Process resonance_in marker independently
-      if (inDoc.exists) {
-        transaction.delete(resonanceInRef);
-        if (targetUserDoc.exists) {
-          transaction.update(targetUserRef, {
-            resonanceInCount: FieldValue.increment(-1),
-            followersCount: FieldValue.increment(-1),
-          });
-        }
+      const activeDeviceKeyId = settingsData.activeDeviceKeyId;
+      if (
+        !activeDeviceKeyId ||
+        typeof activeDeviceKeyId !== "string" ||
+        activeDeviceKeyId.trim().length === 0 ||
+        !verifiedDeviceKeyId ||
+        verifiedDeviceKeyId !== activeDeviceKeyId
+      ) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Device key missing, revoked, or device key mismatch."
+        );
       }
+
+      if (!artifactSnap.exists) {
+        throw new functions.https.HttpsError("not-found", "Artifact document not found.");
+      }
+
+      // WRITES THIRD
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "TOGGLE_RESONATION",
+          artifactId,
+        });
+      }
+
+      let isResonated: boolean;
+      if (reactionSnap.exists) {
+        transaction.delete(reactionRef);
+        transaction.update(artifactRef, {
+          reactionCount: FieldValue.increment(-1),
+        });
+        isResonated = false;
+      } else {
+        transaction.set(reactionRef, {
+          userId: uid,
+          type: data?.type || "I_HEAR_YOU",
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        transaction.update(artifactRef, {
+          reactionCount: FieldValue.increment(1),
+        });
+        isResonated = true;
+      }
+
+      return { status: "SUCCESS", artifactId, isResonated };
     });
+  }
+);
 
-    logger.info(`UNFOLLOW_SUCCESS | Follower=${uid} | Target=${finalTargetUserId}`);
-    return null;
-  });
+/**
+ * Callable Cloud Function: postComment
+ * Authoritatively handles comment posts with active session enforcement.
+ */
+export const postComment = functions.runWith({ enforceAppCheck: true }).https.onCall(
+  async (data: any, context: functions.https.CallableContext) => {
+    const verifiedSig = await verifyTier3DeviceSignature(
+      context,
+      "POST_COMMENT",
+      "postComment",
+      data?.signature,
+      data?.signatureMetadata,
+      data
+    );
+    const uid = verifiedSig.uid;
+    const verifiedDeviceKeyId = verifiedSig.deviceKeyId;
+    const nonce = verifiedSig.nonce;
+    const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+
+    const artifactId = typeof data?.artifactId === "string" ? data.artifactId.trim() : null;
+    const text = typeof data?.text === "string" ? data.text.trim() : null;
+
+    if (!artifactId || !text || text.length === 0 || text.length > 1000) {
+      throw new functions.https.HttpsError("invalid-argument", "Valid artifactId and non-empty text (<= 1000 chars) are required.");
+    }
+
+    const db = admin.firestore();
+
+    return await db.runTransaction(async (transaction) => {
+      const nonceRef = nonce ? db.doc(`users/${uid}/nonces/${nonce}`) : null;
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const artifactRef = db.doc(`artifacts/${artifactId}`);
+
+      // ALL READS FIRST
+      const [nonceSnap, tombstoneSnap, settingsSnap, artifactSnap] = await Promise.all([
+        nonceRef ? transaction.get(nonceRef) : Promise.resolve(null),
+        transaction.get(tombstoneRef),
+        transaction.get(settingsRef),
+        transaction.get(artifactRef),
+      ]);
+
+      // CHECKS SECOND
+      if (nonceSnap && nonceSnap.exists) {
+        throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
+      }
+
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
+      }
+
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      const activeDeviceKeyId = settingsData.activeDeviceKeyId;
+      if (
+        !activeDeviceKeyId ||
+        typeof activeDeviceKeyId !== "string" ||
+        activeDeviceKeyId.trim().length === 0 ||
+        !verifiedDeviceKeyId ||
+        verifiedDeviceKeyId !== activeDeviceKeyId
+      ) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Device key missing, revoked, or device key mismatch."
+        );
+      }
+
+      if (!artifactSnap.exists) {
+        throw new functions.https.HttpsError("not-found", "Artifact document not found.");
+      }
+
+      // WRITES THIRD
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "POST_COMMENT",
+          artifactId,
+        });
+      }
+
+      const commentId = crypto.randomUUID();
+      const commentRef = db.doc(`artifacts/${artifactId}/comments/${commentId}`);
+
+      transaction.set(commentRef, {
+        id: commentId,
+        artifactId,
+        creatorId: uid,
+        text,
+        status: "ACTIVE",
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      transaction.update(artifactRef, {
+        commentCount: FieldValue.increment(1),
+      });
+
+      return { status: "SUCCESS", commentId, artifactId };
+    });
+  }
+);
+
+
 
 /**
  * Triggers on reaction intent to authoritatively create notification and markers.
@@ -1100,6 +1644,20 @@ export const onReactionIntentCreated = functions.firestore
         await db.doc(`users/${uid}/private/interactions/reactions/${artifactId}`).delete().catch(() => undefined);
         await snapshot.ref.delete().catch(() => undefined);
         return;
+      }
+
+      // 1.5 Server-Side Eligibility Gate: DISAGREE reactions require 50% listening eligibility (isCommentUnlocked === true)
+      const isDisagreeType = data.type === "disagree" || data.type === "respectfully_disagree" || data.type === "DISAGREE";
+      if (isDisagreeType) {
+        const engagementDoc = await db.doc(`users/${uid}/engagement/${artifactId}`).get();
+        const isUnlocked = engagementDoc.exists && engagementDoc.data()?.isCommentUnlocked === true;
+
+        if (!isUnlocked) {
+          logger.warn(`[REACTION_REJECTED] Disagree requires 50% listening eligibility (isCommentUnlocked === true) | UID=${uid} | ArtifactID=${artifactId}`);
+          await db.doc(`users/${uid}/private/interactions/reactions/${artifactId}`).delete().catch(() => undefined);
+          await snapshot.ref.delete().catch(() => undefined);
+          return;
+        }
       }
 
       // Privacy Boundary: Block notifications for private artifacts if not by owner
@@ -1408,6 +1966,7 @@ export const onUserProfileUpdated = functions
       sigilSeed: newData.sigilSeed || "",
       sigilColor: newData.sigilColor || "#FFD700",
       sigilConfig: newData.sigilConfig || {},
+      bio: FieldValue.delete(),
       resonanceInCount: newData.resonanceInCount || 0,
       resonanceOutCount: newData.resonanceOutCount || 0,
       followersCount: newData.followersCount || 0,
@@ -1588,8 +2147,10 @@ export const onArtifactWritten = functions.firestore
 
 /**
  * Hardened for idempotency and scalability with increased timeout and memory.
+ * Preserves production region us-east1 and enforces transactional initialization.
  */
 export const onUserDeleted = functions
+  .region("us-east1")
   .runWith({
     timeoutSeconds: 540,
     memory: "1GB",
@@ -1599,271 +2160,480 @@ export const onUserDeleted = functions
   .onDelete(async (user) => {
     const uid = user.uid;
     const db = admin.firestore();
-    const { bucket } = resolveStorageBucket();
-    const startTime = Date.now();
 
     logger.info(`[DELETE USER] START | UID=${uid}`);
 
-    // Fast-path: Check if deletion already completed on a prior retry / duplicate delivery
     const tombstoneRef = db.collection("deleted_users").doc(uid);
-    const tombstoneDoc = await tombstoneRef.get();
-    if (tombstoneDoc.exists && tombstoneDoc.data()?.state === "DELETED") {
-      logger.info(`[DELETE USER] ALREADY_COMPLETED | UID=${uid} | Skipping redundant cleanup.`);
-      return null;
-    }
+    const deletionReqRef = db.collection("deletion_requests").doc(uid);
 
-    try {
-      // 0. Storage Cleanup: Backups (Authoritative prefix purge)
-      try {
-        const [files] = await bucket.getFiles({ prefix: `backups/${uid}/` });
-        if (files.length > 0) {
-          for (const file of files) {
-            await file.delete();
-          }
-          logger.info(`[DELETE USER] Storage | Backups Purged | Count=${files.length} | UID=${uid}`);
-        }
-      } catch (e) {
-        logger.error(`[DELETE USER] Storage | Backups Error | UID=${uid}:`, e);
+    // Transactional authorization and initialization guard
+    const checkResult = await db.runTransaction(async (transaction) => {
+      const tombstoneDoc = await transaction.get(tombstoneRef);
+      const deletionReqDoc = await transaction.get(deletionReqRef);
+
+      const tombstoneData = tombstoneDoc.exists ? tombstoneDoc.data() : null;
+      const deletionReqData = deletionReqDoc.exists ? deletionReqDoc.data() : null;
+
+      // 1. Expected Auth deletion after trusted Phase B cleanup workflow has successfully completed, OR duplicate completed event
+      if (tombstoneData?.state === "DELETED" || deletionReqData?.phaseBState === "COMPLETED") {
+        return { action: "ACK_COMPLETED" };
       }
 
-      // 1. Cleanup Artifacts (Registry-Driven for Sanitized Documents)
-      let artifactsProcessed = 0;
-      // eslint-disable-next-line no-constant-condition
-      while (true) {
-        // Query from private registry to ensure we find all artifacts including sanitized ones
-        const registryQuery = db.collection("users").doc(uid)
-          .collection("private").doc("published_artifacts")
-          .collection("artifacts")
-          .limit(500);
-
-        const registrySnapshot = await registryQuery.get();
-        if (registrySnapshot.empty) break;
-
-        const bulkWriter = db.bulkWriter();
-        for (const regDoc of registrySnapshot.docs) {
-          const artifactId = regDoc.id;
-          const artifactRef = db.collection("artifacts").doc(artifactId);
-          const artifactDoc = await artifactRef.get();
-
-          if (artifactDoc.exists) {
-            const data = artifactDoc.data()!;
-            if (data.status !== "DELETED") {
-              if (data.moderation?.legalHold === true) {
-                logger.info(`[DELETE USER] Artifact Preserved (Legal Hold) | ArtifactID=${artifactId}`);
-                // Delete from registry to advance pagination without altering the preserved artifact
-                bulkWriter.delete(regDoc.ref);
-                continue;
-              }
-              bulkWriter.update(artifactRef, {
-                status: "DELETED",
-                isPublic: false,
-                deletedAt: FieldValue.serverTimestamp(),
-              });
-            }
-          }
-          // Delete from registry to avoid infinite loop
-          bulkWriter.delete(regDoc.ref);
-        }
-        await bulkWriter.close();
-        artifactsProcessed += registrySnapshot.size;
-        logger.info(`[DELETE USER] Artifacts | Marked Batch=${registrySnapshot.size} | Total=${artifactsProcessed}`);
-        if (registrySnapshot.size < 500) break;
+      // 2. Expected Auth deletion currently in-progress under an authorized claim (AUTH_DELETION_RUNNING)
+      if (
+        deletionReqData?.phaseBState === "AUTH_DELETION_RUNNING" ||
+        tombstoneData?.phaseBState === "AUTH_DELETION_RUNNING"
+      ) {
+        return { action: "ACK_AUTH_DELETION_RUNNING" };
       }
 
-      // 2. Cleanup Notifications (Received)
-      await deleteQueryBatch(
-        db,
-        db.collection("notifications").where("userId", "==", uid),
-        "User Notifications (Received)"
-      );
-
-      // 2.5 Cleanup Authored Notifications (Silent Ignore cleanup)
-      await deleteQueryBatch(
-        db,
-        db.collection("notifications").where("actorId", "==", uid),
-        "Authored Notifications (Actor)"
-      );
-      await deleteQueryBatch(
-        db,
-        db.collection("notifications").where("followerId", "==", uid),
-        "Authored Notifications (Legacy Follower)"
-      );
-
-      // 3. Cleanup Resonances (SCALABLE: Paged parallel transactions)
-      await scaleResonanceCleanup(db, uid, "out");
-      await scaleResonanceCleanup(db, uid, "in");
-
-      // 4. Cleanup Username (Convert active username to RETIRED)
-      try {
-        const userDoc = await db.collection("users").doc(uid).get();
-        const username = userDoc.data()?.anonymousName;
-        if (username) {
-          const usernameRef = db.collection("usernames").doc(username.toLowerCase().trim());
-          const usernameDoc = await usernameRef.get();
-          const existingData = usernameDoc.exists ? usernameDoc.data() : null;
-          const retiredData: Record<string, any> = {
-            reserved: true,
-            status: "RETIRED",
-            retiredAt: FieldValue.serverTimestamp(),
-          };
-          if (existingData?.createdAt) {
-            retiredData.createdAt = existingData.createdAt;
-          }
-          await usernameRef.set(retiredData);
-        }
-      } catch (e) {
-        logger.error("[DELETE USER] Stage=Username | ERROR:", e);
+      // 3. Duplicate Auth deletion event for unexpected Auth deletion already recorded
+      if (tombstoneData?.state === "UNEXPECTED_AUTH_DELETION" || deletionReqData?.phaseBState === "UNEXPECTED_AUTH_DELETION") {
+        return { action: "ACK_UNEXPECTED" };
       }
 
-      // 5. Cleanup Listening Sessions
-      await deleteQueryBatch(
-        db,
-        db.collection("listening_sessions").where("userId", "==", uid),
-        "User Listening Sessions"
-      );
+      // 4. Unexpected Auth deletion before Phase A completion
+      const isDraining = deletionReqDoc.exists && deletionReqData?.status === "DRAINING";
+      const isPhaseAIncomplete = !deletionReqDoc.exists || deletionReqData?.status !== "COMPLETED" || deletionReqData?.drainingCompleted !== true;
 
-      // 5.5 Anonymize Remaining Legacy Comments (Optional/Legacy Support)
-      // Note: New and Sanitized comments lack the creatorId field and are naturally anonymous.
-      await updateQueryBatch(
-        db,
-        db.collectionGroup("comments").where("creatorId", "==", uid),
-        { creatorId: "" },
-        "Comments Anonymization"
-      );
-
-      // 5.6 Cleanup Authored Reports (SCALABLE: Paged delete)
-      await deleteQueryBatch(
-        db,
-        db.collection("reports").where("reporterId", "==", uid),
-        "Authored Reports"
-      );
-
-      // 6. Root Collection Cleanup (User-agnostic but UID-scoped data)
-      const globalCollections = [
-        { coll: "reactions_global", field: "userId", label: "Global Reactions" },
-        { coll: "artifact_reactions", field: "userId", label: "Artifact Reactions" },
-        { coll: "artifact_plays", field: "userId", label: "Artifact Plays" },
-        { coll: "feedback_private", field: "userId", label: "Private Feedback" },
-        { coll: "idempotency_keys", field: "userId", label: "User Idempotency Keys" }
-      ];
-
-      for (const entry of globalCollections) {
-        await deleteQueryBatch(
-          db,
-          db.collection(entry.coll).where(entry.field, "==", uid),
-          entry.label
-        );
-      }
-
-      // 7. FINAL: Recursive User Tree Destruction
-      const userRef = db.collection("users").doc(uid);
-      await db.recursiveDelete(userRef);
-
-      // 8. FINAL TERMINAL TRANSITION: Update tombstone to DELETED with 60-day retention
-      const expiresAt = (admin.firestore?.Timestamp?.fromMillis
-        ? admin.firestore.Timestamp.fromMillis(Date.now() + 60 * 24 * 60 * 60 * 1000)
-        : (Timestamp?.fromMillis
-            ? Timestamp.fromMillis(Date.now() + 60 * 24 * 60 * 60 * 1000)
-            : ({ seconds: Math.floor((Date.now() + 60 * 24 * 60 * 60 * 1000) / 1000), nanoseconds: 0 } as any)));
-      if (typeof tombstoneRef?.set === "function") {
-        await tombstoneRef.set({
-          state: "DELETED",
-          completedAt: FieldValue.serverTimestamp(),
-          expiresAt: expiresAt,
+      if (isDraining || isPhaseAIncomplete) {
+        transaction.set(tombstoneRef, {
+          state: "UNEXPECTED_AUTH_DELETION",
+          phaseBState: "UNEXPECTED_AUTH_DELETION",
+          unexpectedAuthDeletion: true,
+          unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
-        logger.info(`[DELETE USER] Tombstone transitioned to DELETED | UID=${uid}`);
+
+        transaction.set(deletionReqRef, {
+          phaseBState: "UNEXPECTED_AUTH_DELETION",
+          unexpectedAuthDeletion: true,
+          unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
+
+        return { action: "UNEXPECTED_AUTH_DELETION" };
       }
 
-      const totalDuration = Date.now() - startTime;
-      logger.info(`[DELETE USER] FINISH | UID=${uid} | Duration=${totalDuration}ms`);
+      // 5. Auth deletion while Phase B orchestration is active but Auth deletion has NOT been authorized via claimAuthDeletionExecution (AUTH_DELETION_RUNNING).
+      // Record unexpected/unauthorized Auth deletion durably and halt destructive data cleanup.
+      transaction.set(tombstoneRef, {
+        state: "UNEXPECTED_AUTH_DELETION",
+        phaseBState: "UNEXPECTED_AUTH_DELETION",
+        unexpectedAuthDeletion: true,
+        unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
 
+      transaction.set(deletionReqRef, {
+        phaseBState: "UNEXPECTED_AUTH_DELETION",
+        unexpectedAuthDeletion: true,
+        unexpectedAuthDeletedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+
+      return { action: "UNAUTHORIZED_PHASE_B_AUTH_DELETION" };
+    });
+
+    if (
+      checkResult.action === "ACK_COMPLETED" ||
+      checkResult.action === "ACK_UNEXPECTED" ||
+      checkResult.action === "ACK_AUTH_DELETION_RUNNING"
+    ) {
+      logger.info(
+        `[DELETE USER] IDEMPOTENT_ACK | UID=${uid} | Expected, in-progress, or duplicate Auth deletion event acknowledged idempotently (action=${checkResult.action}).`
+      );
       return null;
-    } catch (error) {
-      logger.error(`[DELETE USER] FATAL ERROR | UID=${uid}:`, error);
-      throw error;
     }
+
+    if (checkResult.action === "UNEXPECTED_AUTH_DELETION") {
+      logger.error(`[DELETE USER] UNEXPECTED_AUTH_DELETION | UID=${uid} | Auth user was deleted before Phase A completion. Halting destructive cleanup.`);
+      return null;
+    }
+
+    if (checkResult.action === "UNAUTHORIZED_PHASE_B_AUTH_DELETION") {
+      logger.error(`[DELETE USER] UNAUTHORIZED_PHASE_B_AUTH_DELETION | UID=${uid} | Auth user was deleted while Phase B orchestration was active but permanent cleanup was not authorized and completed. Halting destructive cleanup.`);
+      return null;
+    }
+
+    return null;
   });
+
+function isResonanceMarkerActive(data: FirebaseFirestore.DocumentData | undefined): boolean {
+  if (!data) return false;
+  if (data.status !== undefined && data.status !== null) {
+    return data.status === "ACTIVE";
+  }
+  // Legacy pre-SMGA markers lacked a status field; existence denoted an active relationship.
+  return true;
+}
+
+function isReciprocalIdentityVerified(
+  type: "in" | "out",
+  otherPersonaId: string,
+  myCandidatePersonaId: string,
+  reciprocalData: FirebaseFirestore.DocumentData | undefined
+): boolean {
+  if (!reciprocalData) return false;
+  if (type === "out") {
+    // Reciprocal is otherUser/resonance_in/{myCandidatePersonaId}
+    if (
+      typeof reciprocalData.followerAnonymousId === "string" &&
+      reciprocalData.followerAnonymousId.trim() !== "" &&
+      reciprocalData.followerAnonymousId.trim() !== myCandidatePersonaId
+    ) {
+      return false;
+    }
+    if (
+      typeof reciprocalData.targetAnonymousId === "string" &&
+      reciprocalData.targetAnonymousId.trim() !== "" &&
+      reciprocalData.targetAnonymousId.trim() !== otherPersonaId
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Reciprocal is otherUser/resonance_out/{myCandidatePersonaId}
+  if (
+    typeof reciprocalData.targetAnonymousId === "string" &&
+    reciprocalData.targetAnonymousId.trim() !== "" &&
+    reciprocalData.targetAnonymousId.trim() !== myCandidatePersonaId
+  ) {
+    return false;
+  }
+  if (
+    typeof reciprocalData.actorAnonymousId === "string" &&
+    reciprocalData.actorAnonymousId.trim() !== "" &&
+    reciprocalData.actorAnonymousId.trim() !== otherPersonaId
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Scales resonance cleanup by processing in pages and using parallel transactions.
+ * Supports both new-schema symmetric markers (actorAnonymousId / targetAnonymousId)
+ * and legacy markers via current-persona and verified historical-persona fallback.
  */
-async function scaleResonanceCleanup(
+export async function scaleResonanceCleanup(
   db: admin.firestore.Firestore,
   uid: string,
   type: "in" | "out",
   myPersonaId?: string
 ): Promise<number> {
   const collectionName = type === "in" ? "resonance_in" : "resonance_out";
+  const reciprocalCollection = type === "out" ? "resonance_in" : "resonance_out";
   const batchSize = 100;
-  let totalProcessed = 0;
   let totalDeleted = 0;
+
+  let historicalPersonasPromise: Promise<string[]> | null = null;
+  const getHistoricalPersonaIds = (): Promise<string[]> => {
+    if (!historicalPersonasPromise) {
+      historicalPersonasPromise = (async () => {
+        const historySnap = await db
+          .collection("users")
+          .doc(uid)
+          .collection("private")
+          .doc("identity_history")
+          .collection("personas")
+          .get();
+        const historyDocs = historySnap && Array.isArray(historySnap.docs) ? historySnap.docs : [];
+        const ids: string[] = [];
+        const seen = new Set<string>();
+        for (const hDoc of historyDocs) {
+          const hData = typeof hDoc.data === "function" ? hDoc.data() : {};
+          const candId =
+            typeof hData?.anonymousId === "string" && hData.anonymousId.trim() !== ""
+              ? hData.anonymousId.trim()
+              : hDoc.id;
+          if (candId && !seen.has(candId)) {
+            seen.add(candId);
+            ids.push(candId);
+          }
+        }
+        return ids;
+      })();
+    }
+    return historicalPersonasPromise;
+  };
+
+  const updateData =
+    type === "out"
+      ? {
+          resonanceInCount: FieldValue.increment(-1),
+          followersCount: FieldValue.increment(-1),
+        }
+      : {
+          resonanceOutCount: FieldValue.increment(-1),
+          followingCount: FieldValue.increment(-1),
+        };
 
   try {
     // eslint-disable-next-line no-constant-condition
     while (true) {
-      const snapshot = await db.collection("users").doc(uid).collection(collectionName).limit(batchSize).get();
-      if (snapshot.empty) break;
+      const snapshot = await db
+        .collection("users")
+        .doc(uid)
+        .collection(collectionName)
+        .limit(batchSize)
+        .get();
 
-      const promises = snapshot.docs.map(async (doc) => {
+      if (snapshot.empty || snapshot.docs.length === 0) break;
+
+      const promises = snapshot.docs.map(async (doc): Promise<{ deleted: boolean; alreadyGone: boolean }> => {
         const otherPersonaId = doc.id;
+        const markerRef = doc.ref;
+        const snapshotMarkerData = typeof doc.data === "function" ? (doc.data() || {}) : {};
 
-        // R045 FIX: Resolve personaId to UID via persona_mapping
+        const deleteOrphanMarkerTx = async (): Promise<{ deleted: boolean; alreadyGone: boolean }> => {
+          const deleted = await db.runTransaction(async (transaction) => {
+            const markerDoc = await transaction.get(markerRef);
+            if (!markerDoc.exists) return false;
+            transaction.delete(markerRef);
+            return true;
+          });
+          return { deleted, alreadyGone: !deleted };
+        };
+
+        // Resolve otherPersonaId -> otherUserId via persona_mapping
         const mappingDoc = await db.collection("persona_mapping").doc(otherPersonaId).get();
-        if (!mappingDoc.exists) {
-          logger.warn(`[RESONANCE_CLEANUP] Mapping missing for persona: ${otherPersonaId}`);
-          // Delete orphaned marker
-          await doc.ref.delete();
-          return;
+        const otherUserId =
+          mappingDoc.exists && typeof mappingDoc.data()?.userId === "string"
+            ? mappingDoc.data()!.userId.trim()
+            : "";
+
+        if (!otherUserId || otherUserId === uid) {
+          logger.warn(`[RESONANCE_CLEANUP] Mapping missing or invalid for persona: ${otherPersonaId} (UID=${uid})`);
+          return await deleteOrphanMarkerTx();
         }
 
-        const otherUserId = mappingDoc.data()?.userId;
-        if (!otherUserId) return;
+        const otherUserRef = db.collection("users").doc(otherUserId);
 
-        return db.runTransaction(async (transaction) => {
-          const markerRef = doc.ref;
-          const otherUserRef = db.collection("users").doc(otherUserId);
+        // 1. New-schema fast path using explicit symmetric reciprocal identity field
+        const explicitField =
+          type === "out" ? snapshotMarkerData.actorAnonymousId : snapshotMarkerData.targetAnonymousId;
+        const explicitMyPersonaId =
+          typeof explicitField === "string" && explicitField.trim() !== ""
+            ? explicitField.trim()
+            : null;
 
-          let reciprocalRef;
-          let updateData: any = {};
+        if (explicitMyPersonaId) {
+          const deleted = await db.runTransaction(async (transaction) => {
+            const reciprocalRef = otherUserRef.collection(reciprocalCollection).doc(explicitMyPersonaId);
 
-          // We need User A's persona ID to find the reciprocal marker.
-          let personaIdToMatch = myPersonaId;
-          if (!personaIdToMatch) {
+            // ALL READS FIRST
+            const [markerDoc, reciprocalDoc, otherUserDoc] = await Promise.all([
+              transaction.get(markerRef),
+              transaction.get(reciprocalRef),
+              transaction.get(otherUserRef),
+            ]);
+
+            if (!markerDoc.exists) return false;
+
+            const currentMarkerData = markerDoc.data() || {};
+            const reciprocalData = reciprocalDoc.exists ? reciprocalDoc.data() : undefined;
+            const verified =
+              reciprocalDoc.exists &&
+              isReciprocalIdentityVerified(type, otherPersonaId, explicitMyPersonaId, reciprocalData);
+
+            transaction.delete(markerRef);
+
+            if (verified) {
+              transaction.delete(reciprocalRef);
+              if (
+                otherUserDoc.exists &&
+                isResonanceMarkerActive(currentMarkerData) &&
+                isResonanceMarkerActive(reciprocalData)
+              ) {
+                transaction.update(otherUserRef, updateData);
+              }
+            }
+            return true;
+          });
+          return { deleted, alreadyGone: !deleted };
+        }
+
+        // 2. Legacy fallback: try current-persona resolution first
+        const tx1Result = await db.runTransaction(async (transaction) => {
+          let candidatePersonaId =
+            typeof myPersonaId === "string" && myPersonaId.trim() !== ""
+              ? myPersonaId.trim()
+              : null;
+
+          if (!candidatePersonaId) {
             const userDoc = await transaction.get(db.collection("users").doc(uid));
-            personaIdToMatch = userDoc.data()?.anonymousId;
+            const rawAnonId = userDoc.exists ? userDoc.data()?.anonymousId : null;
+            candidatePersonaId =
+              typeof rawAnonId === "string" && rawAnonId.trim() !== ""
+                ? rawAnonId.trim()
+                : null;
           }
 
-          if (!personaIdToMatch) return;
-
-          if (type === "out") {
-            // reciprocal is other user's resonance_in
-            reciprocalRef = otherUserRef.collection("resonance_in").doc(personaIdToMatch);
-            updateData = {
-              resonanceInCount: FieldValue.increment(-1),
-              followersCount: FieldValue.increment(-1)
-            };
-          } else {
-            // reciprocal is other user's resonance_out
-            reciprocalRef = otherUserRef.collection("resonance_out").doc(personaIdToMatch);
-            updateData = {
-              resonanceOutCount: FieldValue.increment(-1),
-              followingCount: FieldValue.increment(-1)
-            };
+          if (!candidatePersonaId) {
+            const markerDoc = await transaction.get(markerRef);
+            if (!markerDoc.exists) {
+              return { status: "ALREADY_GONE" as const, checkedPersonaId: null };
+            }
+            return { status: "NEEDS_HISTORY_FALLBACK" as const, checkedPersonaId: null };
           }
 
-          const markerDoc = await transaction.get(markerRef);
-          if (!markerDoc.exists) return;
+          const reciprocalRef = otherUserRef.collection(reciprocalCollection).doc(candidatePersonaId);
+          // ALL READS FIRST
+          const [markerDoc, reciprocalDoc, otherUserDoc] = await Promise.all([
+            transaction.get(markerRef),
+            transaction.get(reciprocalRef),
+            transaction.get(otherUserRef),
+          ]);
+
+          if (!markerDoc.exists) {
+            return { status: "ALREADY_GONE" as const, checkedPersonaId: candidatePersonaId };
+          }
+
+          const currentMarkerData = markerDoc.data() || {};
+          const reciprocalData = reciprocalDoc.exists ? reciprocalDoc.data() : undefined;
+          const verified =
+            reciprocalDoc.exists &&
+            isReciprocalIdentityVerified(type, otherPersonaId, candidatePersonaId, reciprocalData);
+
+          if (verified) {
+            transaction.delete(markerRef);
+            transaction.delete(reciprocalRef);
+            if (
+              otherUserDoc.exists &&
+              isResonanceMarkerActive(currentMarkerData) &&
+              isResonanceMarkerActive(reciprocalData)
+            ) {
+              transaction.update(otherUserRef, updateData);
+            }
+            return { status: "DELETED" as const, checkedPersonaId: candidatePersonaId };
+          }
+
+          return { status: "NEEDS_HISTORY_FALLBACK" as const, checkedPersonaId: candidatePersonaId };
+        });
+
+        if (tx1Result.status === "DELETED") {
+          return { deleted: true, alreadyGone: false };
+        }
+        if (tx1Result.status === "ALREADY_GONE") {
+          return { deleted: false, alreadyGone: true };
+        }
+
+        // 3. Legacy historical fallback: inspect identity_history/personas and verify candidates
+        const historicalIds = await getHistoricalPersonaIds();
+        const remainingCandidates = historicalIds.filter((id) => id !== tx1Result.checkedPersonaId);
+
+        let verifiedHistoricalPersonaId: string | null = null;
+        if (remainingCandidates.length > 0) {
+          const candidateChecks = await Promise.all(
+            remainingCandidates.map(async (candId) => {
+              const candSnap = await otherUserRef.collection(reciprocalCollection).doc(candId).get();
+              if (!candSnap.exists) return null;
+              const candData = candSnap.data();
+              if (!isReciprocalIdentityVerified(type, otherPersonaId, candId, candData)) {
+                return null;
+              }
+              return { personaId: candId, data: candData };
+            })
+          );
+
+          const matchedCandidates = candidateChecks.filter(
+            (c): c is { personaId: string; data: FirebaseFirestore.DocumentData | undefined } => c !== null
+          );
+
+          if (matchedCandidates.length === 1) {
+            verifiedHistoricalPersonaId = matchedCandidates[0].personaId;
+          } else if (matchedCandidates.length > 1) {
+            // Attempt deterministic disambiguation via operationId, or single active match; never guess arbitrarily.
+            if (typeof snapshotMarkerData.operationId === "string" && snapshotMarkerData.operationId.trim() !== "") {
+              const opMatches = matchedCandidates.filter(
+                (c) => c.data?.operationId === snapshotMarkerData.operationId
+              );
+              if (opMatches.length === 1) {
+                verifiedHistoricalPersonaId = opMatches[0].personaId;
+              }
+            }
+            if (!verifiedHistoricalPersonaId && isResonanceMarkerActive(snapshotMarkerData)) {
+              const activeMatches = matchedCandidates.filter((c) => isResonanceMarkerActive(c.data));
+              if (activeMatches.length === 1) {
+                verifiedHistoricalPersonaId = activeMatches[0].personaId;
+              }
+            }
+          }
+        }
+
+        if (!verifiedHistoricalPersonaId) {
+          // No verified reciprocal relationship found: classify local marker as orphan and remove safely.
+          logger.warn(`[RESONANCE_CLEANUP] Orphan/unresolvable ${collectionName} marker removed: ${otherPersonaId} (UID=${uid})`);
+          return await deleteOrphanMarkerTx();
+        }
+
+        // Re-verify inside atomic transaction before deleting reciprocal marker / decrementing counters
+        const tx2Deleted = await db.runTransaction(async (transaction) => {
+          const reciprocalRef = otherUserRef.collection(reciprocalCollection).doc(verifiedHistoricalPersonaId!);
+          // ALL READS FIRST
+          const [markerDoc, reciprocalDoc, otherUserDoc] = await Promise.all([
+            transaction.get(markerRef),
+            transaction.get(reciprocalRef),
+            transaction.get(otherUserRef),
+          ]);
+
+          if (!markerDoc.exists) return false;
+
+          const currentMarkerData = markerDoc.data() || {};
+          const reciprocalData = reciprocalDoc.exists ? reciprocalDoc.data() : undefined;
+          const verified =
+            reciprocalDoc.exists &&
+            isReciprocalIdentityVerified(type, otherPersonaId, verifiedHistoricalPersonaId!, reciprocalData);
 
           transaction.delete(markerRef);
-          transaction.delete(reciprocalRef);
-          transaction.update(otherUserRef, updateData);
+
+          if (verified) {
+            transaction.delete(reciprocalRef);
+            if (
+              otherUserDoc.exists &&
+              isResonanceMarkerActive(currentMarkerData) &&
+              isResonanceMarkerActive(reciprocalData)
+            ) {
+              transaction.update(otherUserRef, updateData);
+            }
+          }
+          return true;
         });
+
+        return { deleted: tx2Deleted, alreadyGone: !tx2Deleted };
       });
 
-      await Promise.all(promises);
-      totalDeleted += snapshot.size;
-      totalProcessed += snapshot.size;
-      if (snapshot.size < batchSize) break;
+      const results = await Promise.all(promises);
+      let batchDeleted = 0;
+      let alreadyGone = 0;
+      for (const res of results) {
+        if (res.deleted) batchDeleted++;
+        else if (res.alreadyGone) alreadyGone++;
+      }
+
+      totalDeleted += batchDeleted;
+
+      if (batchDeleted === 0) {
+        if (alreadyGone < snapshot.docs.length) {
+          throw new Error(
+            `[RESONANCE_CLEANUP] Zero progress while ${snapshot.docs.length - alreadyGone} documents remain unprocessed in ${collectionName} for UID=${uid}.`
+          );
+        }
+        const remainingSnap = await db
+          .collection("users")
+          .doc(uid)
+          .collection(collectionName)
+          .limit(1)
+          .get();
+        if (!remainingSnap.empty) {
+          throw new Error(
+            `[RESONANCE_CLEANUP] Zero progress made while documents remain in ${collectionName} for UID=${uid}.`
+          );
+        }
+        break;
+      }
     }
     return totalDeleted;
   } catch (e) {
@@ -2182,9 +2952,219 @@ async function aggregateSafetyConcerns(db: admin.firestore.Firestore, artifactId
 }
 
 /**
+ * Shared transaction-based report creation handler.
+ * Enforces the logical creation guard `report_op_${reportId}_CREATE` atomically across
+ * legacy onReportCreated, replacement onReportWrite, and retries.
+ */
+async function processReportCreation(
+  db: admin.firestore.Firestore,
+  reportId: string,
+  data: any,
+  eventId?: string
+): Promise<null> {
+  const artifactId = data.artifactId;
+  const reporterId = data.reporterId;
+
+  if (!artifactId || !reporterId) {
+    logger.error("[MODERATION] Report missing required fields", { reportId });
+    return null;
+  }
+
+  const creationKey = `report_op_${reportId}_CREATE`;
+  const creationRef = db.collection("idempotency_keys").doc(creationKey);
+  const eventRef = eventId
+    ? db.collection("idempotency_keys").doc(`report_v2_${eventId}`)
+    : null;
+
+  const artifactRef = db.collection("artifacts").doc(artifactId);
+  const markerRef = db
+    .collection("users")
+    .doc(reporterId)
+    .collection("private")
+    .doc("reports")
+    .collection("artifacts")
+    .doc(artifactId);
+  const alertRef = data.reason === "CHILD_SAFETY"
+    ? db.collection("admin_alerts").doc(`report_${reportId}`)
+    : null;
+
+  return await db.runTransaction(async (transaction) => {
+    // 1. Transactional Idempotency Check (Logical creation guard & event key)
+    const creationDoc = await transaction.get(creationRef);
+    if (creationDoc.exists && creationDoc.data()?.status === "SUCCESS") {
+      logger.info(
+        `[MODERATION] Creation already processed for report | ReportID=${reportId}`
+      );
+      return null;
+    }
+
+    if (eventRef) {
+      const eventDoc = await transaction.get(eventRef);
+      if (eventDoc.exists && eventDoc.data()?.status === "SUCCESS") {
+        logger.info(
+          `[MODERATION] Event ${eventId} already processed | ReportID=${reportId}`
+        );
+        return null;
+      }
+    }
+
+    // 2. Read Current Artifact State
+    const artifactDoc = await transaction.get(artifactRef);
+    if (!artifactDoc.exists) {
+      logger.warn(`[MODERATION] Artifact missing | ArtifactID=${artifactId}`);
+      const timestamp = FieldValue.serverTimestamp();
+      transaction.set(creationRef, {
+        status: "SUCCESS",
+        reason: "ARTIFACT_NOT_FOUND",
+        createdAt: timestamp,
+      });
+      if (eventRef) {
+        transaction.set(eventRef, {
+          status: "SUCCESS",
+          reason: "ARTIFACT_NOT_FOUND",
+          createdAt: timestamp,
+        });
+      }
+      return null;
+    }
+
+    // 2.5 Read Admin Alert Doc upfront (MUST occur before any transaction writes)
+    const alertDoc = alertRef ? await transaction.get(alertRef) : null;
+
+    const artifactData = artifactDoc.data()!;
+    const currentReportCount = artifactData.reportCount || 0;
+    const newReportCount = currentReportCount + 1;
+
+    // 3. Prepare Metadata Updates
+    const updates: any = {
+      reportCount: newReportCount,
+      lastUpdated: FieldValue.serverTimestamp(),
+    };
+
+    const newReportedAt = data.createdAt || FieldValue.serverTimestamp();
+    const currentLastReportedAt = artifactData.lastReportedAt;
+
+    const isNewer =
+      !currentLastReportedAt ||
+      (newReportedAt instanceof admin.firestore.Timestamp &&
+        currentLastReportedAt instanceof admin.firestore.Timestamp &&
+        newReportedAt.toMillis() > currentLastReportedAt.toMillis());
+
+    if (isNewer) {
+      updates.lastReportedAt = newReportedAt;
+    }
+
+    if (data.reason === "CHILD_SAFETY") {
+      updates.recommendationState =
+        ModerationConfig.RecommendationState.SUPPRESSED;
+      logger.info(
+        `[MODERATION] CHILD_SAFETY priority suppression | ArtifactID=${artifactId}`
+      );
+    } else if (
+      newReportCount >= ModerationConfig.REPORT_SUPPRESSION_THRESHOLD
+    ) {
+      if (
+        artifactData.recommendationState !==
+        ModerationConfig.RecommendationState.SUPPRESSED
+      ) {
+        updates.recommendationState =
+          ModerationConfig.RecommendationState.SUPPRESSED;
+        logger.info(
+          `[MODERATION] Threshold suppression | ArtifactID=${artifactId} | Count=${newReportCount}`
+        );
+      }
+    }
+
+    // Commit Artifact Update
+    transaction.update(artifactRef, updates);
+
+    // 4. Marker Lifecycle Management
+    transaction.set(markerRef, {
+      artifactId: artifactId,
+      reportedAt: data.createdAt || FieldValue.serverTimestamp(),
+      reason: data.reason,
+    });
+
+    // 5. Moderation Queue Synchronization (Atomic)
+    const queueRef = db.collection("moderation_queue").doc(artifactId);
+    transaction.set(
+      queueRef,
+      {
+        artifactId: artifactId,
+        reportCount: newReportCount,
+        status: ModerationConfig.ModerationStatus.PENDING_REVIEW,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    // 6. Atomic Critical Admin Alert Creation (CHILD_SAFETY)
+    if (alertRef && (!alertDoc || !alertDoc.exists)) {
+      transaction.set(alertRef, {
+        alertId: `report_${reportId}`,
+        reportId: reportId,
+        artifactId: artifactId,
+        reason: "CHILD_SAFETY",
+        severity: "CRITICAL",
+        createdAt: FieldValue.serverTimestamp(),
+        dispatchState: "PENDING",
+        dispatchAttempts: 0,
+        lastAttemptAt: null,
+        acknowledged: false,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+      });
+      logger.info(
+        `[MODERATION] Atomic admin alert created | ReportID=${reportId}`
+      );
+    }
+
+    // 7. Finalize Idempotency Keys (both logical creation guard & event key)
+    const timestamp = FieldValue.serverTimestamp();
+    transaction.set(creationRef, {
+      status: "SUCCESS",
+      reportId: reportId,
+      artifactId: artifactId,
+      delta: 1,
+      createdAt: timestamp,
+    });
+
+    if (eventRef) {
+      transaction.set(eventRef, {
+        status: "SUCCESS",
+        reportId: reportId,
+        artifactId: artifactId,
+        delta: 1,
+        createdAt: timestamp,
+      });
+    }
+
+    logger.info(
+      `[MODERATION] Creation Aggregation Success | ArtifactID=${artifactId} | NewCount=${newReportCount}`
+    );
+    return null;
+  });
+}
+
+/**
+ * Legacy creation trigger for reports/{reportId}.
+ * Participates in the shared logical creation guard report_op_${reportId}_CREATE.
+ */
+export const onReportCreated = functions.firestore
+  .document("reports/{reportId}")
+  .onCreate(async (snapshot, context) => {
+    const reportId = context.params.reportId;
+    const eventId = context.eventId;
+    const db = admin.firestore();
+    const data = snapshot.data();
+
+    if (!data) return null;
+    return await processReportCreation(db, reportId, data, eventId);
+  });
+
+/**
  * Triggered on any write to a report.
- * Ensures the reporter's private suppression marker and artifact aggregates are consistent.
- * Optimized with incremental counters and transactional idempotency to eliminate O(N^2) reads.
+ * Uses processReportCreation for creation events, and handles update/delete events atomically.
  */
 export const onReportWrite = functions.firestore
   .document("reports/{reportId}")
@@ -2193,40 +3173,50 @@ export const onReportWrite = functions.firestore
     const eventId = context.eventId;
     const db = admin.firestore();
 
-    // Deterministic key for idempotency (v2 compatible)
-    const idempotencyKey = `report_v2_${eventId}`;
-    const idempotencyRef = db.collection("idempotency_keys").doc(idempotencyKey);
+    const beforeData = change.before && change.before.exists ? change.before.data() : null;
+    const afterData = change.after && change.after.exists ? change.after.data() : null;
 
-    const beforeData = change.before.data();
-    const afterData = change.after.data();
+    if (!beforeData && afterData) {
+      // Creation Event: Handled via shared processReportCreation
+      return await processReportCreation(db, reportId, afterData, eventId);
+    }
+
     const data = afterData || beforeData;
-
     if (!data) return null;
 
     const artifactId = data.artifactId;
     const reporterId = data.reporterId;
 
     if (!artifactId || !reporterId) {
-      logger.error("[MODERATION] Report missing required fields", {reportId});
+      logger.error("[MODERATION] Report missing required fields", { reportId });
       return null;
     }
 
+    const idempotencyKey = `report_v2_${eventId}`;
+    const idempotencyRef = db.collection("idempotency_keys").doc(idempotencyKey);
+
     const artifactRef = db.collection("artifacts").doc(artifactId);
-    const markerRef = db.collection("users").doc(reporterId)
-      .collection("private").doc("reports")
-      .collection("artifacts").doc(artifactId);
+    const markerRef = db
+      .collection("users")
+      .doc(reporterId)
+      .collection("private")
+      .doc("reports")
+      .collection("artifacts")
+      .doc(artifactId);
+    const alertRef = (afterData && afterData.reason === "CHILD_SAFETY")
+      ? db.collection("admin_alerts").doc(`report_${reportId}`)
+      : null;
 
     return await db.runTransaction(async (transaction) => {
-      // 1. Transactional Idempotency Check
+      // 1. Transactional Idempotency Check for UPDATE / DELETE
       const idempotencyDoc = await transaction.get(idempotencyRef);
       if (idempotencyDoc.exists && idempotencyDoc.data()?.status === "SUCCESS") {
         logger.info(`[MODERATION] Already processed event ${eventId} | ReportId=${reportId}`);
         return null;
       }
 
-      // 2. State Determination
-      // CREATE: +1, DELETE: -1, UPDATE: 0
-      const delta = (!beforeData && afterData) ? 1 : (beforeData && !afterData) ? -1 : 0;
+      // 2. State Determination (UPDATE: 0, DELETE: -1)
+      const delta = (beforeData && !afterData) ? -1 : 0;
 
       // 3. Read Current Artifact State
       const artifactDoc = await transaction.get(artifactRef);
@@ -2239,6 +3229,9 @@ export const onReportWrite = functions.firestore
         });
         return null;
       }
+
+      // 3.5 Read Admin Alert Doc upfront (MUST occur before any transaction writes)
+      const alertDoc = alertRef ? await transaction.get(alertRef) : null;
 
       const artifactData = artifactDoc.data()!;
       const currentReportCount = artifactData.reportCount || 0;
@@ -2255,7 +3248,6 @@ export const onReportWrite = functions.firestore
         const newReportedAt = afterData.createdAt || FieldValue.serverTimestamp();
         const currentLastReportedAt = artifactData.lastReportedAt;
 
-        // Note: Firestore Timestamp comparison
         const isNewer = !currentLastReportedAt || (
           newReportedAt instanceof admin.firestore.Timestamp &&
           currentLastReportedAt instanceof admin.firestore.Timestamp &&
@@ -2271,7 +3263,6 @@ export const onReportWrite = functions.firestore
           updates.recommendationState = ModerationConfig.RecommendationState.SUPPRESSED;
           logger.info(`[MODERATION] CHILD_SAFETY priority suppression | ArtifactID=${artifactId}`);
         } else if (newReportCount >= ModerationConfig.REPORT_SUPPRESSION_THRESHOLD) {
-          // Threshold triggered suppression
           if (artifactData.recommendationState !== ModerationConfig.RecommendationState.SUPPRESSED) {
             updates.recommendationState = ModerationConfig.RecommendationState.SUPPRESSED;
             logger.info(`[MODERATION] Threshold suppression | ArtifactID=${artifactId} | Count=${newReportCount}`);
@@ -2305,26 +3296,22 @@ export const onReportWrite = functions.firestore
       }
 
       // 7.5. Atomic Critical Admin Alert Creation (CHILD_SAFETY)
-      if (afterData && afterData.reason === "CHILD_SAFETY") {
-        const alertRef = db.collection("admin_alerts").doc(`report_${reportId}`);
-        const alertDoc = await transaction.get(alertRef);
-        if (!alertDoc.exists) {
-          transaction.set(alertRef, {
-            alertId: `report_${reportId}`,
-            reportId: reportId,
-            artifactId: artifactId,
-            reason: "CHILD_SAFETY",
-            severity: "CRITICAL",
-            createdAt: FieldValue.serverTimestamp(),
-            dispatchState: "PENDING",
-            dispatchAttempts: 0,
-            lastAttemptAt: null,
-            acknowledged: false,
-            acknowledgedBy: null,
-            acknowledgedAt: null,
-          });
-          logger.info(`[MODERATION] Atomic admin alert created | ReportID=${reportId}`);
-        }
+      if (alertRef && (!alertDoc || !alertDoc.exists)) {
+        transaction.set(alertRef, {
+          alertId: `report_${reportId}`,
+          reportId: reportId,
+          artifactId: artifactId,
+          reason: "CHILD_SAFETY",
+          severity: "CRITICAL",
+          createdAt: FieldValue.serverTimestamp(),
+          dispatchState: "PENDING",
+          dispatchAttempts: 0,
+          lastAttemptAt: null,
+          acknowledged: false,
+          acknowledgedBy: null,
+          acknowledgedAt: null,
+        });
+        logger.info(`[MODERATION] Atomic admin alert created | ReportID=${reportId}`);
       }
 
       // 8. Finalize Idempotency
@@ -2439,6 +3426,10 @@ export async function processCommentIntentTx(
     // 1. TRANSACTION READS (MUST ALL BE COMPLETED BEFORE ANY WRITE!)
     // -----------------------------------------------------------------
 
+    // Read 0: Commenter Tombstone Document
+    const commenterTombstoneRef = db.collection("deleted_users").doc(uid);
+    const commenterTombstoneSnap = await transaction.get(commenterTombstoneRef);
+
     // Read 1: Intent Document
     const intentSnap = await transaction.get(intentRef);
     if (!intentSnap.exists) {
@@ -2526,12 +3517,23 @@ export async function processCommentIntentTx(
     // 2. AUTHORIZATION & ARTIFACT VALIDATION (Before Rate Limiter)
     // -----------------------------------------------------------------
 
-    // Check A: Artifact Existence
-    if (!artifactSnap.exists || !artifactData) {
-      logger.warn(`[COMMENT_INTENT] Artifact missing (${artifactId}) -> REJECTED_NOT_FOUND | UID=${uid}`);
+    // Check 0: Account Status (Tombstone check)
+    if (commenterTombstoneSnap.exists) {
+      logger.warn(`[COMMENT_INTENT] Commenter account deleted or pending deletion (${uid}) -> REJECTED_UNAUTHORIZED`);
+      transaction.update(intentRef, {
+        status: "REJECTED_UNAUTHORIZED",
+        rejectionReason: "User account deleted or deletion in progress",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return;
+    }
+
+    // Check A: Artifact Existence and Active Status
+    if (!artifactSnap.exists || !artifactData || artifactData.status === "DELETED") {
+      logger.warn(`[COMMENT_INTENT] Artifact missing or deleted (${artifactId}) -> REJECTED_NOT_FOUND | UID=${uid}`);
       transaction.update(intentRef, {
         status: "REJECTED_NOT_FOUND",
-        rejectionReason: "Artifact does not exist",
+        rejectionReason: artifactData?.status === "DELETED" ? "Artifact has been deleted" : "Artifact does not exist",
         updatedAt: FieldValue.serverTimestamp(),
       });
       return;
@@ -3040,7 +4042,8 @@ export const sweepExpiredNotificationLeases = functions.pubsub
  * Allows an authorized Admin to retrieve the Creator's email and a temporary audio link
  * for an artifact that is under Legal Hold and confirmed as a Child Safety violation.
  */
-export const revealModerationEvidence = functions.https.onCall(async (data: any, context: functions.https.CallableContext) => {
+export const revealModerationEvidence = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data: any, context: functions.https.CallableContext) => {
+  assertAppCheck(context);
   // 1. Authentication & Admin Authorization
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
@@ -3243,7 +4246,8 @@ export const aggregateCommunityAtmosphere = functions.pubsub
  * Authoritatively heals the moderation counts for an artifact by re-scanning the reports collection.
  * Use this to recover from race conditions or logic errors in the incremental counter.
  */
-export const healArtifactModeration = functions.https.onCall(async (data: any, context: functions.https.CallableContext) => {
+export const healArtifactModeration = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data: any, context: functions.https.CallableContext) => {
+  assertAppCheck(context);
   if (!context.auth) {
     throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
   }
@@ -3340,7 +4344,8 @@ export async function checkPublishingEnabled(db: admin.firestore.Firestore): Pro
  * Authoritatively reserves an Episode Number for a draft prior to microphone recording.
  * Uses the exact same reservation document structure and sequence counter as preparePublish.
  */
-export const reserveEpisode = functions.https.onCall(async (data, context) => {
+export const reserveEpisode = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data, context) => {
+  assertAppCheck(context);
   await assertActiveSession(context);
   const uid = context.auth!.uid;
 
@@ -3351,6 +4356,12 @@ export const reserveEpisode = functions.https.onCall(async (data, context) => {
   const cleanDraftId = draftId.trim();
 
   const db = admin.firestore();
+
+  const isDraining = await isAccountDrainingOrDeleted(db, uid);
+  if (isDraining) {
+    logger.warn(`[RESERVE_EPISODE] Blocked reserveEpisode for draft ${cleanDraftId} under user ${uid} because account is in DRAINING state.`);
+    throw new functions.https.HttpsError("failed-precondition", "Account deletion in progress. Episode reservation is blocked.");
+  }
 
   const publishingEnabled = await checkPublishingEnabled(db);
   if (!publishingEnabled) {
@@ -3367,6 +4378,34 @@ export const reserveEpisode = functions.https.onCall(async (data, context) => {
     const identityResetVersion = userData.identityMetadata?.identityResetVersion || 0;
 
     return await db.runTransaction(async (transaction) => {
+      // Transaction-level Tombstone Check: Abort if user account is deleted or pending deletion
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const tombstoneSnap = await transaction.get(tombstoneRef);
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "User account deleted or deletion in progress."
+        );
+      }
+
+      // Transaction-level Active Session Check: Validate against live settings to block concurrent session transfers
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const settingsSnap = await transaction.get(settingsRef);
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Active session settings document not found."
+        );
+      }
+      const activeSessionId = settingsSnap.data()?.activeSessionId;
+      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+      if (!activeSessionId || activeSessionId !== tokenActiveSessionId) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Session revoked or active session mismatch."
+        );
+      }
+
       const reservationRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
       const sequenceRef = db.doc(`users/${uid}/private/sequence`);
 
@@ -3376,9 +4415,31 @@ export const reserveEpisode = functions.https.onCall(async (data, context) => {
       let episodeNumber: number;
 
       if (reservationDocData && typeof reservationDocData.episodeNumber === "number") {
+        if (reservationDocData.status === "PUBLISHED") {
+          throw new functions.https.HttpsError(
+            "failed-precondition",
+            "Publication reservation is already published."
+          );
+        }
         episodeNumber = reservationDocData.episodeNumber;
+        if (tokenActiveSessionId) {
+          transaction.set(reservationRef, {
+            activeSessionId: tokenActiveSessionId,
+            status: "RESERVED",
+            updatedAt: FieldValue.serverTimestamp(),
+          }, { merge: true });
+        }
         logger.info(`[RESERVE_EPISODE] Reservation re-used for draft ${cleanDraftId} under user ${uid}, episode ${episodeNumber}`);
       } else {
+        const activeResQuery = db.collection(`users/${uid}/private/published_artifacts/artifacts`).where("status", "==", "RESERVED");
+        const activeResSnap = await transaction.get(activeResQuery);
+        if (activeResSnap.docs.length >= 50) {
+          throw new functions.https.HttpsError(
+            "resource-exhausted",
+            "Maximum active reservations limit reached (50). Please publish or cancel existing drafts."
+          );
+        }
+
         const sequenceDoc = await transaction.get(sequenceRef);
         const sequenceData = sequenceDoc.exists ? sequenceDoc.data() : null;
         const lastEpisodeNumber = (sequenceData && typeof sequenceData.lastEpisodeNumber === "number") ? sequenceData.lastEpisodeNumber : 0;
@@ -3390,9 +4451,12 @@ export const reserveEpisode = functions.https.onCall(async (data, context) => {
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
 
-        const reservationData = {
+        const reservationData: any = {
           draftId: cleanDraftId,
+          ownerUid: uid,
           episodeNumber: episodeNumber,
+          activeSessionId: tokenActiveSessionId,
+          status: "RESERVED",
           allocatedAt: FieldValue.serverTimestamp(),
           createdAt: reservationDocData && reservationDocData.createdAt ? reservationDocData.createdAt : FieldValue.serverTimestamp(),
           identityResetVersion: identityResetVersion,
@@ -3479,19 +4543,44 @@ export function computeTranscriptDigest(transcript: string | any[]): string {
 
 /**
  * Authoritatively creates a private publication reservation document under
+/**
+ * Authoritatively creates a private publication reservation document under
+ * /users/{uid}/private/draft_reservations/{draftId} and
  * /users/{uid}/private/published_artifacts/artifacts/{draftId}
- * before audio storage upload to satisfy storage.rules isArtifactOwner() check.
- * Binds approved title, emotions, and metadata digest to prevent post-approval mutation.
+ * before audio storage upload. Binds approved title, emotions, and metadata digest.
  */
-export const preparePublish = functions.https.onCall(async (data, context) => {
-  await assertActiveSession(context);
-  const uid = context.auth!.uid;
+export const preparePublish = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data, context) => {
+  const verifiedSig = await verifyTier3DeviceSignature(
+    context,
+    "PREPARE_PUBLISH",
+    "preparePublish",
+    data?.signature,
+    data?.signatureMetadata,
+    data
+  );
+  const uid = verifiedSig.uid;
+  const verifiedDeviceKeyId = verifiedSig.deviceKeyId;
+  const verifiedNonce = verifiedSig.nonce;
 
   const draftId = data?.draftId;
   if (!draftId || typeof draftId !== "string" || draftId.trim().length === 0) {
     throw new functions.https.HttpsError("invalid-argument", "Valid draftId is required.");
   }
   const cleanDraftId = draftId.trim();
+
+  const db = admin.firestore();
+
+  const isDraining = await isAccountDrainingOrDeleted(db, uid);
+  const draftRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
+  const draftSnap = await draftRef.get();
+
+  if (isDraining) {
+    if (!draftSnap.exists || draftSnap.data()?.status !== "RESERVED" || draftSnap.data()?.uid !== uid) {
+      logger.warn(`[PREPARE_PUBLISH] Blocked preparePublish for unadmitted draft ${cleanDraftId} under user ${uid} because account is in DRAINING state.`);
+      throw new functions.https.HttpsError("failed-precondition", "Account deletion in progress. New publishing requests are blocked.");
+    }
+    logger.info(`[PREPARE_PUBLISH] Allowing preparePublish for previously admitted draft ${cleanDraftId} under draining user ${uid}.`);
+  }
 
   // Validate title and emotions if provided
   let cleanTitle = typeof data?.title === "string" ? data.title.trim() : "";
@@ -3535,8 +4624,6 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
     metadataDigest = computeMetadataDigest(cleanTitle, cleanEmotions);
   }
 
-  const db = admin.firestore();
-
   const publishingEnabled = await checkPublishingEnabled(db);
   if (!publishingEnabled) {
     logger.warn(`[PREPARE_PUBLISH] Blocked preparePublish for draft ${cleanDraftId} under user ${uid} because publishing is paused.`);
@@ -3552,20 +4639,110 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
     const identityResetVersion = userData.identityMetadata?.identityResetVersion || 0;
 
     return await db.runTransaction(async (transaction) => {
-      const reservationRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
+      const nonceRef = verifiedNonce ? db.doc(`users/${uid}/nonces/${verifiedNonce}`) : null;
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const reservationRefPrimary = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
+      const reservationRefLegacy = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
       const sequenceRef = db.doc(`users/${uid}/private/sequence`);
+      const activeResQuery = db.collection(`users/${uid}/private/published_artifacts/artifacts`).where("status", "==", "RESERVED");
 
-      const reservationDoc = await transaction.get(reservationRef);
-      const reservationDocData = reservationDoc.exists ? reservationDoc.data() : null;
+      // READS FIRST
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
+      const tombstoneSnap = await transaction.get(tombstoneRef);
+      const settingsSnap = await transaction.get(settingsRef);
+      const reservationDocPrimary = await transaction.get(reservationRefPrimary);
+      const reservationDocLegacy = await transaction.get(reservationRefLegacy);
+      const activeResSnap = await transaction.get(activeResQuery);
+      const sequenceDoc = await transaction.get(sequenceRef);
+
+      // Nonce Replay Check
+      if (nonceSnap && nonceSnap.exists) {
+        throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
+      }
+
+      // Transaction-level Tombstone Check
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "User account deleted or deletion in progress."
+        );
+      }
+
+      // Transaction-level Active Session Check
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Active session settings document not found."
+        );
+      }
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Session revoked or active session mismatch."
+        );
+      }
+
+      // Recovery Freeze Check inside transaction
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      const activeDeviceKeyId = settingsData.activeDeviceKeyId;
+      if (
+        !activeDeviceKeyId ||
+        typeof activeDeviceKeyId !== "string" ||
+        activeDeviceKeyId.trim().length === 0 ||
+        !verifiedDeviceKeyId ||
+        verifiedDeviceKeyId !== activeDeviceKeyId
+      ) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Device key missing, revoked, or device key mismatch."
+        );
+      }
+
+      // WRITES AFTER ALL READS
+      if (nonceRef) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "PREPARE_PUBLISH",
+          draftId: cleanDraftId,
+        });
+      }
+
+      const reservationDocData = reservationDocPrimary.exists ? reservationDocPrimary.data() : (reservationDocLegacy.exists ? reservationDocLegacy.data() : null);
 
       let episodeNumber: number;
 
       if (reservationDocData && typeof reservationDocData.episodeNumber === "number") {
+        if (reservationDocData.status === "PUBLISHED") {
+          throw new functions.https.HttpsError(
+            "failed-precondition",
+            "Publication reservation is already published."
+          );
+        }
         episodeNumber = reservationDocData.episodeNumber;
         logger.info(`[PREPARE_PUBLISH] Reservation re-used for draft ${cleanDraftId} under user ${uid}, episode ${episodeNumber}`);
 
-        // IMMUTABILITY ENFORCEMENT (Defect D3):
-        // If reservation already has an approved metadata snapshot, reject any conflicting metadata
+        const updateData: any = {
+          activeSessionId,
+          status: "RESERVED",
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+
         if (reservationDocData.metadataDigest) {
           if (cleanTitle.length > 0 && cleanTitle !== reservationDocData.approvedTitle) {
             throw new functions.https.HttpsError(
@@ -3598,20 +4775,27 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
               "Publication reservation already exists with different approved transcript digest."
             );
           }
-          // Idempotent retry: Do not mutate existing approved reservation
         } else {
           if (cleanTitle.length > 0 && cleanEmotions.length > 0 && metadataDigest) {
-            transaction.set(reservationRef, {
-              approvedTitle: cleanTitle,
-              approvedEmotions: cleanEmotions,
-              metadataDigest: metadataDigest,
-              ...(cleanTranscriptDigest ? { transcriptDigest: cleanTranscriptDigest } : {}),
-              updatedAt: FieldValue.serverTimestamp(),
-            }, { merge: true });
+            updateData.approvedTitle = cleanTitle;
+            updateData.approvedEmotions = cleanEmotions;
+            updateData.metadataDigest = metadataDigest;
+            if (cleanTranscriptDigest) {
+              updateData.transcriptDigest = cleanTranscriptDigest;
+            }
           }
         }
+
+        transaction.set(reservationRefPrimary, updateData, { merge: true });
+        transaction.set(reservationRefLegacy, updateData, { merge: true });
       } else {
-        const sequenceDoc = await transaction.get(sequenceRef);
+        if (activeResSnap.docs.length >= 50) {
+          throw new functions.https.HttpsError(
+            "resource-exhausted",
+            "Maximum active reservations limit reached (50). Please publish or cancel existing drafts."
+          );
+        }
+
         const sequenceData = sequenceDoc.exists ? sequenceDoc.data() : null;
         const lastEpisodeNumber = (sequenceData && typeof sequenceData.lastEpisodeNumber === "number") ? sequenceData.lastEpisodeNumber : 0;
 
@@ -3622,11 +4806,17 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
           updatedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
 
+        const expiresAtMillis = Date.now() + 24 * 60 * 60 * 1000;
         const reservationData: any = {
           draftId: cleanDraftId,
+          ownerUid: uid,
+          uid: uid,
           episodeNumber: episodeNumber,
+          activeSessionId: activeSessionId,
+          status: "RESERVED",
           allocatedAt: FieldValue.serverTimestamp(),
-          createdAt: reservationDocData && reservationDocData.createdAt ? reservationDocData.createdAt : FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp(),
+          expiresAt: Timestamp.fromMillis(expiresAtMillis),
           identityResetVersion: identityResetVersion,
         };
 
@@ -3639,7 +4829,8 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
           }
         }
 
-        transaction.set(reservationRef, reservationData, { merge: true });
+        transaction.set(reservationRefPrimary, reservationData, { merge: true });
+        transaction.set(reservationRefLegacy, reservationData, { merge: true });
         logger.info(`[PREPARE_PUBLISH] Reservation & Episode ${episodeNumber} allocated for draft ${cleanDraftId} under user ${uid}`);
       }
 
@@ -3650,8 +4841,8 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
       };
     });
   } catch (error) {
-    if (error instanceof functions.https.HttpsError) {
-      throw error;
+    if (isHttpsError(error)) {
+      throw toHttpsError(error);
     }
     logger.error(`[PREPARE_PUBLISH] Error for draft ${cleanDraftId}:`, error);
     throw new functions.https.HttpsError("internal", "An error occurred during publication preparation.");
@@ -3659,13 +4850,26 @@ export const preparePublish = functions.https.onCall(async (data, context) => {
 });
 
 /**
- * Authoritatively validates Storage upload and creates the public Artifact document
- * under /artifacts/{draftId} in an atomic transaction.
- * Includes platform-authoritative userId for ownership authorization.
+ * Recoverable 2-Phase Publication Saga (finalizePublish).
+ * Phase 1: Preflight verification outside transaction
+ * Phase 2: Transaction 1 — Lock & Promotion Intent (RESERVED -> PROMOTING)
+ * Phase 3: External GCS Promotion with generation match preconditions
+ * Phase 4: Transaction 2 — Publication Commit (PROMOTING -> PUBLISHED + public Artifact doc)
+ * Phase 5: Compensation / Cleanup on failure
  */
-export const finalizePublish = functions.https.onCall(async (data, context) => {
-  await assertActiveSession(context);
-  const uid = context.auth!.uid;
+export const finalizePublish = functions.runWith({ enforceAppCheck: true }).https.onCall(async (data, context) => {
+  const verifiedSig = await verifyTier3DeviceSignature(
+    context,
+    "FINALIZE_PUBLISH",
+    "finalizePublish",
+    data?.signature,
+    data?.signatureMetadata,
+    data,
+    { allowUnsigned: true }
+  );
+  const uid = verifiedSig.uid;
+  const verifiedDeviceKeyId = verifiedSig.deviceKeyId;
+  const verifiedNonce = verifiedSig.nonce;
 
   const draftId = data?.draftId;
   if (!draftId || typeof draftId !== "string" || draftId.trim().length === 0) {
@@ -3738,268 +4942,546 @@ export const finalizePublish = functions.https.onCall(async (data, context) => {
       .map((v: any) => (typeof v === "number" && !isNaN(v) ? Math.max(0, Math.min(1, v)) : 0));
   }
 
+  let chapters: Array<{ title: string; startTimeMs: number; promptId?: string }> = [];
+  if (Array.isArray(data?.chapters)) {
+    chapters = data.chapters
+      .filter((c: any) => c && typeof c === "object" && typeof c.title === "string" && c.title.trim().length > 0)
+      .map((c: any) => {
+        const item: { title: string; startTimeMs: number; promptId?: string } = {
+          title: c.title.trim().substring(0, 200),
+          startTimeMs: typeof c.startTimeMs === "number" && c.startTimeMs >= 0 ? Math.floor(c.startTimeMs) : 0,
+        };
+        if (typeof c.promptId === "string" && c.promptId.trim().length > 0) {
+          item.promptId = c.promptId.trim();
+        }
+        return item;
+      });
+  }
+
   const db = admin.firestore();
 
-  // Gate check: publishing must be explicitly enabled to publish a new or non-active artifact
+  // Idempotency check for ACTIVE artifact
+  const artifactRef = db.doc(`artifacts/${cleanDraftId}`);
+  const artifactDocPre = await artifactRef.get();
+  if (artifactDocPre.exists && artifactDocPre.data()?.status === "ACTIVE") {
+    const primaryResRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
+    const legacyResRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
+    const [pSnap, lSnap] = await Promise.all([primaryResRef.get(), legacyResRef.get()]);
+    if (!pSnap.exists && !lSnap.exists && artifactDocPre.data()?.userId !== uid) {
+      throw new functions.https.HttpsError("permission-denied", "No publication reservation found for this user.");
+    }
+    return { status: "SUCCESS", artifactId: cleanDraftId };
+  }
+
+  // Publishing Enabled Gate
   const publishingEnabled = await checkPublishingEnabled(db);
   if (!publishingEnabled) {
-    // Check if this is an idempotent retry for an artifact that was already finalized and active prior to the pause
-    const artifactRef = db.doc(`artifacts/${cleanDraftId}`);
-    const artifactDoc = await artifactRef.get();
-    if (artifactDoc.exists && artifactDoc.data()?.status === "ACTIVE") {
-      const reservationRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
-      const reservationDoc = await reservationRef.get();
-      if (reservationDoc.exists) {
-        logger.info(`[FINALIZE_PUBLISH] Artifact ${cleanDraftId} is already ACTIVE for caller ${uid} (during publishing pause). Idempotent return.`);
-        return { status: "SUCCESS", artifactId: cleanDraftId };
-      }
-    }
-
     logger.warn(`[FINALIZE_PUBLISH] Blocked finalizePublish for draft ${cleanDraftId} under user ${uid} because publishing is paused.`);
     throw new functions.https.HttpsError("unavailable", "Publishing is currently paused.");
   }
+
   const { bucket, bucketName } = resolveStorageBucket();
 
+  // Phase 1: Preflight Storage & Reservation Inspection (Outside Tx)
+  const destPath = `artifacts/${cleanDraftId}.m4a`;
+  let stagingPath = `staging/${uid}/${cleanDraftId}/audio.aac`;
+  let audioFile = bucket.file(stagingPath);
+  let [audioExists] = await audioFile.exists();
+
+  if (!audioExists) {
+    stagingPath = destPath;
+    audioFile = bucket.file(stagingPath);
+    [audioExists] = await audioFile.exists();
+  }
+
+  if (!audioExists) {
+    throw new functions.https.HttpsError("not-found", "Audio object missing from Storage.");
+  }
+
+  const [audioMetadata] = await audioFile.getMetadata();
+  const fileSize = parseInt(audioMetadata.size as string, 10) || 0;
+  if (fileSize <= 0) {
+    throw new functions.https.HttpsError("invalid-argument", "Audio object in Storage is empty.");
+  }
+  if (fileSize > 50 * 1024 * 1024) {
+    throw new functions.https.HttpsError("invalid-argument", "Audio object exceeds 50MB size ceiling.");
+  }
+
+  const stagingSourceGeneration = String(audioMetadata.generation || "0");
+
+  const primaryResRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${cleanDraftId}`);
+  const legacyResRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
+
+  const [primaryResSnap, legacyResSnap] = await Promise.all([
+    primaryResRef.get(),
+    legacyResRef.get(),
+  ]);
+  const resSnap = primaryResSnap.exists ? primaryResSnap : legacyResSnap;
+
+  if (!resSnap.exists) {
+    throw new functions.https.HttpsError("permission-denied", "No publication reservation found for this user.");
+  }
+
+  const preReservationData = resSnap.data() || {};
+  if (preReservationData.status === "PUBLISHED") {
+    return { status: "SUCCESS", artifactId: cleanDraftId };
+  }
+  if (preReservationData.status === "EXPIRED" || preReservationData.status === "PROMOTION_ABORTED") {
+    throw new functions.https.HttpsError("failed-precondition", "Reservation is expired or aborted.");
+  }
+  if (preReservationData.expiresAt) {
+    const expMs = typeof preReservationData.expiresAt.toMillis === "function"
+      ? preReservationData.expiresAt.toMillis()
+      : Number(preReservationData.expiresAt);
+    if (expMs > 0 && Date.now() > expMs) {
+      throw new functions.https.HttpsError("failed-precondition", "Publication reservation has expired.");
+    }
+  }
+
+  // Verify Approved Snapshot & Transcript in Preflight (Before Tx 1)
+  const approvedTitle = preReservationData.approvedTitle;
+  const approvedEmotions = preReservationData.approvedEmotions;
+  const expectedDigest = preReservationData.metadataDigest;
+
+  const isModernReservation = Boolean(
+    expectedDigest || approvedTitle !== undefined || approvedEmotions !== undefined || preReservationData.transcriptDigest !== undefined
+  );
+
+  if (isModernReservation) {
+    if (!expectedDigest || typeof approvedTitle !== "string" || !Array.isArray(approvedEmotions)) {
+      throw new functions.https.HttpsError("failed-precondition", "Publication reservation missing approved metadata snapshot or is stale.");
+    }
+    const computedFinalizeDigest = computeMetadataDigest(title, emotions);
+    if (computedFinalizeDigest !== expectedDigest) {
+      if (title.trim() !== approvedTitle.trim()) {
+        throw new functions.https.HttpsError("failed-precondition", "Publication title does not match approved reservation snapshot.");
+      }
+      throw new functions.https.HttpsError("failed-precondition", "Publication emotions do not match approved reservation snapshot.");
+    }
+    if (primaryEmotion !== approvedEmotions[0]) {
+      throw new functions.https.HttpsError("failed-precondition", "Publication primary emotion does not match approved reservation snapshot.");
+    }
+  }
+
+  // Inspect Transcript in Storage
+  let serverTranscriptUrl: string | null = null;
+  const transcriptPath = `transcripts/${cleanDraftId}.json`;
+  const transcriptFile = bucket.file(transcriptPath);
+  const [transcriptExists] = await transcriptFile.exists();
+
+  const expectedTranscriptDigest = typeof preReservationData.transcriptDigest === "string" && preReservationData.transcriptDigest.trim().length > 0
+    ? preReservationData.transcriptDigest.trim()
+    : null;
+
+  if (expectedTranscriptDigest) {
+    if (!transcriptExists) {
+      throw new functions.https.HttpsError("failed-precondition", "Approved transcript missing from Storage.");
+    }
+    const [tMetadata] = await transcriptFile.getMetadata();
+    const tSize = parseInt(tMetadata.size as string, 10) || 0;
+    if (tSize <= 0 || tSize > 5 * 1024 * 1024) {
+      throw new functions.https.HttpsError("invalid-argument", "Transcript object exceeds 5MB size limit.");
+    }
+
+    let rawText = "";
+    try {
+      const [tBuffer] = await transcriptFile.download();
+      rawText = tBuffer.toString("utf8");
+    } catch (err: any) {
+      throw new functions.https.HttpsError("internal", "Failed to retrieve transcript from Storage.");
+    }
+
+    let parsedSegments: any;
+    try {
+      parsedSegments = JSON.parse(rawText);
+    } catch (err) {
+      throw new functions.https.HttpsError("invalid-argument", "Malformed transcript JSON in Storage.");
+    }
+
+    if (!Array.isArray(parsedSegments)) {
+      throw new functions.https.HttpsError("invalid-argument", "Transcript content must be an array of segments.");
+    }
+
+    for (const seg of parsedSegments) {
+      if (!seg || typeof seg !== "object" || typeof seg.text !== "string") {
+        throw new functions.https.HttpsError("invalid-argument", "Malformed segment in transcript JSON.");
+      }
+    }
+
+    const calculatedTranscriptDigest = computeTranscriptDigest(parsedSegments);
+    if (calculatedTranscriptDigest !== expectedTranscriptDigest) {
+      throw new functions.https.HttpsError("failed-precondition", "Transcript digest does not match approved reservation snapshot.");
+    }
+
+    const tDownloadToken = tMetadata.metadata?.firebaseStorageDownloadTokens;
+    const encodedTranscriptPath = encodeURIComponent(transcriptPath);
+    serverTranscriptUrl = tDownloadToken ?
+      `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedTranscriptPath}?alt=media&token=${tDownloadToken}` :
+      `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedTranscriptPath}?alt=media`;
+  } else {
+    if (transcriptExists) {
+      throw new functions.https.HttpsError("failed-precondition", "Unapproved transcript uploaded to Storage.");
+    }
+    serverTranscriptUrl = null;
+  }
+
+  // Phase 2: Transaction 1 — Lock & Promotion Intent (Inside Firestore Tx)
   try {
-    const audioPath = `artifacts/${cleanDraftId}.m4a`;
-    const audioFile = bucket.file(audioPath);
-    const [audioExists] = await audioFile.exists();
-    if (!audioExists) {
-      throw new functions.https.HttpsError("not-found", "Audio object missing from Storage.");
-    }
-    const [metadata] = await audioFile.getMetadata();
-    const fileSize = parseInt(metadata.size as string, 10) || 0;
-    if (fileSize <= 0) {
-      throw new functions.https.HttpsError("invalid-argument", "Audio object in Storage is empty.");
-    }
+    await db.runTransaction(async (transaction) => {
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
+      const nonceRef = verifiedNonce ? db.doc(`users/${uid}/nonces/${verifiedNonce}`) : null;
 
-    // Server-Authoritative Download URL Derivation for Audio
-    const encodedAudioPath = encodeURIComponent(audioPath);
-    const audioDownloadToken = metadata.metadata?.firebaseStorageDownloadTokens;
-    const serverAudioUrl = audioDownloadToken ?
-      `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedAudioPath}?alt=media&token=${audioDownloadToken}` :
-      `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedAudioPath}?alt=media`;
+      // READS FIRST
+      const tombstoneSnap = await transaction.get(tombstoneRef);
+      const settingsSnap = await transaction.get(settingsRef);
+      const nonceSnap = nonceRef ? await transaction.get(nonceRef) : null;
+      const resDocPrimary = await transaction.get(primaryResRef);
+      const resDocLegacy = await transaction.get(legacyResRef);
 
-    const reservationRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${cleanDraftId}`);
-    const reservationSnap = await reservationRef.get();
-    if (!reservationSnap.exists) {
-      throw new functions.https.HttpsError("permission-denied", "No publication reservation found for this user.");
-    }
-    const preReservationData = reservationSnap.data() || {};
-
-    // Server-Authoritative Download URL Derivation and Integrity Verification for Transcript (Priority 3 & Defect D1)
-    let serverTranscriptUrl: string | null = null;
-    const transcriptPath = `transcripts/${cleanDraftId}.json`;
-    const transcriptFile = bucket.file(transcriptPath);
-    const [transcriptExists] = await transcriptFile.exists();
-
-    const expectedTranscriptDigest = typeof preReservationData.transcriptDigest === "string" && preReservationData.transcriptDigest.trim().length > 0
-      ? preReservationData.transcriptDigest.trim()
-      : null;
-
-    if (expectedTranscriptDigest) {
-      if (!transcriptExists) {
-        throw new functions.https.HttpsError("failed-precondition", "Approved transcript missing from Storage.");
-      }
-      const [tMetadata] = await transcriptFile.getMetadata();
-      const tSize = parseInt(tMetadata.size as string, 10) || 0;
-      if (tSize <= 0) {
-        throw new functions.https.HttpsError("invalid-argument", "Transcript object in Storage is empty.");
-      }
-      if (tSize > 5 * 1024 * 1024) {
-        throw new functions.https.HttpsError("invalid-argument", "Transcript object exceeds 5MB size limit.");
+      // Tombstone Check
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
       }
 
-      let rawText = "";
-      try {
-        const [tBuffer] = await transcriptFile.download();
-        rawText = tBuffer.toString("utf8");
-      } catch (err: any) {
-        logger.error(`[FINALIZE_PUBLISH] Error downloading transcript for draft ${cleanDraftId}:`, err);
-        throw new functions.https.HttpsError("internal", "Failed to retrieve transcript from Storage.");
+      // Active Session Check
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
       }
 
-      let parsedSegments: any;
-      try {
-        parsedSegments = JSON.parse(rawText);
-      } catch (err) {
-        throw new functions.https.HttpsError("invalid-argument", "Malformed transcript JSON in Storage.");
-      }
-
-      if (!Array.isArray(parsedSegments)) {
-        throw new functions.https.HttpsError("invalid-argument", "Transcript content must be an array of segments.");
-      }
-
-      for (const seg of parsedSegments) {
-        if (!seg || typeof seg !== "object" || typeof seg.text !== "string") {
-          throw new functions.https.HttpsError("invalid-argument", "Malformed segment in transcript JSON.");
+      // Recovery Freeze Check inside Tx 1
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
         }
       }
 
-      const calculatedTranscriptDigest = computeTranscriptDigest(parsedSegments);
-      if (calculatedTranscriptDigest !== expectedTranscriptDigest) {
-        logger.warn(`[FINALIZE_PUBLISH] Transcript digest mismatch for draft ${cleanDraftId}: expected=${expectedTranscriptDigest}, calculated=${calculatedTranscriptDigest}`);
-        throw new functions.https.HttpsError("failed-precondition", "Transcript digest does not match approved reservation snapshot.");
-      }
-
-      const tDownloadToken = tMetadata.metadata?.firebaseStorageDownloadTokens;
-      const encodedTranscriptPath = encodeURIComponent(transcriptPath);
-      serverTranscriptUrl = tDownloadToken ?
-        `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedTranscriptPath}?alt=media&token=${tDownloadToken}` :
-        `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedTranscriptPath}?alt=media`;
-    } else {
-      if (transcriptExists) {
-        throw new functions.https.HttpsError("failed-precondition", "Unapproved transcript uploaded to Storage.");
-      }
-      serverTranscriptUrl = null;
-    }
-
-    return await db.runTransaction(async (transaction) => {
-      const reservationDoc = await transaction.get(reservationRef);
-      if (!reservationDoc.exists) {
-        throw new functions.https.HttpsError("permission-denied", "No publication reservation found for this user.");
-      }
-      const reservationData = reservationDoc.data() || {};
-      const episodeNumber = reservationData.episodeNumber;
+      const activeDeviceKeyId = settingsData.activeDeviceKeyId;
       if (
-        typeof episodeNumber !== "number" ||
-        isNaN(episodeNumber) ||
-        !Number.isFinite(episodeNumber) ||
-        !Number.isInteger(episodeNumber) ||
-        episodeNumber <= 0
+        !activeDeviceKeyId ||
+        typeof activeDeviceKeyId !== "string" ||
+        activeDeviceKeyId.trim().length === 0 ||
+        !verifiedDeviceKeyId ||
+        verifiedDeviceKeyId !== activeDeviceKeyId
       ) {
         throw new functions.https.HttpsError(
-          "failed-precondition",
-          "Reservation document missing authoritative episodeNumber"
+          "permission-denied",
+          "Device key missing, revoked, or device key mismatch."
         );
       }
 
+      // Nonce Check
+      if (nonceSnap && nonceSnap.exists) {
+        const existingNonce = nonceSnap.data();
+        if (existingNonce?.draftId !== cleanDraftId || existingNonce?.operation !== "FINALIZE_PUBLISH") {
+          throw new functions.https.HttpsError("already-exists", "Nonce has already been consumed (replay attack detected).");
+        }
+      }
+
+      // WRITES AFTER ALL READS
+      if (nonceRef && (!nonceSnap || !nonceSnap.exists)) {
+        transaction.set(nonceRef, {
+          uid,
+          consumedAt: FieldValue.serverTimestamp(),
+          operation: "FINALIZE_PUBLISH",
+          draftId: cleanDraftId,
+        });
+      }
+
+      const curResData = resDocPrimary.exists ? resDocPrimary.data() : (resDocLegacy.exists ? resDocLegacy.data() : null);
+
+      if (!curResData) {
+        throw new functions.https.HttpsError("permission-denied", "No publication reservation found for this user.");
+      }
+
+      if (curResData.status === "PUBLISHED") {
+        return;
+      }
+
+      if (curResData.status === "PROMOTING") {
+        if (curResData.stagingSourceGeneration && curResData.stagingSourceGeneration === stagingSourceGeneration) {
+          return; // Valid retry
+        }
+      } else if (curResData.status !== "RESERVED" && curResData.status !== undefined) {
+        throw new functions.https.HttpsError("failed-precondition", `Reservation status '${curResData.status}' is not eligible for finalization.`);
+      }
+
+      const intentData = {
+        status: "PROMOTING",
+        promotionStartedAt: FieldValue.serverTimestamp(),
+        stagingSourceGeneration,
+        artifactId: cleanDraftId,
+        activeSessionId,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (stagingPath !== destPath) {
+        transaction.set(primaryResRef, intentData, { merge: true });
+        if (resDocLegacy.exists) {
+          transaction.set(legacyResRef, intentData, { merge: true });
+        }
+      }
+    });
+  } catch (tx1Err) {
+    if (isHttpsError(tx1Err)) throw toHttpsError(tx1Err);
+    logger.error(`[FINALIZE_PUBLISH_TX1_ERROR] Draft ${cleanDraftId}:`, tx1Err);
+    throw new functions.https.HttpsError("internal", "Failed to lock reservation for publication intent.");
+  }
+
+  // Phase 3: External GCS Promotion (Outside Firestore Tx)
+  if (stagingPath !== destPath) {
+    const destFile = bucket.file(destPath);
+    const [destExists] = await destFile.exists();
+
+    if (!destExists) {
+      try {
+        await audioFile.copy(destFile, {
+          preconditions: {
+            ifSourceGenerationMatch: Number(stagingSourceGeneration),
+            ifGenerationMatch: 0,
+          },
+        });
+      } catch (copyErr: any) {
+        if (copyErr?.code === 409 || copyErr?.code === 412) {
+          const [checkDestExists] = await destFile.exists();
+          if (!checkDestExists) {
+            await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", copyErr?.message);
+            throw new functions.https.HttpsError("already-exists", "Destination object conflict during promotion.");
+          }
+        } else {
+          await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", copyErr?.message);
+          throw new functions.https.HttpsError("internal", "GCS promotion copy failed.");
+        }
+      }
+    }
+  }
+
+  // Derive Server Audio URL with guaranteed Firebase Storage download token
+  const destAudioFile = bucket.file(destPath);
+  let [destAudioMetadata] = await destAudioFile.getMetadata();
+  const existingCustomMetadata = destAudioMetadata.metadata || {};
+  let audioDownloadToken = existingCustomMetadata.firebaseStorageDownloadTokens;
+
+  if (typeof audioDownloadToken !== "string" || audioDownloadToken.trim().length === 0) {
+    audioDownloadToken = crypto.randomUUID();
+    const updatedCustomMetadata = {
+      ...existingCustomMetadata,
+      firebaseStorageDownloadTokens: audioDownloadToken,
+    };
+
+    try {
+      await destAudioFile.setMetadata({
+        metadata: updatedCustomMetadata,
+      });
+    } catch (metaErr: any) {
+      logger.error(`[FINALIZE_PUBLISH] Failed to set firebaseStorageDownloadTokens metadata on destination audio object ${destPath}:`, metaErr);
+      await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", metaErr?.message);
+      throw new functions.https.HttpsError("internal", "Failed to persist audio download token metadata.");
+    }
+
+    try {
+      [destAudioMetadata] = await destAudioFile.getMetadata();
+    } catch (metaReadErr: any) {
+      logger.error(`[FINALIZE_PUBLISH] Failed to re-read metadata on destination audio object ${destPath}:`, metaReadErr);
+      await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", metaReadErr?.message);
+      throw new functions.https.HttpsError("internal", "Failed to verify audio download token metadata.");
+    }
+
+    const verifiedToken = destAudioMetadata.metadata?.firebaseStorageDownloadTokens;
+    if (!verifiedToken || verifiedToken !== audioDownloadToken) {
+      logger.error(`[FINALIZE_PUBLISH] Failed to verify firebaseStorageDownloadTokens metadata on destination audio object ${destPath}`);
+      await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", "Download token verification mismatch");
+      throw new functions.https.HttpsError("internal", "Failed to verify audio download token metadata.");
+    }
+  } else {
+    audioDownloadToken = audioDownloadToken.trim();
+  }
+
+  const encodedAudioPath = encodeURIComponent(destPath);
+  const serverAudioUrl = `https://firebasestorage.googleapis.com/v0/b/${bucketName}/o/${encodedAudioPath}?alt=media&token=${audioDownloadToken}`;
+
+  // Phase 4: Transaction 2 — Publication Commit (Inside Firestore Tx)
+  try {
+    return await db.runTransaction(async (transaction) => {
+      const tombstoneRef = db.doc(`deleted_users/${uid}`);
+      const settingsRef = db.doc(`users/${uid}/private/settings`);
       const artifactRef = db.doc(`artifacts/${cleanDraftId}`);
+
+      // READS FIRST
+      const tombstoneSnap = await transaction.get(tombstoneRef);
+      const settingsSnap = await transaction.get(settingsRef);
+      const resDocPrimary = await transaction.get(primaryResRef);
+      const resDocLegacy = await transaction.get(legacyResRef);
       const artifactDoc = await transaction.get(artifactRef);
+
+      // Tombstone Check
+      if (tombstoneSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "User account deleted or deletion in progress.");
+      }
+
+      // Active Session Check
+      if (!settingsSnap.exists) {
+        throw new functions.https.HttpsError("permission-denied", "Active session settings document not found.");
+      }
+      const settingsData = settingsSnap.data() || {};
+      const activeSessionId = settingsData.activeSessionId;
+      const tokenActiveSessionId = context.auth?.token?.activeSessionId || null;
+      if (!activeSessionId || (tokenActiveSessionId && activeSessionId !== tokenActiveSessionId)) {
+        throw new functions.https.HttpsError("permission-denied", "Session revoked or active session mismatch.");
+      }
+
+      // Recovery Freeze Check inside Tx 2
+      if (settingsData.recoveryFreezeUntil) {
+        let freezeUntilMs = 0;
+        if (typeof settingsData.recoveryFreezeUntil.toMillis === "function") {
+          freezeUntilMs = settingsData.recoveryFreezeUntil.toMillis();
+        } else {
+          freezeUntilMs = Number(settingsData.recoveryFreezeUntil);
+        }
+        if (isNaN(freezeUntilMs) || freezeUntilMs <= 0 || freezeUntilMs > Date.now()) {
+          throw new functions.https.HttpsError("permission-denied", "Publication or engagement frozen due to recent account recovery.");
+        }
+      }
+
+      const activeDeviceKeyId = settingsData.activeDeviceKeyId;
+      if (
+        !activeDeviceKeyId ||
+        typeof activeDeviceKeyId !== "string" ||
+        activeDeviceKeyId.trim().length === 0 ||
+        !verifiedDeviceKeyId ||
+        verifiedDeviceKeyId !== activeDeviceKeyId
+      ) {
+        throw new functions.https.HttpsError(
+          "permission-denied",
+          "Device key missing, revoked, or device key mismatch."
+        );
+      }
+
+      const reservationDocData = {
+        ...preReservationData,
+        ...(resDocLegacy.exists ? resDocLegacy.data() : {}),
+        ...(resDocPrimary.exists ? resDocPrimary.data() : {}),
+      };
+
+      if (!reservationDocData) {
+        throw new functions.https.HttpsError("permission-denied", "No publication reservation found for this user.");
+      }
+
+      const episodeNumber = reservationDocData.episodeNumber;
+      if (typeof episodeNumber !== "number" || isNaN(episodeNumber) || episodeNumber <= 0) {
+        throw new functions.https.HttpsError("failed-precondition", "Reservation document missing authoritative episodeNumber.");
+      }
 
       if (artifactDoc.exists) {
         const existingData = artifactDoc.data() || {};
         if (existingData.status === "ACTIVE") {
-          logger.info(`[FINALIZE_PUBLISH] Artifact ${cleanDraftId} is already ACTIVE for caller ${uid}. Idempotent return.`);
           return { status: "SUCCESS", artifactId: cleanDraftId };
         } else {
           throw new functions.https.HttpsError("failed-precondition", `Artifact ${cleanDraftId} exists in non-active state (${existingData.status}).`);
         }
       }
 
-      // Check for authoritative approved metadata snapshot on reservation
-      const approvedTitle = reservationData.approvedTitle;
-      const approvedEmotions = reservationData.approvedEmotions;
-      const expectedDigest = reservationData.metadataDigest;
+      if (
+        reservationDocData.status !== undefined &&
+        reservationDocData.status !== "PROMOTING" &&
+        reservationDocData.status !== "RESERVED"
+      ) {
+        throw new functions.https.HttpsError(
+          "failed-precondition",
+          `Reservation status '${reservationDocData.status}' is not eligible for publication commit.`
+        );
+      }
+
+      // Metadata Approval Snapshot Verification
+      const approvedTitle = reservationDocData.approvedTitle;
+      const approvedEmotions = reservationDocData.approvedEmotions;
+      const expectedDigest = reservationDocData.metadataDigest;
 
       const isModernReservation = Boolean(
-        expectedDigest ||
-        approvedTitle !== undefined ||
-        approvedEmotions !== undefined ||
-        reservationData.transcriptDigest !== undefined
+        expectedDigest || approvedTitle !== undefined || approvedEmotions !== undefined || reservationDocData.transcriptDigest !== undefined
       );
 
       if (isModernReservation) {
         if (!expectedDigest || typeof approvedTitle !== "string" || !Array.isArray(approvedEmotions)) {
-          throw new functions.https.HttpsError(
-            "failed-precondition",
-            "Publication reservation missing approved metadata snapshot or is stale."
-          );
+          throw new functions.https.HttpsError("failed-precondition", "Publication reservation missing approved metadata snapshot or is stale.");
         }
-
-        // Verify finalization payload against approved reference
         const computedFinalizeDigest = computeMetadataDigest(title, emotions);
         if (computedFinalizeDigest !== expectedDigest) {
           if (title.trim() !== approvedTitle.trim()) {
-            throw new functions.https.HttpsError(
-              "failed-precondition",
-              "Publication title does not match approved reservation snapshot."
-            );
+            throw new functions.https.HttpsError("failed-precondition", "Publication title does not match approved reservation snapshot.");
           }
-          throw new functions.https.HttpsError(
-            "failed-precondition",
-            "Publication emotions do not match approved reservation snapshot."
-          );
+          throw new functions.https.HttpsError("failed-precondition", "Publication emotions do not match approved reservation snapshot.");
         }
-
-        // Explicit primary emotion check to guarantee order integrity (Priority 4 & Defect D4)
-        const approvedPrimary = approvedEmotions[0];
-        if (primaryEmotion !== approvedPrimary) {
-          throw new functions.https.HttpsError(
-            "failed-precondition",
-            "Publication primary emotion does not match approved reservation snapshot."
-          );
+        if (primaryEmotion !== approvedEmotions[0]) {
+          throw new functions.https.HttpsError("failed-precondition", "Publication primary emotion does not match approved reservation snapshot.");
         }
       } else {
-        // Legacy Audio-Only Compatibility Path (Phase 2.2K Option B)
-        // Absolute Transcript Protection:
-        // A reservation without an approved transcript digest must never publish a transcript.
         if (serverTranscriptUrl !== null) {
-          throw new functions.https.HttpsError(
-            "failed-precondition",
-            "Transcript publishing is prohibited for legacy reservations."
-          );
+          throw new functions.https.HttpsError("failed-precondition", "Transcript publishing is prohibited for legacy reservations.");
         }
-
-        // Validate primary emotion equals emotions[0]
         if (primaryEmotion !== emotions[0]) {
-          throw new functions.https.HttpsError(
-            "failed-precondition",
-            `Primary emotion mismatch. Expected '${emotions[0]}', got '${primaryEmotion}'.`
-          );
+          throw new functions.https.HttpsError("failed-precondition", `Primary emotion mismatch. Expected '${emotions[0]}', got '${primaryEmotion}'.`);
         }
-
-        logger.info(`[FINALIZE_PUBLISH] Artifact ${cleanDraftId} finalizing under Legacy Audio-Only Compatibility Path for user ${uid}`);
       }
 
-      const userRef = db.doc(`users/${uid}`);
-      const userDoc = await transaction.get(userRef);
+      const userDoc = await transaction.get(db.doc(`users/${uid}`));
       if (!userDoc.exists) {
         throw new functions.https.HttpsError("not-found", "User profile does not exist.");
       }
-
-      const userData = userDoc.data();
-      if (!userData ||
-          !userData.anonymousId || typeof userData.anonymousId !== "string" || userData.anonymousId.trim().length === 0 ||
-          !userData.anonymousName || typeof userData.anonymousName !== "string" || userData.anonymousName.trim().length === 0) {
+      const userData = userDoc.data() || {};
+      if (
+        !userData.anonymousId || typeof userData.anonymousId !== "string" || userData.anonymousId.trim().length === 0 ||
+        !userData.anonymousName || typeof userData.anonymousName !== "string" || userData.anonymousName.trim().length === 0
+      ) {
         throw new functions.https.HttpsError("failed-precondition", "User profile has incomplete anonymous identity.");
       }
 
-      const anonymousId = userData.anonymousId.trim();
-      const anonymousName = userData.anonymousName.trim();
-      const derivedSigil = userData.anonymousSigil || "";
-      const identityResetVersion = typeof userData.identityMetadata?.identityResetVersion === "number" ?
-        userData.identityMetadata.identityResetVersion :
-        0;
+      const identityResetVersion = typeof userData.identityMetadata?.identityResetVersion === "number"
+        ? userData.identityMetadata.identityResetVersion
+        : 0;
 
       const publicArtifactPayload = {
         id: cleanDraftId,
         userId: uid,
         author: {
-          anonymousId: anonymousId,
-          name: anonymousName,
-          sigil: derivedSigil,
+          anonymousId: userData.anonymousId.trim(),
+          name: userData.anonymousName.trim(),
+          sigil: userData.anonymousSigil || "",
           sigilSeed: userData.sigilSeed || "",
           sigilColor: userData.sigilColor || "#FFD700",
           sigilConfig: userData.sigilConfig || {},
         },
         audioUrl: serverAudioUrl,
         ...(serverTranscriptUrl ? { transcriptUrl: serverTranscriptUrl } : {}),
-        episodeNumber: episodeNumber,
+        episodeNumber,
         title: title.trim(),
-        description: description,
+        description,
         emotion: primaryEmotion,
-        emotions: emotions,
+        emotions,
         emotionTag: primaryEmotion,
-        durationMs: durationMs,
-        amplitudeData: amplitudeData,
+        durationMs,
+        amplitudeData,
+        chapters,
         conversationMetadata: {
-          primaryStyle: primaryStyle,
+          primaryStyle,
           isAIGenerated: true,
         },
-        reactionVisibility: reactionVisibility,
+        reactionVisibility,
         status: "ACTIVE",
-        isPublic: isPublic,
+        activeSessionId,
+        isPublic,
         isDraft: false,
         identityVersion: identityResetVersion,
         identityPropagationVersion: identityResetVersion,
@@ -4016,17 +5498,87 @@ export const finalizePublish = functions.https.onCall(async (data, context) => {
 
       transaction.set(artifactRef, publicArtifactPayload, { merge: false });
 
-      logger.info(`[FINALIZE_PUBLISH] Artifact ${cleanDraftId} successfully finalized and published with server-derived audioUrl.`);
+      const pubUpdate = {
+        status: "PUBLISHED",
+        publishedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (resDocPrimary.exists) {
+        transaction.set(primaryResRef, pubUpdate, { merge: true });
+      }
+      if (resDocLegacy.exists && primaryResRef.path !== legacyResRef.path) {
+        transaction.set(legacyResRef, pubUpdate, { merge: true });
+      }
+      if (!resDocPrimary.exists && !resDocLegacy.exists) {
+        transaction.set(primaryResRef, pubUpdate, { merge: true });
+      }
+
+      // Phase 5: Async Cleanup Staging Object
+      if (stagingPath !== destPath) {
+        try {
+          audioFile.delete({ preconditions: { ifGenerationMatch: Number(stagingSourceGeneration) } }).catch(() => {});
+        } catch (_ignore) {}
+      }
+
+      logger.info(`[FINALIZE_PUBLISH] Artifact ${cleanDraftId} successfully published!`);
       return { status: "SUCCESS", artifactId: cleanDraftId };
     });
-  } catch (error) {
-    if (error instanceof functions.https.HttpsError) {
-      throw error;
-    }
-    logger.error(`[FINALIZE_PUBLISH] Error for draft ${cleanDraftId}:`, error);
-    throw new functions.https.HttpsError("internal", "An error occurred during publication finalization.");
+  } catch (tx2Err) {
+    let destGen: string | undefined;
+    try {
+      const destAudioFile = bucket.file(destPath);
+      const [destAudioMetadata] = await destAudioFile.getMetadata().catch(() => [null]);
+      if (destAudioMetadata?.generation) {
+        destGen = String(destAudioMetadata.generation);
+      }
+    } catch (_) {}
+
+    await compensatePublicationFailure(db, uid, cleanDraftId, "PROMOTION_FAILED", (tx2Err as any)?.message, {
+      destinationPath: destPath,
+      destinationGeneration: destGen,
+    });
+    logger.error(`[FINALIZE_PUBLISH_TX2_ERROR] Draft ${cleanDraftId}:`, tx2Err);
+    if (isHttpsError(tx2Err)) throw toHttpsError(tx2Err);
+    throw new functions.https.HttpsError("internal", "An error occurred during publication commit.");
   }
 });
+
+/**
+ * Executes a separate committed compensation transaction for a failed publication saga.
+ */
+export async function compensatePublicationFailure(
+  db: admin.firestore.Firestore,
+  uid: string,
+  draftId: string,
+  targetStatus: "PROMOTION_FAILED" | "PROMOTION_ABORTED",
+  reason?: string,
+  destinationDetails?: { destinationPath?: string; destinationGeneration?: string }
+): Promise<void> {
+  try {
+    await db.runTransaction(async (transaction) => {
+      const primaryRef = db.doc(`users/${uid}/private/published_artifacts/draft_reservations/${draftId}`);
+      const legacyRef = db.doc(`users/${uid}/private/published_artifacts/artifacts/${draftId}`);
+
+      const updateData: any = {
+        status: targetStatus,
+        lastError: reason || "Saga step failed",
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+
+      if (destinationDetails?.destinationPath) {
+        updateData.destinationPath = destinationDetails.destinationPath;
+      }
+      if (destinationDetails?.destinationGeneration) {
+        updateData.destinationGeneration = destinationDetails.destinationGeneration;
+      }
+
+      transaction.set(primaryRef, updateData, { merge: true });
+      transaction.set(legacyRef, updateData, { merge: true });
+    });
+  } catch (err) {
+    logger.error(`[COMPENSATE_PUBLICATION_FAILED] UID=${uid} Draft=${draftId}:`, err);
+  }
+}
 
 /**
  * Authoritatively retrieves public Resonators (followers) or Following list
@@ -4036,6 +5588,7 @@ export const getPublicResonators = functions
   .runWith({
     timeoutSeconds: 30,
     memory: "256MB",
+    enforceAppCheck: true,
   })
   .https.onCall(async (data: any, context: functions.https.CallableContext) => {
     // 1. Authentication Check
@@ -4043,13 +5596,8 @@ export const getPublicResonators = functions
       throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
     }
 
-    // 2. App Check Enforcement (in production)
-    if (process.env.NODE_ENV === "production" && !context.app) {
-      throw new functions.https.HttpsError(
-        "failed-precondition",
-        "App Check verification failed."
-      );
-    }
+    // 2. App Check Enforcement
+    assertAppCheck(context);
 
     // 3. Input Validation
     const targetPersonaId = data?.targetPersonaId;
@@ -4189,8 +5737,10 @@ export const deleteArtifact = functions
   .runWith({
     timeoutSeconds: 30,
     memory: "256MB",
+    enforceAppCheck: true,
   })
   .https.onCall(async (data: any, context: functions.https.CallableContext) => {
+    assertAppCheck(context);
     await assertActiveSession(context);
     const callerUid = context.auth!.uid;
 
@@ -4204,21 +5754,32 @@ export const deleteArtifact = functions
     const db = admin.firestore();
 
     try {
+      // Fetch Admin Status
+      const adminSnap = await db.collection("users").doc(callerUid).collection("private").doc("settings").get();
+      const isAdmin = adminSnap.exists && adminSnap.data()?.isAdmin === true;
+
       // 3. Fetch Artifact Document
       const artifactRef = db.collection("artifacts").doc(cleanArtifactId);
       const artifactSnap = await artifactRef.get();
 
-      // Idempotency: If artifact does not exist, return success / already deleted
+      // Missing Document Handling: Ownership cannot be established from missing document itself.
       if (!artifactSnap.exists) {
-        return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+        // Check authoritative migration_audit binding
+        const auditSnap = await db.collection("migration_audit").doc(`artifacts_${cleanArtifactId}`).get();
+        if (auditSnap.exists) {
+          const originalUid = auditSnap.data()?.originalUid || auditSnap.data()?.userId;
+          if (originalUid && typeof originalUid === "string" && originalUid.trim() === callerUid) {
+            return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+          }
+        }
+        if (isAdmin) {
+          return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+        }
+        logger.warn(`DELETE_ARTIFACT_MISSING_DOC_UNVERIFIED | ArtifactID=${cleanArtifactId} | Caller=${callerUid}`);
+        throw new functions.https.HttpsError("permission-denied", "Unauthorized: You do not own this reflection.");
       }
 
       const artifactData = artifactSnap.data() || {};
-
-      // Check existing status: If already DELETED, idempotent success
-      if (artifactData.status === "DELETED") {
-        return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
-      }
 
       // 4. Server-Side Ownership Resolution
       let resolvedOwnerUid: string | null = null;
@@ -4257,10 +5818,6 @@ export const deleteArtifact = functions
         }
       }
 
-      // Admin Check
-      const adminSnap = await db.collection("users").doc(callerUid).collection("private").doc("settings").get();
-      const isAdmin = adminSnap.exists && adminSnap.data()?.isAdmin === true;
-
       // Conflict Check: If canonical userId exists on document, it is strictly authoritative.
       // If canonical userId is present and differs from callerUid, even if caller claims persona mapping, fail safely.
       if (artifactData.userId && typeof artifactData.userId === "string" && artifactData.userId.trim().length > 0) {
@@ -4276,7 +5833,13 @@ export const deleteArtifact = functions
         throw new functions.https.HttpsError("permission-denied", "Unauthorized: You do not own this reflection.");
       }
 
-      // 5. Soft Delete Execution via Admin SDK (Triggers onArtifactCleanupTrigger)
+      // 5. Check Idempotency AFTER Authorization Verification
+      if (artifactData.status === "DELETED") {
+        logger.info(`DELETE_ARTIFACT_ALREADY_DELETED_OWNER_CONFIRMED | ArtifactID=${cleanArtifactId} | Caller=${callerUid}`);
+        return { status: "SUCCESS", message: "Artifact already deleted.", artifactId: cleanArtifactId };
+      }
+
+      // 6. Soft Delete Execution via Admin SDK (Triggers onArtifactCleanupTrigger)
       await artifactRef.update({
         status: "DELETED",
         isPublic: false,
@@ -4298,12 +5861,37 @@ export const deleteArtifact = functions
 /**
  * First Device Claim Callable Function.
  */
-export const claimFirstDevice = functions.https.onCall(claimFirstDeviceHandler);
+export const claimFirstDevice = functions.runWith({ enforceAppCheck: true }).https.onCall(claimFirstDeviceHandler);
+
+/**
+ * Device Key Enrollment Callable Function.
+ */
+export const enrollDevice = functions.runWith({ enforceAppCheck: true }).https.onCall(enrollDeviceHandler);
 
 /**
  * Explicit Session Transfer Callable Function.
  */
-export const transferActiveSession = functions.https.onCall(transferActiveSessionHandler);
+export const transferActiveSession = functions.runWith({ enforceAppCheck: true }).https.onCall(transferActiveSessionHandler);
+
+/**
+ * Account Recovery Callable Function.
+ */
+export const recoverActiveSession = functions.runWith({ enforceAppCheck: true }).https.onCall(recoverActiveSessionHandler);
+
+/**
+ * Server-Controlled Upload Session Creation Callable Function.
+ */
+export const createUploadSession = functions.runWith({ enforceAppCheck: true }).https.onCall(createUploadSessionHandler);
+
+/**
+ * Upload Session Cancellation Callable Function.
+ */
+export const cancelUploadSession = functions.runWith({ enforceAppCheck: true }).https.onCall(cancelUploadSessionHandler);
+
+/**
+ * Durable Account Deletion Request Callable Function (Phase A).
+ */
+export const requestAccountDeletion = functions.runWith({ enforceAppCheck: true }).https.onCall(requestAccountDeletionHandler);
 
 /**
  * Authoritatively dispatches critical moderation push notifications to authorized admins.
@@ -4586,8 +6174,9 @@ export const sweepPendingAdminAlerts = functions.pubsub
  * Lists critical admin safety alerts for authorized administrators.
  * Returns minimal privacy-safe metadata, excluding sensitive user or report content.
  */
-export const listAdminAlerts = functions.https.onCall(
+export const listAdminAlerts = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext) => {
+    assertAppCheck(context);
     if (!context.auth) {
       throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
     }
@@ -4640,8 +6229,9 @@ export const listAdminAlerts = functions.https.onCall(
  * Performs atomic transaction updating admin_alerts and logging to moderation_audit_logs.
  * Idempotent request handling preserves original acknowledgement identity & timestamp.
  */
-export const acknowledgeAdminAlert = functions.https.onCall(
+export const acknowledgeAdminAlert = functions.runWith({ enforceAppCheck: true }).https.onCall(
   async (data: any, context: functions.https.CallableContext) => {
+    assertAppCheck(context);
     if (!context.auth) {
       throw new functions.https.HttpsError("unauthenticated", "Authentication required.");
     }
@@ -4722,5 +6312,127 @@ export const acknowledgeAdminAlert = functions.https.onCall(
   }
 );
 
+/**
+ * Scheduled upload cancellation retry & registry cleanup worker running every 15 minutes.
+ */
+export const sweepUploadCancellationRetries = functions.pubsub
+  .schedule("every 15 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    await retryFailedUploadCancellations(db);
+    await cleanupExpiredUploadRegistryRecords(db);
+  });
 
+/**
+ * Scheduled Query D stale upload intent cancellation sweeper worker running every 15 minutes.
+ */
+export const sweepQueryDStaleUploadIntentsScheduled = functions.pubsub
+  .schedule("every 15 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    await sweepQueryDStaleUploadIntents({ db });
+  });
 
+/**
+ * Scheduled Phase A Account Draining Reconciliation Worker.
+ * Automatically discovers and reconciles account deletion requests remaining in DRAINING status.
+ * Runs every 5 minutes with a 540s timeout and 512MB memory limit.
+ */
+export const sweepDrainingAccountReconciliationScheduled = functions
+  .runWith({
+    timeoutSeconds: 540,
+    memory: "512MB",
+  })
+  .pubsub
+  .schedule("every 5 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_A");
+
+    if (!gateCheck.permitted) {
+      logger.info(`[PHASE_A_SCHEDULED_SWEEP] Execution gate blocked Phase A sweep (${gateCheck.reason}). Skipping execution.`);
+      return null;
+    }
+
+    if (gateConfig.canaryMode) {
+      logger.info("[PHASE_A_SCHEDULED_SWEEP] Operating in SYNTHETIC CANARY MODE.", {
+        canaryAllowlist: gateConfig.canaryAllowlist,
+      });
+    }
+
+    logger.info("[PHASE_A_SCHEDULED_SWEEP] Starting scheduled Phase A account draining reconciliation sweep.");
+    const results = await sweepDrainingAccountReconciliation(db, { limit: 25 });
+    logger.info(`[PHASE_A_SCHEDULED_SWEEP] Phase A sweep completed. Processed ${results.length} draining requests.`, {
+      processedCount: results.length,
+      canaryMode: gateConfig.canaryMode,
+      outcomes: results.map((r) => ({
+        uid: r.uid,
+        status: r.status,
+        drainingCompleted: r.drainingCompleted,
+        outstanding: r.outstandingOperationsCount,
+      })),
+    });
+    return null;
+  });
+
+/**
+ * Scheduled Phase B Permanent Account Deletion Worker.
+ * Automatically discovers and executes permanent deletion for accounts that passed Phase A completion gate.
+ * Runs every 5 minutes with a 540s timeout and 512MB memory limit.
+ */
+export const sweepPhaseBAccountDeletionScheduled = functions
+  .runWith({
+    timeoutSeconds: 540,
+    memory: "512MB",
+  })
+  .pubsub
+  .schedule("every 5 minutes")
+  .onRun(async () => {
+    const db = admin.firestore();
+    const gateConfig = await getAccountDeletionExecutionGateConfig(db);
+    const gateCheck = isExecutionGatePermitted(gateConfig, "PHASE_B");
+
+    if (!gateCheck.permitted) {
+      logger.info(`[PHASE_B_SCHEDULED_SWEEP] Execution gate blocked Phase B sweep (${gateCheck.reason}). Skipping execution.`);
+      return null;
+    }
+
+    if (gateConfig.canaryMode) {
+      logger.info("[PHASE_B_SCHEDULED_SWEEP] Operating in SYNTHETIC CANARY MODE.", {
+        canaryAllowlist: gateConfig.canaryAllowlist,
+      });
+    }
+
+    const authAdmin = admin.auth();
+    let bucket: any;
+    try {
+      bucket = resolveStorageBucket().bucket;
+    } catch (err: any) {
+      logger.warn("[PHASE_B_SCHEDULED_SWEEP] Warning: Storage bucket resolution failed during Phase B scheduled sweep start.", {
+        error: err?.message,
+      });
+    }
+
+    logger.info("[PHASE_B_SCHEDULED_SWEEP] Starting scheduled Phase B permanent account deletion sweep.");
+    const results = await sweepPhaseBAccountDeletion(db, {
+      useDefaultEngine: true,
+      authAdmin,
+      limit: 25,
+      ...(bucket ? { bucket } : {}),
+    });
+
+    logger.info(`[PHASE_B_SCHEDULED_SWEEP] Phase B sweep completed. Processed ${results.length} Phase B requests.`, {
+      processedCount: results.length,
+      canaryMode: gateConfig.canaryMode,
+      outcomes: results.map((r) => ({
+        uid: r.uid,
+        success: r.success,
+        phaseBState: r.phaseBState,
+        reason: r.reason,
+        workerId: r.workerId,
+        error: r.error,
+      })),
+    });
+    return null;
+  });

@@ -9,6 +9,17 @@ enum class CleanupStatus {
 }
 
 /**
+ * Historical record of a cleanup operation for deduplication and status tracking.
+ */
+data class CleanupCompletionRecord(
+    val key: CleanupEventKey? = null,
+    val localCleanupCompleted: Boolean = false,
+    val remoteSignOutCompleted: Boolean = false,
+    val isRemoteSignOutSuperseded: Boolean = false,
+    val result: CleanupResult? = null
+)
+
+/**
  * Detailed outcome of a full session cleanup.
  * Used for logging, debugging, and verification.
  */

@@ -202,7 +202,7 @@ object DatabaseMigrations {
             db.execSQL("ALTER TABLE prompts ADD COLUMN sectionIndex INTEGER NOT NULL DEFAULT 1")
             db.execSQL("ALTER TABLE prompts ADD COLUMN sectionTitle TEXT NOT NULL DEFAULT ''")
 
-            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN promptId TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN promptId TEXT")
         }
     }
 
@@ -360,6 +360,91 @@ object DatabaseMigrations {
     val MIGRATION_83_84 = object : Migration(83, 84) {
         override fun migrate(db: SupportSQLiteDatabase) {
             db.execSQL("ALTER TABLE artifacts ADD COLUMN savedCount INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_artifacts_recommendationState_createdAt_id` ON `artifacts` (`recommendationState`, `createdAt`, `id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_artifacts_emotion_createdAt_id` ON `artifacts` (`emotion`, `createdAt`, `id`)")
+        }
+    }
+
+    /**
+     * Migration 64, 65, 66, 67 -> 68: Structural recovery bridge.
+     * Idempotently restores 'reported_artifacts' and 'ignored_users' tables and required indices.
+     */
+    val MIGRATION_64_68 = object : Migration(64, 68) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `reported_artifacts` (
+                    `userId` TEXT NOT NULL, 
+                    `artifactId` TEXT NOT NULL, 
+                    `reportedAt` INTEGER NOT NULL, 
+                    PRIMARY KEY(`userId`, `artifactId`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS `index_reported_artifacts_artifactId` 
+                ON `reported_artifacts` (`artifactId`)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `ignored_users` (
+                    `ownerUserId` TEXT NOT NULL, 
+                    `userId` TEXT NOT NULL, 
+                    `createdAt` INTEGER NOT NULL, 
+                    PRIMARY KEY(`ownerUserId`, `userId`)
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
+    val MIGRATION_65_68 = object : Migration(65, 68) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            MIGRATION_64_68.migrate(db)
+        }
+    }
+
+    val MIGRATION_66_68 = object : Migration(66, 68) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            MIGRATION_64_68.migrate(db)
+        }
+    }
+
+    val MIGRATION_67_68 = object : Migration(67, 68) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            MIGRATION_64_68.migrate(db)
+        }
+    }
+
+    /**
+     * Migration 70, 71, 72 -> 73: Structural recovery bridge.
+     * Applies missing schema columns 'identityPropagationVersion', 'emotions', and 'episodeNumber'.
+     */
+    val MIGRATION_70_73 = object : Migration(70, 73) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN identityPropagationVersion INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN emotions TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN emotions TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN episodeNumber INTEGER")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN episodeNumber INTEGER")
+        }
+    }
+
+    val MIGRATION_71_73 = object : Migration(71, 73) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN emotions TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN emotions TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN episodeNumber INTEGER")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN episodeNumber INTEGER")
+        }
+    }
+
+    val MIGRATION_72_73 = object : Migration(72, 73) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN episodeNumber INTEGER")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN episodeNumber INTEGER")
         }
     }
 
@@ -368,8 +453,15 @@ object DatabaseMigrations {
         MIGRATION_61_62,
         MIGRATION_62_63,
         MIGRATION_63_64,
+        MIGRATION_64_68,
+        MIGRATION_65_68,
+        MIGRATION_66_68,
+        MIGRATION_67_68,
         MIGRATION_68_69,
         MIGRATION_69_70,
+        MIGRATION_70_73,
+        MIGRATION_71_73,
+        MIGRATION_72_73,
         MIGRATION_73_74,
         MIGRATION_74_75,
         MIGRATION_75_76,

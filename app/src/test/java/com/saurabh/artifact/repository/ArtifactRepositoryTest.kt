@@ -129,7 +129,8 @@ class ArtifactRepositoryTest {
             emotionTag = "",
             playCount = 0,
             reactionCount = 0,
-            amplitudeData = emptyList()
+            commentCount = 0,
+            amplitudeData = "[]"
         )
         
         coEvery { artifactDao.getArtifactsByIds(ids) } returns listOf(localEntity)
@@ -258,7 +259,7 @@ class ArtifactRepositoryTest {
             emotion = Emotion.CALM, lastUpdated = System.currentTimeMillis(),
             authorAnonymousId = "", authorSigil = "", authorSigilSeed = "", authorSigilColor = "",
             authorSigilConfigJson = "{}", audioUrl = "", createdAt = 0, durationMs = 0,
-            description = "", emotionTag = "", playCount = 0, reactionCount = 0, amplitudeData = emptyList()
+            description = "", emotionTag = "", playCount = 0, reactionCount = 0, commentCount = 0, amplitudeData = "[]"
         )
         val entityC = entityA.copy(id = idC, title = "Title C")
 
@@ -691,7 +692,7 @@ class ArtifactRepositoryTest {
             qualifiedPlayCount = 31L,
             reactionCount = 10L,
             commentCount = 4L,
-            amplitudeData = emptyList()
+            amplitudeData = "[]"
         )
 
         val artifact = repository.mapArtifactEntityToArtifact(entity)
@@ -743,7 +744,7 @@ class ArtifactRepositoryTest {
             reactionCount = 10L,
             commentCount = 4L,
             savedCount = 19L,
-            amplitudeData = emptyList()
+            amplitudeData = "[]"
         )
 
         val artifact = repository.mapArtifactEntityToArtifact(entity)

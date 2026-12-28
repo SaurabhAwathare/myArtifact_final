@@ -2,6 +2,7 @@ package com.saurabh.artifact.repository
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.datastore.preferences.core.emptyPreferences
@@ -79,6 +80,21 @@ class SettingsRepository @Inject constructor(
     private val biometricLockKey = booleanPreferencesKey("biometric_lock_enabled")
     private val autoLockKey = booleanPreferencesKey("auto_lock_enabled")
     private val stealthModeKey = booleanPreferencesKey("stealth_mode_enabled")
+    private val questionSourceKey = stringPreferencesKey("question_source")
+
+    val questionSource: Flow<String> = context.dataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { preferences ->
+            preferences[questionSourceKey] ?: "DEFAULT"
+        }
+
+    suspend fun setQuestionSource(source: String) {
+        context.dataStore.edit { preferences ->
+            preferences[questionSourceKey] = source
+        }
+    }
 
     val userSettings: Flow<UserSettings> = context.dataStore.data
         .catch { exception ->

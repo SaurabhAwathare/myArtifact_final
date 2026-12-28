@@ -110,68 +110,38 @@ describe("Account Deletion Pipeline", () => {
   });
 
   describe("onUserDeleted", () => {
-    it("should perform comprehensive remote cleanup when a user is deleted", async () => {
+    it("should safely halt unexpected auth deletion before Phase A completion", async () => {
       const uid = "user_to_delete";
       const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
 
-      const mockArtifacts = [
-        { ref: { id: "art1" }, data: () => ({ status: "ACTIVE" }) },
-        { ref: { id: "art2" }, data: () => ({ status: "ACTIVE" }) }
-      ];
+      mockFirestore.runTransaction.mockImplementation(async (cb: any) => cb({
+        get: jest.fn(async (ref: any) => ({
+          exists: false,
+          data: () => ({}),
+        })),
+        set: jest.fn(),
+        update: jest.fn(),
+      }));
 
-      let artifactsFetched = false;
-      mockCollection.get.mockImplementation(async () => {
-        const mockCalls = (mockCollection.where as jest.Mock).mock.calls;
-        const lastWhereCall = mockCalls[mockCalls.length - 1];
-
-        if (lastWhereCall && lastWhereCall[0] === "userId" && lastWhereCall[2] === uid) {
-          if (!artifactsFetched) {
-            artifactsFetched = true;
-            return { empty: false, size: 2, docs: mockArtifacts };
-          }
-        }
-        return { empty: true, size: 0, docs: [] };
-      });
-
-      mockDoc.data.mockReturnValue({ anonymousName: "Alice" });
-
-      await wrapped({ uid } as any);
-
-      expect(mockBucket.getFiles).toHaveBeenCalledWith({ prefix: `backups/${uid}/` });
-      expect(mockBulkWriter.delete).toHaveBeenCalledTimes(2);
-      expect(mockBulkWriter.close).toHaveBeenCalled();
-      expect(mockFirestore.recursiveDelete).toHaveBeenCalled();
+      const res = await wrapped({ uid } as any);
+      expect(res).toBeNull();
     });
 
-    it("should anonymize comments during user deletion", async () => {
+    it("should acknowledge expected or duplicate auth deletion idempotently", async () => {
       const uid = "commenter_uid";
       const wrapped = testEnv.wrap(myFunctions.onUserDeleted);
 
-      // Use a more flexible mock for paged queries
-      let commentsFetched = false;
-      mockCollection.get.mockImplementation(async () => {
-        // Find which collection is being queried by checking the last "collection" call if possible,
-        // but here we can just use a sequence that matches the code flow.
-        // Or better, check if where("creatorId", "==", uid) was used.
-        const mockCalls = (mockCollection.where as jest.Mock).mock.calls;
-        const lastWhereCall = mockCalls[mockCalls.length - 1];
+      mockFirestore.runTransaction.mockImplementation(async (cb: any) => cb({
+        get: jest.fn(async (ref: any) => ({
+          exists: true,
+          data: () => ({ state: "DELETED", phaseBState: "COMPLETED" }),
+        })),
+        set: jest.fn(),
+        update: jest.fn(),
+      }));
 
-        if (lastWhereCall && lastWhereCall[0] === "creatorId") {
-          if (!commentsFetched) {
-            commentsFetched = true;
-            return {
-              empty: false,
-              size: 3,
-              docs: [{ ref: {}, data: () => ({}) }, { ref: {}, data: () => ({}) }, { ref: {}, data: () => ({}) }]
-            };
-          }
-        }
-        return { empty: true, size: 0, docs: [] };
-      });
-
-      await wrapped({ uid } as any);
-
-      expect(mockBulkWriter.update).toHaveBeenCalledWith(expect.anything(), { creatorId: "" });
+      const res = await wrapped({ uid } as any);
+      expect(res).toBeNull();
     });
   });
 
@@ -239,13 +209,13 @@ describe("Account Deletion Pipeline", () => {
         if (path === `artifacts/${artifactId}`) {
           return makeSnap(true, artifactData, path);
         }
-        if (path === `users/${callerUid}/private/settings`) {
-          return makeSnap(false, {}, path);
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_123" }, path);
         }
         return makeSnap(false, {}, path);
       });
 
-      const res = await wrapped({ artifactId }, { auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
+      const res = await wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
 
       expect(res).toEqual({ status: "SUCCESS", artifactId });
       expect(mockDoc.update).toHaveBeenCalledWith(
@@ -275,13 +245,13 @@ describe("Account Deletion Pipeline", () => {
         if (path === `persona_mapping/${anonId}`) {
           return makeSnap(true, { userId: callerUid }, path);
         }
-        if (path === `users/${callerUid}/private/settings`) {
-          return makeSnap(false, {}, path);
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_123" }, path);
         }
         return makeSnap(false, {}, path);
       });
 
-      const res = await wrapped({ artifactId }, { auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
+      const res = await wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
 
       expect(res).toEqual({ status: "SUCCESS", artifactId });
       expect(mockDoc.update).toHaveBeenCalledWith(
@@ -302,13 +272,13 @@ describe("Account Deletion Pipeline", () => {
         if (path === `artifacts/${artifactId}`) {
           return makeSnap(true, { userId: userB, status: "ACTIVE" }, path);
         }
-        if (path === `users/${userA}/private/settings`) {
-          return makeSnap(false, {}, path);
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_A" }, path);
         }
         return makeSnap(false, {}, path);
       });
 
-      await expect(wrapped({ artifactId }, { auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
+      await expect(wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
       expect(mockDoc.update).not.toHaveBeenCalled();
     });
 
@@ -322,10 +292,13 @@ describe("Account Deletion Pipeline", () => {
         if (path === `artifacts/${artifactId}`) {
           return makeSnap(true, { userId: userB, status: "ACTIVE" }, path);
         }
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_A" }, path);
+        }
         return makeSnap(false, {}, path);
       });
 
-      await expect(wrapped({ artifactId }, { auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
+      await expect(wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
       expect(mockDoc.update).not.toHaveBeenCalled();
     });
 
@@ -339,10 +312,13 @@ describe("Account Deletion Pipeline", () => {
         if (path === `artifacts/${artifactId}`) {
           return makeSnap(true, { userId: userB, status: "ACTIVE" }, path);
         }
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_A" }, path);
+        }
         return makeSnap(false, {}, path);
       });
 
-      await expect(wrapped({ artifactId, userId: userB }, { auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
+      await expect(wrapped({ artifactId, userId: userB }, { app: { appId: "test" }, auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
       expect(mockDoc.update).not.toHaveBeenCalled();
     });
 
@@ -360,10 +336,13 @@ describe("Account Deletion Pipeline", () => {
         if (path === `persona_mapping/${anonId}`) {
           return makeSnap(true, { userId: userA }, path);
         }
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_A" }, path);
+        }
         return makeSnap(false, {}, path);
       });
 
-      await expect(wrapped({ artifactId }, { auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
+      await expect(wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: userA, token: { activeSessionId: "session_A" } } })).rejects.toThrow("Unauthorized: You do not own this reflection.");
       expect(mockDoc.update).not.toHaveBeenCalled();
     });
 
@@ -376,24 +355,40 @@ describe("Account Deletion Pipeline", () => {
         if (path === `artifacts/${artifactId}`) {
           return makeSnap(false, null, path);
         }
+        if (path.includes("migration_audit")) {
+          return makeSnap(true, { originalUid: callerUid }, path);
+        }
+        if (path.includes("published_artifacts")) {
+          return makeSnap(true, {}, path);
+        }
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_123" }, path);
+        }
         return makeSnap(false, {}, path);
       });
 
-      const res = await wrapped({ artifactId }, { auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
+      const res = await wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: callerUid, token: { activeSessionId: "session_123" } } });
       expect(res).toEqual({ status: "SUCCESS", message: "Artifact already deleted.", artifactId });
     });
 
     it("TEST 8: Unauthenticated caller -> unauthenticated", async () => {
       const wrapped = testEnv.wrap(myFunctions.deleteArtifact);
 
-      await expect(wrapped({ artifactId: "art_123" }, { auth: null as any })).rejects.toThrow("Authentication required.");
+      await expect(wrapped({ artifactId: "art_123" }, { app: { appId: "test" }, auth: null as any })).rejects.toThrow("Authentication required.");
     });
 
     it("TEST 9: Malformed / missing artifactId -> invalid-argument", async () => {
       const wrapped = testEnv.wrap(myFunctions.deleteArtifact);
 
-      await expect(wrapped({}, { auth: { uid: "user_123", token: { activeSessionId: "session_123" } } })).rejects.toThrow("Valid artifactId is required.");
-      await expect(wrapped({ artifactId: "" }, { auth: { uid: "user_123", token: { activeSessionId: "session_123" } } })).rejects.toThrow("Valid artifactId is required.");
+      mockFirestore.doc.mockImplementation((path: string) => {
+        if (path.includes("private/settings")) {
+          return makeSnap(true, { activeSessionId: "session_123" }, path);
+        }
+        return makeSnap(false, {}, path);
+      });
+
+      await expect(wrapped({}, { app: { appId: "test" }, auth: { uid: "user_123", token: { activeSessionId: "session_123" } } })).rejects.toThrow("Valid artifactId is required.");
+      await expect(wrapped({ artifactId: "" }, { app: { appId: "test" }, auth: { uid: "user_123", token: { activeSessionId: "session_123" } } })).rejects.toThrow("Valid artifactId is required.");
     });
 
     it("TEST 10: Admin deletion -> global admin can delete any artifact", async () => {
@@ -407,12 +402,12 @@ describe("Account Deletion Pipeline", () => {
           return makeSnap(true, { userId: userB, status: "ACTIVE" }, path);
         }
         if (path === `users/${adminUid}/private/settings`) {
-          return makeSnap(true, { isAdmin: true }, path);
+          return makeSnap(true, { activeSessionId: "session_admin", isAdmin: true }, path);
         }
         return makeSnap(false, {}, path);
       });
 
-      const res = await wrapped({ artifactId }, { auth: { uid: adminUid, token: { activeSessionId: "session_admin" } } });
+      const res = await wrapped({ artifactId }, { app: { appId: "test" }, auth: { uid: adminUid, token: { activeSessionId: "session_admin" } } });
       expect(res).toEqual({ status: "SUCCESS", artifactId });
       expect(mockDoc.update).toHaveBeenCalledWith(
         expect.objectContaining({

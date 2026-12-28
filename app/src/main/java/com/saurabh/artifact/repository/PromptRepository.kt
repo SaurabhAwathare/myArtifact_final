@@ -16,6 +16,7 @@ import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -261,6 +262,49 @@ class PromptRepository @Inject constructor(
 
     suspend fun recycleQuestionBank() = withContext(Dispatchers.IO) {
         promptDao.get().resetConsumedPrompts()
+    }
+
+    /**
+     * Retrieves personal / favorite reflection prompts for [userId], ensuring unconsumed status.
+     * Guaranteed to return only prompts for the specified [userId].
+     */
+    suspend fun getPersonalPromptsForUser(userId: String): List<ReflectionPrompt> = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext emptyList()
+        val syncResult = syncPromptsFromAsset()
+        if (syncResult.isFailure) return@withContext emptyList()
+
+        val favorites = promptDao.get().getFavoritePrompts().firstOrNull() ?: emptyList()
+        val result = mutableListOf<ReflectionPrompt>()
+        for (entity in favorites) {
+            val isConsumed = userConsumedPromptDao.get().isPromptConsumed(userId, entity.id)
+            if (!isConsumed) {
+                result.add(entity.toDomainModel())
+            }
+        }
+        result
+    }
+
+    /**
+     * Recovers any unconsumed prompt IDs belonging to finalized drafts for [userId].
+     * Guarantees that if a recording was successfully finalized but consumption was interrupted,
+     * the consumption is safely completed.
+     */
+    suspend fun recoverPendingQuestionConsumptions(userId: String, finalizedDraftPromptIds: List<String>): Result<Unit> = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || finalizedDraftPromptIds.isEmpty()) return@withContext Result.success(Unit)
+        try {
+            for (promptId in finalizedDraftPromptIds) {
+                if (promptId.isNotBlank()) {
+                    val isConsumed = userConsumedPromptDao.get().isPromptConsumed(userId, promptId)
+                    if (!isConsumed) {
+                        markPromptConsumed(userId, promptId)
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("PromptRepository", "Failed to recover pending question consumptions for user $userId", e)
+            Result.failure(e)
+        }
     }
 
     suspend fun getSmartFallback(mood: String? = null): ReflectionPrompt? = withContext(Dispatchers.IO) {

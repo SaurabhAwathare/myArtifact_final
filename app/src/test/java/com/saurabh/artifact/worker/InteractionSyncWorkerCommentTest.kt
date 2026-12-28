@@ -22,9 +22,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -72,8 +74,8 @@ class InteractionSyncWorkerCommentTest {
         coEvery { user.getIdToken(any()) } returns Tasks.forResult(tokenResult)
         every { userSessionManager.localSessionId } returns flowOf("test-session")
 
-        coEvery { appCheckStateTracker.probeHealth() } returns AppCheckHealthResult.Healthy(mockk(relaxed = true))
-        errorClassifier = InteractionErrorClassifier(appCheckStateTracker)
+        every { appCheckStateTracker.probeHealth() } returns AppCheckHealthResult.Healthy
+        errorClassifier = InteractionErrorClassifier()
 
         worker = InteractionSyncWorker(
             context,
@@ -91,6 +93,12 @@ class InteractionSyncWorkerCommentTest {
             Lazy { mockk<AuthRepository>(relaxed = true) },
             Lazy { userSessionManager }
         )
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        unmockkAll()
     }
 
     @Test

@@ -38,7 +38,8 @@ class RecordingRepository @Inject constructor(
     private val userSessionManager: UserSessionManager,
     private val draftsDatabase: dagger.Lazy<com.saurabh.artifact.data.local.AppDatabase>,
     private val diagnosticLogger: DiagnosticLogger,
-    private val publishingOrchestrator: Lazy<PublishingOrchestrator>
+    private val publishingOrchestrator: Lazy<PublishingOrchestrator>,
+    private val promptRepository: dagger.Lazy<PromptRepository>? = null
 ) {
     
     suspend fun createDraft(
@@ -298,8 +299,10 @@ class RecordingRepository @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = userRepository.getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
+            var promptIdToConsume: String? = null
             draftsDatabase.get().withTransaction {
                 val existing = draftDao.get().getDraftById(id, userId) ?: throw Exception("Draft not found")
+                promptIdToConsume = existing.promptId
 
                 // Idempotency check: Don't regress or duplicate work if data already matches
                 val isSameState = existing.lifecycle == targetLifecycle && 
@@ -322,6 +325,17 @@ class RecordingRepository @Inject constructor(
                 )
                 draftDao.get().update(updated)
             }
+
+            // Permanently consume the associated prompt after successful recording finalization
+            val pId = promptIdToConsume
+            if (!pId.isNullOrBlank()) {
+                try {
+                    promptRepository?.get()?.markPromptConsumed(userId = userId, promptId = pId)
+                } catch (e: Exception) {
+                    diagnosticLogger.error(DiagnosticCategory.RECORDING, "PROMPT_CONSUMPTION_FAILED", mapOf(LogKeys.DRAFT_ID to id, "promptId" to pId), e)
+                }
+            }
+
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(AppError.from(e))
@@ -334,6 +348,23 @@ class RecordingRepository @Inject constructor(
             
             diagnosticLogger.info(DiagnosticCategory.RECORDING, "INTERRUPTED_DRAFTS_RECOVERY_STARTED", mapOf(LogKeys.USER_ID to userId))
             
+            // Recover any pending question consumptions for finalized drafts belonging to userId
+            val finalizedPromptIds = draftDao.get().getAllDraftsByUserId(userId)
+                .filter { 
+                    it.lifecycle != ArtifactLifecycle.RECORDING && 
+                    it.lifecycle != ArtifactLifecycle.DELETED && 
+                    it.lifecycle != ArtifactLifecycle.DELETING && 
+                    !it.promptId.isNullOrBlank() 
+                }
+                .mapNotNull { it.promptId }
+            if (finalizedPromptIds.isNotEmpty()) {
+                try {
+                    promptRepository?.get()?.recoverPendingQuestionConsumptions(userId, finalizedPromptIds)
+                } catch (e: Exception) {
+                    diagnosticLogger.error(DiagnosticCategory.RECORDING, "RECOVER_PENDING_PROMPT_CONSUMPTION_FAILED", mapOf(LogKeys.USER_ID to userId), e)
+                }
+            }
+
             // Phase 11: Filesystem Discovery (Metadata Resilience)
             // Attempt to re-index any drafts that exist on disk but are missing from the DB.
             reindexOrphanedDrafts(userId)

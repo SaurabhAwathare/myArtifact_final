@@ -562,6 +562,21 @@
       ]
     },
     {
+      "collectionGroup": "comments",
+      "fieldPath": "userId",
+      "ttl": false,
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION_GROUP"
+        },
+        {
+          "order": "DESCENDING",
+          "queryScope": "COLLECTION_GROUP"
+        }
+      ]
+    },
+    {
       "collectionGroup": "engagement",
       "fieldPath": "artifactId",
       "ttl": false,

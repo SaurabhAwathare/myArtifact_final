@@ -74,7 +74,8 @@ class ArtifactRepositoryEncryptionTest {
             emotionTag = "",
             playCount = 0,
             reactionCount = 0,
-            amplitudeData = emptyList(),
+            commentCount = 0,
+            amplitudeData = "[]",
             isEncrypted = true
         )
 

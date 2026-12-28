@@ -2,7 +2,6 @@ package com.saurabh.artifact.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -25,10 +24,7 @@ import com.saurabh.artifact.R
  * - Bold (700) -> Fallback to Medium (500)
  */
 
-val ManropeFont = FontFamily(
-    Font(R.font.manrope_regular, FontWeight.Normal),
-    Font(R.font.manrope_medium, FontWeight.Medium),
-)
+val ManropeFont = FontFamily.Default
 
 /**
  * Instrument Serif is retired from active UI typography in Stage 3.1.
@@ -38,9 +34,7 @@ val ManropeFont = FontFamily(
     message = "Instrument Serif is retired from active UI typography in Stage 3.1. Use ManropeFont instead.",
     level = DeprecationLevel.WARNING,
 )
-val InstrumentSerifFont = FontFamily(
-    Font(R.font.instrument_serif_regular, FontWeight.Normal),
-)
+val InstrumentSerifFont = FontFamily.Default
 
 /**
  * System-Default Typography for fast-boot Shell.
