@@ -30,10 +30,6 @@ class BackupEncryptionManager @Inject constructor(
     
     private fun userMnemonicKey(uid: String) = stringPreferencesKey("recovery_mnemonic_$uid")
     
-    private val keyMutex = Mutex()
-    private var cachedBackupKey: SecretKeySpec? = null
-    private var cachedExportKey: SecretKeySpec? = null
-    
     // Master key for local storage protection
     private val localAead: Aead by lazy {
         AeadConfig.register()
@@ -125,56 +121,6 @@ class BackupEncryptionManager @Inject constructor(
     }
 
     /**
-     * Derives a 256-bit encryption key from the mnemonic.
-     * Uses a deterministic salt to ensure cross-device recovery.
-     * Results are cached in-memory for the process lifetime to optimize performance.
-     */
-    suspend fun getBackupKey(uid: String? = null): SecretKeySpec {
-        cachedBackupKey?.let { return it }
-
-        return keyMutex.withLock {
-            cachedBackupKey?.let { return@withLock it }
-
-            val phrase = getRecoveryPhrase(uid) ?: throw IllegalStateException("Backup not initialized")
-            
-            // Use a fixed deterministic salt for cross-device recovery from mnemonic.
-            // This is safe because the entropy comes from the 128/256-bit mnemonic seed.
-            val deterministicSalt = "artifact_backup_v1_salt".toByteArray()
-            
-            val keyBytes = withContext(Dispatchers.Default) {
-                SecurityArchitecture.deriveKey(phrase, deterministicSalt)
-            }
-            SecretKeySpec(keyBytes, "AES").also { 
-                cachedBackupKey = it
-            }
-        }
-    }
-
-    /**
-     * Derives a 256-bit encryption key dedicated to data export.
-     * Uses a distinct salt from the backup key to ensure cryptographic domain separation.
-     */
-    suspend fun getExportKey(uid: String? = null): SecretKeySpec {
-        cachedExportKey?.let { return it }
-
-        return keyMutex.withLock {
-            cachedExportKey?.let { return@withLock it }
-
-            val phrase = getRecoveryPhrase(uid) ?: throw IllegalStateException("Backup/Export not initialized")
-            
-            // DISTINCT salt for Export domain separation
-            val exportSalt = "artifact_export_v1_salt".toByteArray()
-            
-            val keyBytes = withContext(Dispatchers.Default) {
-                SecurityArchitecture.deriveKey(phrase, exportSalt)
-            }
-            SecretKeySpec(keyBytes, "AES").also { 
-                cachedExportKey = it
-            }
-        }
-    }
-
-    /**
      * Invalidates in-memory key caches during logout or user transition.
      * Preserves persistent UID-scoped recovery phrases on disk across logouts.
      */
@@ -192,27 +138,6 @@ class BackupEncryptionManager @Inject constructor(
      * Should be called during logout, account deletion, or recovery phrase changes.
      */
     fun invalidateCache() {
-        cachedBackupKey = null
-        cachedExportKey = null
-    }
-
-    /**
-     * Encrypts data for cloud backup using Tink's AesGcmJce.
-     */
-    suspend fun encryptForBackup(data: ByteArray): ByteArray {
-        val key = getBackupKey()
-        val primitive = AesGcmJce(key.encoded)
-        // AesGcmJce automatically handles IV generation and prepending
-        return primitive.encrypt(data, null)
-    }
-
-    /**
-     * Decrypts data from cloud backup.
-     */
-    @Suppress("unused")
-    suspend fun decryptFromBackup(encryptedData: ByteArray): ByteArray {
-        val key = getBackupKey()
-        val primitive = AesGcmJce(key.encoded)
-        return primitive.decrypt(encryptedData, null)
+        // Reserved for in-memory cache resets if key caching is re-introduced
     }
 }

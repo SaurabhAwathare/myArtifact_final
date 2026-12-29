@@ -448,6 +448,17 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Migration 84 -> 85: Artifact & Draft Chapters Persistence.
+     * Adds 'chapters' TEXT column (default '[]') to 'artifacts' and 'artifact_drafts' tables.
+     */
+    val MIGRATION_84_85 = object : Migration(84, 85) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE artifacts ADD COLUMN chapters TEXT NOT NULL DEFAULT '[]'")
+            db.execSQL("ALTER TABLE artifact_drafts ADD COLUMN chapters TEXT NOT NULL DEFAULT '[]'")
+        }
+    }
+
     val ALL_MIGRATIONS = arrayOf<Migration>(
         MIGRATION_60_61,
         MIGRATION_61_62,
@@ -472,6 +483,7 @@ object DatabaseMigrations {
         MIGRATION_80_81,
         MIGRATION_81_82,
         MIGRATION_82_83,
-        MIGRATION_83_84
+        MIGRATION_83_84,
+        MIGRATION_84_85
     )
 }

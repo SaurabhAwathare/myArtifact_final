@@ -53,5 +53,6 @@ data class ArtifactEntity(
     val episodeNumber: Long? = null,
     val resonanceDepth: Double = 0.0,
     val humanIntegrityFactor: Double = 1.0,
-    val lastUpdated: Long = System.currentTimeMillis()
+    val lastUpdated: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "[]") val chapters: List<com.saurabh.artifact.model.ArtifactChapter> = emptyList()
 )

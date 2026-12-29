@@ -526,6 +526,10 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun seekToChapter(chapter: com.saurabh.artifact.model.ArtifactChapter) {
+        seekTo(chapter.startTimeMs)
+    }
+
     fun playArtifact(artifact: Artifact, collection: List<Artifact> = emptyList(), source: PlaybackSource = PlaybackSource.FEED_PLAYBACK) {
         // 1. Guard against redundant resets for the SAME artifact
         val isAlreadyActive = playbackCoordinator.currentArtifact.value?.id == artifact.id

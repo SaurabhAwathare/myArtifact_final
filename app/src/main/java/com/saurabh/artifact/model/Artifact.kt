@@ -42,6 +42,7 @@ data class Artifact(
     val emotionTag: String = "",
     val emotionConfidence: Float = 0f,
     val prompt: String = "",
+    val chapters: List<ArtifactChapter> = emptyList(),
     val playCount: Long = 0,
     val qualifiedPlayCount: Long = 0,
     val reactionCount: Long = 0,

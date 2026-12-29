@@ -166,7 +166,8 @@ fun ArtifactPlayerView(
                     },
                     onCommentClick = { showCommentSheet = true },
                     onMoreClick = { showOptionsSheet = true },
-                    onAuthorClick = onAuthorClick
+                    onAuthorClick = onAuthorClick,
+                    onChapterSelect = { chapter -> viewModel.seekToChapter(chapter) }
                 )
             }
         }

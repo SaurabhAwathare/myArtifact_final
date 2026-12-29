@@ -14,6 +14,7 @@ import com.saurabh.artifact.repository.PromptRepository
 import dagger.Lazy
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.guava.await
 import java.util.concurrent.TimeUnit
 
 /**
@@ -74,25 +75,41 @@ class PublishingRecoveryWorker @AssistedInject constructor(
 
         for (task in pendingTasks) {
             diagnosticLogger.debug(DiagnosticCategory.PUBLISH, "PUBLISHING_RECOVERY_TASK", mapOf(LogKeys.DRAFT_ID to task.draftId))
-            val inputData = workDataOf(PublishingWorker.KEY_DRAFT_ID to task.draftId)
             
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
+            val workInfos = try {
+                workManager.getWorkInfosForUniqueWork(WorkNames.forPublishing(task.draftId)).await()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val isCurrentlyRunning = workInfos.any { it.state == WorkInfo.State.RUNNING }
 
-            val publishingWork = OneTimeWorkRequestBuilder<PublishingWorker>()
-                .setInputData(inputData)
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-                .addTag(WorkNames.forPublishing(task.draftId))
-                .addTag(SessionConstants.TAG_USER_SESSION_WORK)
-                .build()
+            if (!isCurrentlyRunning) {
+                val inputData = workDataOf(PublishingWorker.KEY_DRAFT_ID to task.draftId)
+                
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
 
-            workManager.enqueueUniqueWork(
-                WorkNames.forPublishing(task.draftId),
-                ExistingWorkPolicy.KEEP, // Keep if already running
-                publishingWork
-            )
+                val publishingWork = OneTimeWorkRequestBuilder<PublishingWorker>()
+                    .setInputData(inputData)
+                    .setConstraints(constraints)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                    .addTag(WorkNames.forPublishing(task.draftId))
+                    .addTag(SessionConstants.TAG_USER_SESSION_WORK)
+                    .build()
+
+                workManager.enqueueUniqueWork(
+                    WorkNames.forPublishing(task.draftId),
+                    ExistingWorkPolicy.REPLACE, // Safely replace stalled or abandoned unique work
+                    publishingWork
+                )
+            } else {
+                diagnosticLogger.info(
+                    DiagnosticCategory.PUBLISH,
+                    "PUBLISHING_RECOVERY_SKIP_RUNNING",
+                    mapOf(LogKeys.DRAFT_ID to task.draftId)
+                )
+            }
         }
 
         return Result.success()

@@ -8,19 +8,19 @@ import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import java.io.File
 
 enum class RecordingMode {
+    AAC_LC,
     AAC_HIGH_BITRATE,
-    WAV_LOSSLESS
+    WAV_LOSSLESS // Preserved for enum binary compatibility
 }
 
 /**
- * A production-grade audio recording engine supporting multiple formats.
- * Wraps MediaRecorder for AAC and WavRecorder for lossless PCM.
+ * A production-grade audio recording engine using AAC-LC 48 kbps M4A capture.
+ * Wraps Android's MediaRecorder for low-latency, energy-efficient compressed audio capture.
  */
 class AudioRecorder(private val context: Context) {
 
     private var mediaRecorder: MediaRecorder? = null
-    private var wavRecorder: WavRecorder? = null
-    private var currentMode: RecordingMode = RecordingMode.WAV_LOSSLESS
+    private var currentMode: RecordingMode = RecordingMode.AAC_LC
     private var isRecording = false
 
     /**
@@ -31,16 +31,16 @@ class AudioRecorder(private val context: Context) {
     var onStorageError: ((Exception) -> Unit)? = null
 
     /**
-     * Configures and starts audio capture in the specified mode.
-     * @param outputFile The destination file.
-     * @param mode The recording format (AAC or WAV).
+     * Configures and starts audio capture in AAC-LC mode.
+     * @param outputFile The destination .m4a file.
+     * @param mode The recording format (defaults to AAC_LC).
      */
     fun start(
         outputFile: File,
-        mode: RecordingMode = RecordingMode.WAV_LOSSLESS,
+        mode: RecordingMode = RecordingMode.AAC_LC,
         onDurableSync: ((Long) -> Unit)? = null,
     ) {
-        if (isRecording && (mode == currentMode)) {
+        if (isRecording) {
             ArtifactLogger.w(DiagnosticCategory.RECORDER, "RECORDING_START_IGNORED", mapOf("reason" to "ALREADY_RECORDING"))
             return
         }
@@ -49,16 +49,13 @@ class AudioRecorder(private val context: Context) {
         outputFile.parentFile?.mkdirs()
 
         try {
-            when (mode) {
-                RecordingMode.AAC_HIGH_BITRATE -> startAAC(outputFile)
-                RecordingMode.WAV_LOSSLESS -> startWAV(outputFile, onDurableSync)
-            }
+            startAAC(outputFile)
             isRecording = true
             ArtifactLogger.d(DiagnosticCategory.RECORDER, "RECORDING_STARTED", mapOf("mode" to mode.name, "file" to outputFile.name))
         } catch (e: Exception) {
             ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_CRITICAL_FAILURE", mapOf("mode" to mode.name), e)
             release()
-            if (outputFile.exists() && mode == RecordingMode.AAC_HIGH_BITRATE) outputFile.delete()
+            if (outputFile.exists()) outputFile.delete()
             throw e
         }
     }
@@ -92,11 +89,10 @@ class AudioRecorder(private val context: Context) {
             setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             setAudioChannels(1)
             setAudioSamplingRate(44100)
-            setAudioEncodingBitRate(128000) // High quality AAC
+            setAudioEncodingBitRate(48000) // 48 kbps voice optimized AAC-LC
             setOutputFile(outputFile.absolutePath)
 
             // Set a native file size limit based on available space (with 20MB safety buffer)
-            // This is a defense-in-depth measure for AAC.
             val stats = android.os.StatFs(context.filesDir.absolutePath)
             val availableBytes = stats.availableBlocksLong * stats.blockSizeLong
             val safetyBuffer = 20 * 1024 * 1024L
@@ -109,23 +105,10 @@ class AudioRecorder(private val context: Context) {
         }
     }
 
-    private fun startWAV(outputFile: File, onDurableSync: ((Long) -> Unit)? = null) {
-        wavRecorder = WavRecorder(context, outputFile, onDurableSync = onDurableSync).apply {
-            onStorageError = { this@AudioRecorder.onStorageError?.invoke(it) }
-            onHardwareError = { errorCode -> this@AudioRecorder.onError?.invoke(errorCode, 0) }
-            start()
-        }
-        isRecording = true
-    }
-
     fun pause() {
         if (!isRecording) return
         try {
-            if (currentMode == RecordingMode.AAC_HIGH_BITRATE) {
-                mediaRecorder?.pause()
-            } else {
-                wavRecorder?.pause()
-            }
+            mediaRecorder?.pause()
         } catch (e: Exception) {
             ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_PAUSE_FAILED", throwable = e)
         }
@@ -134,11 +117,7 @@ class AudioRecorder(private val context: Context) {
     fun resume() {
         if (!isRecording) return
         try {
-            if (currentMode == RecordingMode.AAC_HIGH_BITRATE) {
-                mediaRecorder?.resume()
-            } else {
-                wavRecorder?.start(isResume = true)
-            }
+            mediaRecorder?.resume()
         } catch (e: Exception) {
             ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_RESUME_FAILED", throwable = e)
         }
@@ -148,20 +127,12 @@ class AudioRecorder(private val context: Context) {
         if (!isRecording) return
         
         try {
-            when (currentMode) {
-                RecordingMode.AAC_HIGH_BITRATE -> {
-                    mediaRecorder?.apply {
-                        try { stop() } catch (_: Exception) {}
-                        reset()
-                        release()
-                    }
-                    mediaRecorder = null
-                }
-                RecordingMode.WAV_LOSSLESS -> {
-                    wavRecorder?.stop() // Now awaits the writer
-                    wavRecorder = null
-                }
+            mediaRecorder?.apply {
+                try { stop() } catch (_: Exception) {}
+                reset()
+                release()
             }
+            mediaRecorder = null
         } catch (e: Exception) {
             ArtifactLogger.e(DiagnosticCategory.RECORDER, "RECORDING_STOP_FAILED", throwable = e)
         } finally {
@@ -170,67 +141,39 @@ class AudioRecorder(private val context: Context) {
     }
 
     /**
-     * Immediately releases audio hardware without destroying the I/O pipeline.
+     * Immediately releases audio hardware without destroying the pipeline.
      */
     fun stopHardware() {
         try {
-            if (currentMode == RecordingMode.AAC_HIGH_BITRATE) {
-                mediaRecorder?.apply {
-                    try { stop() } catch (_: Exception) {}
-                    release()
-                }
-                mediaRecorder = null
-            } else {
-                wavRecorder?.stopHardware()
+            mediaRecorder?.apply {
+                try { stop() } catch (_: Exception) {}
+                release()
             }
+            mediaRecorder = null
         } catch (e: Exception) {
             ArtifactLogger.e(DiagnosticCategory.RECORDER, "HARDWARE_RELEASE_FAILED", throwable = e)
         }
     }
 
     /**
-     * Attempts a bounded drain of pending audio buffers (WAV only).
+     * Attempts a bounded drain of pending audio buffers.
      */
     suspend fun drainAndRelease(timeoutMs: Long) {
-        if (!isRecording) {
-            release()
-            return
-        }
-        
-        try {
-            if (currentMode == RecordingMode.AAC_HIGH_BITRATE) {
-                // MediaRecorder doesn't have a buffered drain path
-                release()
-            } else {
-                wavRecorder?.drainAndRelease(timeoutMs)
-                wavRecorder = null
-            }
-        } catch (e: Exception) {
-            ArtifactLogger.e(DiagnosticCategory.RECORDER, "DRAIN_AND_RELEASE_FAILED", throwable = e)
-            release()
-        } finally {
-            isRecording = false
-        }
+        release()
     }
 
     /**
      * Releases all underlying resources.
      */
     fun release() {
-        // Immediate hardware release only
         mediaRecorder?.release()
         mediaRecorder = null
-        wavRecorder?.release()
-        wavRecorder = null
-        
+
         isRecording = false
         onError = null
         onInfo = null
     }
 
     val maxAmplitude: Int
-        get() = when (currentMode) {
-            RecordingMode.AAC_HIGH_BITRATE -> mediaRecorder?.maxAmplitude ?: 0
-            RecordingMode.WAV_LOSSLESS -> wavRecorder?.maxAmplitude ?: 0
-        }
+        get() = mediaRecorder?.maxAmplitude ?: 0
 }

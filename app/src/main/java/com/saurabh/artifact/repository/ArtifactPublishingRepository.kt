@@ -469,6 +469,15 @@ open class ArtifactPublishingRepository @Inject constructor(
             val emotionLabels = effectiveDraftEmotions.map { it.label }
             val primaryLabel = emotionLabels.firstOrNull() ?: draft.emotion?.label ?: "Untitled"
 
+            val serializedChapters = draft.chapters.map { chapter ->
+                val map = mutableMapOf<String, Any>(
+                    "title" to chapter.title,
+                    "startTimeMs" to chapter.startTimeMs
+                )
+                chapter.promptId?.let { map["promptId"] = it }
+                map
+            }
+
             val payload = mutableMapOf<String, Any>(
                 "draftId" to draft.id,
                 "title" to (draft.title ?: "Untitled Artifact"),
@@ -479,7 +488,8 @@ open class ArtifactPublishingRepository @Inject constructor(
                 "amplitudeData" to draft.amplitudeData,
                 "primaryStyle" to (draft.primaryStyle?.name ?: "REFLECTIVE"),
                 "reactionVisibility" to (draft.reactionVisibility?.name ?: ReactionVisibilityMode.APPROXIMATE.name),
-                "isPublic" to draft.isPublic
+                "isPublic" to draft.isPublic,
+                "chapters" to serializedChapters
             )
 
             functions.getHttpsCallable("finalizePublish").call(payload).await()

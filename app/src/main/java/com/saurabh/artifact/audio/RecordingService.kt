@@ -340,7 +340,7 @@ class RecordingService : Service() {
             val draft = draftDao.get().internalGetDraftByIdAgnostic(finalDraftId)
             val file = try {
                 withContext(Dispatchers.IO) {
-                    draft?.let { File(it.localAudioPath) } ?: localDraftManager.createDraftFile(finalDraftId, "wav")
+                    draft?.let { File(it.localAudioPath) } ?: localDraftManager.createDraftFile(finalDraftId, "m4a")
                 }
             } catch (e: Exception) {
                 diagnosticLogger.error(DiagnosticCategory.RECORDING, "DRAFT_FILE_CREATION_FAILED", mapOf(LogKeys.DRAFT_ID to finalDraftId), e)
@@ -353,7 +353,7 @@ class RecordingService : Service() {
                     finalDraftId,
                     file.absolutePath,
                     0,
-                    mimeType = "audio/wav",
+                    mimeType = "audio/mp4",
                     promptId = promptId
                 )
                 if (createResult.isFailure) {
@@ -368,8 +368,7 @@ class RecordingService : Service() {
                 // Initialize hardware on IO thread to prevent main-thread jank with a timeout
                 val started = withTimeoutOrNull(5000.milliseconds) {
                     withContext(Dispatchers.IO) {
-                        audioRecorder?.start(file, mode = RecordingMode.WAV_LOSSLESS) { durableBytes ->
-                            // OPTION A: Update DB checkpoint ONLY when durable sync occurs
+                        audioRecorder?.start(file, mode = RecordingMode.AAC_LC) { durableBytes ->
                             val currentAmplitudes = _recordingState.value.amplitudes
                             val currentDuration = _recordingState.value.durationSeconds * 1000
                             
@@ -542,14 +541,19 @@ class RecordingService : Service() {
                     val fileExists = withContext(Dispatchers.IO) { capturedFile?.exists() == true }
                     val fileLength = if (fileExists) withContext(Dispatchers.IO) { capturedFile?.length() ?: 0L } else 0L
 
-                    if (capturedFile != null && fileExists && fileLength > WavHeaderUtils.HEADER_SIZE) {
-                        val audioDataLength = fileLength - WavHeaderUtils.HEADER_SIZE
-                        val durationMs = WavHeaderUtils.calculateDurationMs(
-                            audioDataLength = audioDataLength.coerceAtLeast(0),
-                            sampleRate = 44100,
-                            channels = 1,
-                            bitsPerSample = 16
-                        )
+                    if (capturedFile != null && fileExists && fileLength > 100) {
+                        var durationMs = _recordingState.value.durationSeconds * 1000L
+                        if (durationMs == 0L) {
+                            val retriever = android.media.MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(capturedFile.absolutePath)
+                                val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                durationMs = durStr?.toLong() ?: 0L
+                            } catch (_: Exception) {
+                            } finally {
+                                try { retriever.release() } catch (_: Exception) {}
+                            }
+                        }
 
                         // 3. HARDENING: Prevent 0-second false success
                         // We require at least 500ms of audio to consider it a "Safe Artifact"
@@ -564,7 +568,7 @@ class RecordingService : Service() {
                         val result = recordingRepository.finalizeRecording(
                             id = capturedDraftId,
                             durationMs = durationMs,
-                            durableBytes = audioDataLength.coerceAtLeast(0)
+                            durableBytes = fileLength
                         )
 
                         if (result.isSuccess) {
@@ -613,9 +617,7 @@ class RecordingService : Service() {
         
         withContext(Dispatchers.IO) {
             if (file != null && file.exists()) {
-                // If the file is just a header (44 bytes), it's safe to delete as it's not a "meaningful" partial draft.
-                // Otherwise, keep it for potential worker-based recovery if it's longer.
-                if (file.length() <= WavHeaderUtils.HEADER_SIZE) {
+                if (file.length() <= 100) {
                     file.delete()
                 }
             }

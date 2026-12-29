@@ -18,10 +18,9 @@ import com.saurabh.artifact.model.UserPrivateSettings
 import com.saurabh.artifact.model.UserSettings
 import com.saurabh.artifact.repository.AuthRepository
 import com.saurabh.artifact.repository.DraftRepository
+import com.saurabh.artifact.repository.PromptRepository
 import com.saurabh.artifact.repository.RemoteProfileState
 import com.saurabh.artifact.repository.SettingsRepository
-import com.saurabh.artifact.security.ExportProgress
-import com.saurabh.artifact.security.ExportService
 import com.saurabh.artifact.util.ClipboardGuard
 import com.saurabh.artifact.util.SecureString
 import io.mockk.*
@@ -54,6 +53,7 @@ class SettingsViewModelTest {
     private val logoutCoordinator = mockk<LogoutCoordinator>(relaxed = true)
     private val draftRepository = mockk<DraftRepository>(relaxed = true)
     private val credentialHelper = mockk<CredentialHelper>(relaxed = true)
+    private val promptRepository = mockk<PromptRepository>(relaxed = true)
     private val diagnosticLogger = mockk<DiagnosticLogger>(relaxed = true)
     private val context = mockk<Context>(relaxed = true)
     private val uri = mockk<Uri>(relaxed = true)
@@ -78,9 +78,6 @@ class SettingsViewModelTest {
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
-        mockkObject(ExportService)
-        every { ExportService.exportState } returns MutableStateFlow<ExportProgress?>(null)
-        every { ExportService.start(any(), any()) } just runs
         every { authRepository.currentUser } returns currentUserFlow
         every { authRepository.userData } returns userDataFlow
         every { authRepository.remoteProfileState } returns remoteProfileStateFlow
@@ -93,7 +90,7 @@ class SettingsViewModelTest {
 
         viewModel = SettingsViewModel(
             repository, authRepository, sessionManager,
-            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, diagnosticLogger
+            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, promptRepository, diagnosticLogger
         )
     }
 
@@ -115,7 +112,7 @@ class SettingsViewModelTest {
 
         val vm = SettingsViewModel(
             repository, authRepository, sessionManager,
-            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, diagnosticLogger
+            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, promptRepository, diagnosticLogger
         )
 
         assertEquals(1, vm.unfinishedDraftCount.first())
@@ -133,16 +130,7 @@ class SettingsViewModelTest {
         assertFalse(viewModel.isDeletionConfirmed.first())
     }
 
-    @Test
-    fun `exportData should emit ExportStarted event`() = runTest {
-        var event: SettingsUiEvent? = null
-        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.events.collect { event = it }
-        }
-        viewModel.exportData(context, uri)
-        assertTrue(event is SettingsUiEvent.ExportStarted)
-        job.cancel()
-    }
+
 
     @Test
     fun `updateNotifications should call repository`() = runTest {
@@ -196,7 +184,7 @@ class SettingsViewModelTest {
 
         val vm = SettingsViewModel(
             repository, authRepository, sessionManager,
-            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, diagnosticLogger
+            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, promptRepository, diagnosticLogger
         )
 
         val identityState = vm.anonymousIdentity
@@ -225,7 +213,7 @@ class SettingsViewModelTest {
 
         val vm = SettingsViewModel(
             repository, authRepository, sessionManager,
-            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, diagnosticLogger
+            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, promptRepository, diagnosticLogger
         )
 
         assertEquals(AnonymousIdentityState.Loading, vm.anonymousIdentity.value)
@@ -243,7 +231,7 @@ class SettingsViewModelTest {
 
         val vm = SettingsViewModel(
             repository, authRepository, sessionManager,
-            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, diagnosticLogger
+            clipboardGuard, logoutCoordinator, draftRepository, credentialHelper, promptRepository, diagnosticLogger
         )
 
         val state = vm.anonymousIdentity

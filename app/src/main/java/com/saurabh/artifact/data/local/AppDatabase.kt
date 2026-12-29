@@ -20,7 +20,7 @@ import androidx.room.TypeConverters
         DisplayedNotificationEntity::class,
         PendingQualifiedPlayEntity::class,
     ],
-    version = 84,
+    version = 85,
     autoMigrations = [],
     exportSchema = true,
 )

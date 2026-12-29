@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,9 +25,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import com.saurabh.artifact.model.ReflectionPrompt
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
@@ -34,6 +43,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,16 +99,18 @@ fun SettingsScreen(
     val accountInfo by viewModel.accountInfo.collectAsStateWithLifecycle()
     val isAnonymous by viewModel.isAnonymous.collectAsStateWithLifecycle()
     val isDeleting by viewModel.isDeleting.collectAsStateWithLifecycle()
-    val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
     val deletionConfirmationInput by viewModel.deletionConfirmationInput.collectAsStateWithLifecycle()
     val isDeletionConfirmed by viewModel.isDeletionConfirmed.collectAsStateWithLifecycle()
+    val questionSource by viewModel.questionSource.collectAsStateWithLifecycle()
+    val personalQuestions by viewModel.personalQuestions.collectAsStateWithLifecycle()
+    val personalQuestionsCount by viewModel.personalQuestionsCount.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showReauthenticationDialog by remember { mutableStateOf(false) }
     var showLogoutConfirmation by remember { mutableStateOf(false) }
-    var showExportConfirmation by remember { mutableStateOf(false) }
     var showNotificationRationale by remember { mutableStateOf(false) }
+    var showMyQuestionsDialog by remember { mutableStateOf(false) }
     var pendingActionAfterPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val context = LocalContext.current
@@ -137,13 +149,6 @@ fun SettingsScreen(
         }
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip"),
-        onResult = { uri ->
-            uri?.let { viewModel.exportData(context, it) }
-        }
-    )
-
     LaunchedEffect(Unit) {
         viewModel.events.collectLatest { event ->
             when (event) {
@@ -160,11 +165,6 @@ fun SettingsScreen(
                 }
                 is SettingsUiEvent.ReauthenticationRequired -> {
                     showReauthenticationDialog = true
-                }
-                is SettingsUiEvent.ExportStarted -> {
-                    snackbarHostState.showSnackbar(
-                        UiText.StringResource(R.string.export_started_feedback).asString(context)
-                    )
                 }
             }
         }
@@ -273,18 +273,29 @@ fun SettingsScreen(
                     )
                 }
 
+                // Section 3.5 — Question Bank Selection
+                SettingsSection(title = "Question Bank") {
+                    val isPersonalAvailable = personalQuestionsCount > 0
+                    SettingsClickable(
+                        title = "Question Bank Source",
+                        subtitle = if (questionSource == "PERSONAL") "Personal Questions active ($personalQuestionsCount saved)" else if (isPersonalAvailable) "Artifact Questions active (Personal available)" else "Artifact Questions active (Add at least 1 personal question to enable)",
+                        icon = Icons.Rounded.AutoAwesome,
+                        enabled = isPersonalAvailable || questionSource == "PERSONAL",
+                        onClick = {
+                            val newSource = if (questionSource == "PERSONAL") "DEFAULT" else "PERSONAL"
+                            viewModel.setQuestionSource(newSource)
+                        }
+                    )
+                    SettingsClickable(
+                        title = "Manage My Questions ($personalQuestionsCount / 50)",
+                        subtitle = "Add, edit, or remove your personal reflection questions",
+                        icon = Icons.Rounded.Edit,
+                        onClick = { showMyQuestionsDialog = true }
+                    )
+                }
+
                 // Section 4 — Data Management
                 SettingsSection(title = "Data Management") {
-                    SettingsClickable(
-                        title = "Export Data",
-                        subtitle = if (isExporting) 
-                            "Export currently in progress. Track in notifications." 
-                        else 
-                            "Export your personal reflections and recordings as a portable archive",
-                        icon = Icons.Rounded.Download,
-                        enabled = !isExporting,
-                        onClick = { showExportConfirmation = true }
-                    )
                     SettingsClickable(
                         title = "Delete Account",
                         subtitle = "Permanently remove your traces",
@@ -388,24 +399,14 @@ fun SettingsScreen(
                 }
             },
             confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(
-                        onClick = {
-                            showDeleteConfirmation = false
-                            exportLauncher.launch("artifact_export_${System.currentTimeMillis()}.zip")
-                        }
-                    ) {
-                        Text("Export My Data First")
-                    }
-                    TextButton(
-                        onClick = {
-                            showDeleteConfirmation = false
-                            viewModel.initiateDelete()
-                        },
-                        enabled = isDeletionConfirmed
-                    ) {
-                        Text("Delete Permanently", color = if (isDeletionConfirmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
-                    }
+                TextButton(
+                    onClick = {
+                        showDeleteConfirmation = false
+                        viewModel.initiateDelete()
+                    },
+                    enabled = isDeletionConfirmed
+                ) {
+                    Text("Delete Permanently", color = if (isDeletionConfirmed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))
                 }
             },
             dismissButton = {
@@ -509,30 +510,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showExportConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showExportConfirmation = false },
-            shape = ModalShape,
-            title = { Text("Export Data?") },
-            text = { Text("Do you really want to export all your artifacts and recordings? This will create a ZIP archive that can be opened on any device.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showExportConfirmation = false
-                        exportLauncher.launch("artifact_export_${System.currentTimeMillis()}.zip")
-                    }
-                ) {
-                    Text("Export")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExportConfirmation = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
     if (showNotificationRationale) {
         NotificationRationaleDialog(
             onConfirm = {
@@ -547,4 +524,147 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showMyQuestionsDialog) {
+        MyQuestionsDialog(
+            questions = personalQuestions,
+            count = personalQuestionsCount,
+            onDismiss = { showMyQuestionsDialog = false },
+            onAddQuestion = { text ->
+                viewModel.addPersonalQuestion(text) { success, errorMsg ->
+                    if (!success && errorMsg != null) {
+                        coroutineScope.launch { snackbarHostState.showSnackbar(errorMsg) }
+                    }
+                }
+            },
+            onEditQuestion = { id, text ->
+                viewModel.editPersonalQuestion(id, text) { success, errorMsg ->
+                    if (!success && errorMsg != null) {
+                        coroutineScope.launch { snackbarHostState.showSnackbar(errorMsg) }
+                    }
+                }
+            },
+            onDeleteQuestion = { id ->
+                viewModel.deletePersonalQuestion(id) { success, errorMsg ->
+                    if (!success && errorMsg != null) {
+                        coroutineScope.launch { snackbarHostState.showSnackbar(errorMsg) }
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MyQuestionsDialog(
+    questions: List<ReflectionPrompt>,
+    count: Int,
+    onDismiss: () -> Unit,
+    onAddQuestion: (String) -> Unit,
+    onEditQuestion: (String, String) -> Unit,
+    onDeleteQuestion: (String) -> Unit
+) {
+    var newQuestionText by remember { mutableStateOf("") }
+    var editingPromptId by remember { mutableStateOf<String?>(null) }
+    var editingText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("My Questions", style = MaterialTheme.typography.titleLarge)
+                Text("$count / 50", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (count < 50) {
+                    OutlinedTextField(
+                        value = newQuestionText,
+                        onValueChange = { newQuestionText = it },
+                        placeholder = { Text("Add custom question...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        trailingIcon = {
+                            if (newQuestionText.isNotBlank()) {
+                                IconButton(onClick = {
+                                    onAddQuestion(newQuestionText)
+                                    newQuestionText = ""
+                                }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                }
+                            }
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                if (questions.isEmpty()) {
+                    Text(
+                        text = "No custom questions yet. Add one above!",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                } else {
+                    questions.forEach { q ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                        ) {
+                            if (editingPromptId == q.id) {
+                                OutlinedTextField(
+                                    value = editingText,
+                                    onValueChange = { editingText = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    trailingIcon = {
+                                        IconButton(onClick = {
+                                            onEditQuestion(q.id, editingText)
+                                            editingPromptId = null
+                                        }) {
+                                            Icon(Icons.Rounded.Check, contentDescription = "Save")
+                                        }
+                                    }
+                                )
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = q.question,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = {
+                                        editingPromptId = q.id
+                                        editingText = q.question
+                                    }) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = { onDeleteQuestion(q.id) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
 }

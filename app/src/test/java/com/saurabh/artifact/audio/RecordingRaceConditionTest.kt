@@ -159,6 +159,7 @@ class RecordingRaceConditionTest {
         val stateFlow = field.get(null) as MutableStateFlow<RecordingService.Companion.RecordingState>
         stateFlow.value = RecordingService.Companion.RecordingState(
             status = status,
+            durationSeconds = 10,
             draftId = draftId,
             outputFile = outputFile
         )

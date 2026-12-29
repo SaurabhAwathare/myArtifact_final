@@ -149,6 +149,13 @@ class IdentityViewModel @Inject constructor(
         loadCandidateBatch()
     }
 
+    fun updateSigilConfig(config: SigilConfig) {
+        _sigilConfig.value = config
+        viewModelScope.launch {
+            userProfileManager.updateSigilConfig(config)
+        }
+    }
+
     fun loadCandidateBatch() {
         candidateJob?.cancel()
         val generationId = ++currentGenerationId

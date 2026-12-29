@@ -79,28 +79,23 @@ class RecordingFinalizationHardeningTest {
 
     @Test
     fun `stopRecording with 0 duration should transition to FAILED and delete empty file`() = runTest(testDispatcher) {
-        val tempFile = File.createTempFile("test_short", ".wav")
-        // Write exactly the WAV header
-        tempFile.writeBytes(ByteArray(44))
+        val tempFile = File.createTempFile("test_short", ".m4a")
+        // Write minimal dummy header bytes <= 100 bytes
+        tempFile.writeBytes(ByteArray(50))
         
         val stateFlow = getRecordingStateFlow()
         stateFlow.value = RecordingService.Companion.RecordingState(
             status = RecordingStatus.RECORDING,
+            durationSeconds = 0,
             draftId = "draft-123",
             outputFile = tempFile
         )
-
-        // Mock calculateDurationMs to return 0
-        mockkObject(WavHeaderUtils)
-        every { WavHeaderUtils.calculateDurationMs(any(), any(), any(), any()) } returns 0L
 
         service.stopRecording()
         
         advanceUntilIdle()
         
         assertEquals(RecordingStatus.FAILED, stateFlow.value.status)
-        assertFalse(tempFile.exists()) // Should be deleted as it's just a header
-        
-        unmockkObject(WavHeaderUtils)
+        assertFalse(tempFile.exists()) // Should be deleted as it's <= 100 bytes
     }
 }

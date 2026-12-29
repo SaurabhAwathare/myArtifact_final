@@ -1,13 +1,14 @@
 package com.saurabh.artifact.ui.avatar.creator
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
+import com.saurabh.artifact.ui.avatar.AvatarEditorScreen
 
 @Composable
 fun AvatarCreatorScreen(
     onNavigateBack: () -> Unit = {}
 ) {
-    Box(modifier = Modifier.fillMaxSize())
+    AvatarEditorScreen(
+        onBack = onNavigateBack,
+        onComplete = onNavigateBack
+    )
 }

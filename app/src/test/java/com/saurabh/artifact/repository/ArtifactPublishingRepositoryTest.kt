@@ -134,4 +134,27 @@ class ArtifactPublishingRepositoryTest {
 
         assertFalse("Fresh HTTP 403 without existing session must NOT be treated as transient", isTransient)
     }
+
+    @Test
+    fun `ArtifactChapter serialization and Room converter test`() {
+        val chapter = com.saurabh.artifact.model.ArtifactChapter(
+            title = "Introduction",
+            startTimeMs = 0L,
+            promptId = "p123"
+        )
+        val json = kotlinx.serialization.json.Json.encodeToString(chapter)
+        val decoded = kotlinx.serialization.json.Json.decodeFromString<com.saurabh.artifact.model.ArtifactChapter>(json)
+
+        assertEquals("Introduction", decoded.title)
+        assertEquals(0L, decoded.startTimeMs)
+        assertEquals("p123", decoded.promptId)
+
+        val converters = com.saurabh.artifact.data.local.Converters()
+        val chapterList = listOf(chapter)
+        val convertedString = converters.fromArtifactChapterList(chapterList)
+        val restoredList = converters.toArtifactChapterList(convertedString)
+
+        assertEquals(1, restoredList.size)
+        assertEquals("Introduction", restoredList[0].title)
+    }
 }

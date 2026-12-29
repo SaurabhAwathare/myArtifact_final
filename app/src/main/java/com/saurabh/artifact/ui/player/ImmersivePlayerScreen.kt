@@ -74,7 +74,8 @@ fun ImmersivePlayerScreen(
     onDeleteClick: () -> Unit = {},
     onCommentClick: () -> Unit = {},
     onMoreClick: () -> Unit = {},
-    onAuthorClick: (String) -> Unit = {}
+    onAuthorClick: (String) -> Unit = {},
+    onChapterSelect: (com.saurabh.artifact.model.ArtifactChapter) -> Unit = {}
 ) {
     var showTranscript by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -216,9 +217,10 @@ fun ImmersivePlayerScreen(
                                 .padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            TranscriptOverlay(
+                            com.saurabh.artifact.ui.player.components.TranscriptSyncView(
                                 segments = artifact?.transcript ?: emptyList(),
                                 currentPosition = uiState.currentPosition,
+                                onSegmentClick = { seekMs -> onSeek(seekMs.toFloat()) },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }

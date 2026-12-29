@@ -17,6 +17,7 @@ buildOutputCleanup/
 
 # Local Configuration and Secrets
 local.properties
+keystore.properties
 *.jks
 *.keystore
 *.pem

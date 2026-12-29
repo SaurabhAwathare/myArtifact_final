@@ -32,6 +32,7 @@ class PromptRepository @Inject constructor(
     private val userConsumedPromptDao: Lazy<UserConsumedPromptDao>,
     @param:ApplicationContext private val context: Context,
     private val promptSyncRepository: Lazy<PromptSyncRepository>? = null,
+    private val settingsRepository: Lazy<SettingsRepository>? = null,
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -282,6 +283,94 @@ class PromptRepository @Inject constructor(
             }
         }
         result
+    }
+
+    /**
+     * Adds a new personal custom question for the user (max 50 questions limit).
+     */
+    suspend fun addPersonalQuestion(userId: String, questionText: String): Result<ReflectionPrompt> = withContext(Dispatchers.IO) {
+        val trimmed = questionText.trim()
+        if (trimmed.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Question text cannot be empty"))
+        }
+        val currentCount = promptDao.get().getPersonalPromptsCount()
+        if (currentCount >= 50) {
+            return@withContext Result.failure(IllegalStateException("Personal Question Bank limit reached (50 max)"))
+        }
+        val existingFavorites = promptDao.get().getFavoritePrompts().firstOrNull() ?: emptyList()
+        if (existingFavorites.any { it.question.equals(trimmed, ignoreCase = true) }) {
+            return@withContext Result.failure(IllegalStateException("Question already exists in your Personal Bank"))
+        }
+
+        val customId = "custom_${java.util.UUID.randomUUID()}"
+        val newEntity = PromptEntity(
+            id = customId,
+            question = trimmed,
+            category = com.saurabh.artifact.model.PromptCategory.GENERAL,
+            tone = com.saurabh.artifact.model.EmotionalTone.REFLECTIVE,
+            isFavorite = true,
+            batchNumber = 0
+        )
+        promptDao.get().insertPrompts(listOf(newEntity))
+        Result.success(newEntity.toDomainModel())
+    }
+
+    /**
+     * Edits an existing personal custom question.
+     */
+    suspend fun editPersonalQuestion(userId: String, promptId: String, newText: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val trimmed = newText.trim()
+        if (trimmed.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Question text cannot be empty"))
+        }
+        val existing = promptDao.get().getPromptById(promptId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Question not found"))
+
+        if (!existing.isFavorite && !existing.id.startsWith("custom_")) {
+            return@withContext Result.failure(IllegalStateException("Cannot edit built-in Artifact questions"))
+        }
+
+        promptDao.get().updatePrompt(existing.copy(question = trimmed))
+        Result.success(Unit)
+    }
+
+    /**
+     * Deletes a personal custom question.
+     * If 0 personal questions remain, automatically resets active questionSource to DEFAULT.
+     */
+    suspend fun deletePersonalQuestion(userId: String, promptId: String): Result<Int> = withContext(Dispatchers.IO) {
+        val existing = promptDao.get().getPromptById(promptId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Question not found"))
+
+        if (!existing.isFavorite && !existing.id.startsWith("custom_")) {
+            return@withContext Result.failure(IllegalStateException("Cannot delete built-in Artifact questions"))
+        }
+
+        promptDao.get().deletePersonalPromptById(promptId)
+        val remainingCount = promptDao.get().getPersonalPromptsCount()
+
+        if (remainingCount == 0) {
+            try {
+                settingsRepository?.get()?.setQuestionSource("DEFAULT")
+            } catch (_: Exception) {
+                // Ignore settings update failure
+            }
+        }
+        Result.success(remainingCount)
+    }
+
+    /**
+     * Returns total count of personal questions saved by user.
+     */
+    suspend fun getPersonalPromptsCount(): Int = withContext(Dispatchers.IO) {
+        promptDao.get().getPersonalPromptsCount()
+    }
+
+    /**
+     * Observes list of personal questions saved by user.
+     */
+    fun observePersonalPrompts(): Flow<List<ReflectionPrompt>> {
+        return promptDao.get().getFavoritePrompts().map { list -> list.map { it.toDomainModel() } }
     }
 
     /**

@@ -23,7 +23,6 @@ import com.saurabh.artifact.repository.PromptRepository
 import com.saurabh.artifact.repository.SettingsRepository
 import com.saurabh.artifact.security.BackupEncryptionManager
 import com.saurabh.artifact.security.DatabaseEncryptionManager
-import com.saurabh.artifact.security.ExportService
 import com.saurabh.artifact.service.PersonalizationEngine
 import com.saurabh.artifact.util.NotificationHelper
 import com.saurabh.artifact.util.OnboardingManager
@@ -360,16 +359,7 @@ class LogoutCoordinator @Inject constructor(
         // PHASE A: Stop Active Work (Prevent new IO/writes)
         diagnosticLogger.debug(DiagnosticCategory.AUTH, "LOGOUT_CLEANUP_PHASE_A")
 
-        // 1. Stop active data export
-        try {
-            context.stopService(Intent(context, ExportService::class.java))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.AUTH, "LOGOUT_STOP_EXPORT_FAILED", throwable = e)
-        }
-
-        // 2. Stop active recording
+        // 1. Stop active recording
         try {
             withContext(mainDispatcher) {
                 if (recordingSessionManager.isRecordingActive()) {

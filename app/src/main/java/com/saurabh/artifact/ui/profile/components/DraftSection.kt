@@ -110,27 +110,11 @@ fun DraftStorageWarningBanner(
 
             val draftCountText = if (draftCount == 1) "1 unpublished recording" else "$draftCount unpublished recordings"
             Text(
-                text = "You have $draftCountText. Uninstalling Artifact or clearing its app data may permanently delete them. To keep a backup, export your data in Settings and save the ZIP file somewhere safe before removing the app.",
+                text = "You have $draftCountText. Unpublished recordings remain stored locally on this device.",
                 style = ArtifactTheme.typography.bodySmall,
                 color = ArtifactTheme.colors.onSurfaceMuted,
                 lineHeight = 20.sp
             )
-
-            Spacer(modifier = Modifier.height(Spacing.Small))
-
-            TextButton(
-                onClick = onNavigateToSettings,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text(
-                    text = "Export in Settings",
-                    style = ArtifactTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = ArtifactTheme.colors.waveformActive
-                )
-            }
         }
     }
 }

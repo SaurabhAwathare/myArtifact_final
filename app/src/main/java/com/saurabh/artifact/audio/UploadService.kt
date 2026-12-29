@@ -98,8 +98,8 @@ class UploadService : Service() {
                 }
             }
 
-            // 1. Acquire Ownership (with 10 min timeout threshold)
-            val timeoutThreshold = System.currentTimeMillis() - 10 * 60 * 1000L
+            // 1. Acquire Ownership (with 2 min timeout threshold for stale lock recovery)
+            val timeoutThreshold = System.currentTimeMillis() - 2 * 60 * 1000L
             val acquisitionResult = withContext(Dispatchers.IO) {
                 uploadTaskDao.get().tryAcquireOwnership(draftId, UploadOwner.SERVICE, timeoutThreshold)
             }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.Flow
 import com.saurabh.artifact.repository.NotificationRepository
 import com.saurabh.artifact.repository.SavedArtifactManager
 import com.saurabh.artifact.repository.CommunityRepository
+import com.saurabh.artifact.repository.SettingsRepository
 import com.saurabh.artifact.service.AdManager
 import com.saurabh.artifact.service.FeedComposer
 import com.saurabh.artifact.service.PersonalizationEngine
@@ -110,7 +111,8 @@ class FeedViewModel @Inject constructor(
     private val diagnosticLogger: DiagnosticLogger,
     private val userRepository: UserRepository? = null,
     private val feedErrorClassifier: FeedErrorClassifier? = null,
-    private val databaseEncryptionManager: DatabaseEncryptionManager? = null
+    private val databaseEncryptionManager: DatabaseEncryptionManager? = null,
+    private val settingsRepository: SettingsRepository? = null
 ) : ViewModel(), MemoryTrimable {
 
     suspend fun classifyFeedError(error: Throwable): FeedErrorClassification {
@@ -255,6 +257,14 @@ class FeedViewModel @Inject constructor(
                 }
             }
         }
+
+        settingsRepository?.questionSource
+            ?.drop(1)
+            ?.distinctUntilChanged()
+            ?.onEach {
+                refreshReflectionPrompt()
+            }
+            ?.launchIn(viewModelScope)
 
         // Listen for save events
         viewModelScope.launch {

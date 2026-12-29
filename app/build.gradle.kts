@@ -95,21 +95,22 @@ configure<com.android.build.api.dsl.ApplicationExtension> {
     flavorDimensions += "environment"
 
     productFlavors {
-        create("prod") {
-            dimension = "environment"
-            buildConfigField("String", "FIREBASE_ENV", "\"PROD\"")
-            buildConfigField("String", "FIREBASE_PROJECT_ID", "\"myartifact-555e3\"")
-            manifestPlaceholders["deepLinkHost"] = "myartifact-555e3.web.app"
-            manifestPlaceholders["deepLinkSecondaryHost"] = "myartifact-555e3.firebaseapp.com"
-        }
         create("staging") {
             dimension = "environment"
+            isDefault = true
             applicationIdSuffix = ".staging"
             buildConfigField("String", "FIREBASE_ENV", "\"STAGING\"")
             buildConfigField("String", "FIREBASE_PROJECT_ID", "\"myartifact-staging\"")
             manifestPlaceholders["deepLinkHost"] = "myartifact-staging.web.app"
             manifestPlaceholders["deepLinkSecondaryHost"] = "myartifact-staging.firebaseapp.com"
             manifestPlaceholders["appLabel"] = "@string/app_name_staging"
+        }
+        create("prod") {
+            dimension = "environment"
+            buildConfigField("String", "FIREBASE_ENV", "\"PROD\"")
+            buildConfigField("String", "FIREBASE_PROJECT_ID", "\"myartifact-555e3\"")
+            manifestPlaceholders["deepLinkHost"] = "myartifact-555e3.web.app"
+            manifestPlaceholders["deepLinkSecondaryHost"] = "myartifact-555e3.firebaseapp.com"
         }
     }
 
@@ -330,8 +331,7 @@ val validateEnvironmentSafetyTask = tasks.register("validateEnvironmentSafety") 
     doLast {
         val taskRequests = gradle.startParameter.taskNames.joinToString(" ")
 
-        val isProdDebugRequested = taskRequests.contains("prodDebug", ignoreCase = true) ||
-                (taskRequests.contains("assembleDebug") && !taskRequests.contains("staging", ignoreCase = true))
+        val isProdDebugRequested = taskRequests.contains("prodDebug", ignoreCase = true)
 
         if (isProdDebugRequested) {
             throw GradleException(

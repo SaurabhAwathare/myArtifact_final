@@ -18,8 +18,14 @@ interface PromptDao {
     @Query("SELECT * FROM prompts WHERE category = :category")
     fun getPromptsByCategory(category: PromptCategory): Flow<List<PromptEntity>>
 
-    @Query("SELECT * FROM prompts WHERE isFavorite = 1")
+    @Query("SELECT * FROM prompts WHERE isFavorite = 1 OR id LIKE 'custom_%'")
     fun getFavoritePrompts(): Flow<List<PromptEntity>>
+
+    @Query("SELECT COUNT(*) FROM prompts WHERE isFavorite = 1 OR id LIKE 'custom_%'")
+    suspend fun getPersonalPromptsCount(): Int
+
+    @Query("DELETE FROM prompts WHERE id = :id AND (id LIKE 'custom_%' OR isFavorite = 1)")
+    suspend fun deletePersonalPromptById(id: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPrompts(prompts: List<PromptEntity>)

@@ -2,13 +2,12 @@ package com.saurabh.artifact.ui.settings
 
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
-import com.saurabh.artifact.security.ExportProgress
-import com.saurabh.artifact.security.ExportService
 import com.saurabh.artifact.util.ClipboardGuard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.saurabh.artifact.auth.CredentialHelper
 import com.saurabh.artifact.model.ArtifactLifecycle
+import com.saurabh.artifact.model.ReflectionPrompt
 import com.saurabh.artifact.model.UserSettings
 import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.repository.DraftRepository
@@ -32,7 +31,6 @@ sealed class SettingsUiEvent {
     object AccountDeleted : SettingsUiEvent()
     object LoggedOut : SettingsUiEvent()
     object ReauthenticationRequired : SettingsUiEvent()
-    object ExportStarted : SettingsUiEvent()
 }
 
 data class AccountInfo(val realName: SecureString, val email: SecureString)
@@ -62,8 +60,19 @@ class SettingsViewModel @Inject constructor(
     private val logoutCoordinator: com.saurabh.artifact.domain.auth.LogoutCoordinator,
     private val draftRepository: DraftRepository,
     val credentialHelper: CredentialHelper,
+    private val promptRepository: com.saurabh.artifact.repository.PromptRepository,
     private val diagnosticLogger: DiagnosticLogger
 ) : ViewModel() {
+
+    val questionSource: StateFlow<String> = repository.questionSource
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "DEFAULT")
+
+    val personalQuestions: StateFlow<List<ReflectionPrompt>> = promptRepository.observePersonalPrompts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val personalQuestionsCount: StateFlow<Int> = personalQuestions
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val unfinishedDraftCount: StateFlow<Int> = draftRepository.observeDrafts()
         .map { drafts -> drafts.count { it.lifecycle != ArtifactLifecycle.PUBLISHED } }
@@ -213,21 +222,50 @@ class SettingsViewModel @Inject constructor(
     private val _isDeleting = MutableStateFlow(false)
     val isDeleting: StateFlow<Boolean> = _isDeleting.asStateFlow()
 
-    private val _isExporting = MutableStateFlow(false)
-    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
-
     private val _deletionConfirmationInput = MutableStateFlow("")
     val deletionConfirmationInput: StateFlow<String> = _deletionConfirmationInput.asStateFlow()
 
     val isDeletionConfirmed = _deletionConfirmationInput.map { it == "DELETE" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    init {
+    fun setQuestionSource(source: String) {
         viewModelScope.launch {
-            ExportService.exportState.collect { progress ->
-                _isExporting.value = progress != null && 
-                                   progress !is ExportProgress.Complete && 
-                                   progress !is ExportProgress.Failed
+            repository.setQuestionSource(source)
+        }
+    }
+
+    fun addPersonalQuestion(text: String, onResult: (Boolean, String?) -> Unit) {
+        val currentUid = authRepository.currentUser.value?.uid ?: return
+        viewModelScope.launch {
+            val result = promptRepository.addPersonalQuestion(currentUid, text)
+            result.onSuccess {
+                onResult(true, null)
+            }.onFailure { e ->
+                onResult(false, e.message ?: "Failed to add question")
+            }
+        }
+    }
+
+    fun editPersonalQuestion(promptId: String, newText: String, onResult: (Boolean, String?) -> Unit) {
+        val currentUid = authRepository.currentUser.value?.uid ?: return
+        viewModelScope.launch {
+            val result = promptRepository.editPersonalQuestion(currentUid, promptId, newText)
+            result.onSuccess {
+                onResult(true, null)
+            }.onFailure { e ->
+                onResult(false, e.message ?: "Failed to edit question")
+            }
+        }
+    }
+
+    fun deletePersonalQuestion(promptId: String, onResult: (Boolean, String?) -> Unit) {
+        val currentUid = authRepository.currentUser.value?.uid ?: return
+        viewModelScope.launch {
+            val result = promptRepository.deletePersonalQuestion(currentUid, promptId)
+            result.onSuccess {
+                onResult(true, null)
+            }.onFailure { e ->
+                onResult(false, e.message ?: "Failed to delete question")
             }
         }
     }
@@ -340,16 +378,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun exportData(context: android.content.Context, outputUri: android.net.Uri) {
-        if (_isExporting.value) return
-        
-        diagnosticLogger.info(DiagnosticCategory.SETTINGS, "EXPORT_TRIGGERED")
-        ExportService.start(context, outputUri)
-        
-        viewModelScope.launch {
-            _events.emit(SettingsUiEvent.ExportStarted)
-        }
-    }
+
 
     /**
      * Demonstrates secure copying of sensitive user data.

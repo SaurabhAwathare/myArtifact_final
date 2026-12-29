@@ -1490,7 +1490,9 @@ export async function verifyTier3DeviceSignature(
       if (computedPayloadHash && computedPayloadHash !== actualPayloadDigest) {
         throw new functions.https.HttpsError("unauthenticated", "Payload digest mismatch.");
       }
-      computedPayloadHash = actualPayloadDigest;
+      if (computedPayloadHash) {
+        computedPayloadHash = actualPayloadDigest;
+      }
     }
 
     const tlvFields: CanonicalTlvFields = {

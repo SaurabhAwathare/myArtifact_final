@@ -16,8 +16,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -100,6 +105,9 @@ fun ArtifactCard(
     creatorProfile: User? = null,
     artifactDetail: com.saurabh.artifact.model.ArtifactDetail? = null,
     recommendationReason: com.saurabh.artifact.model.FeedRecommendationReason? = null,
+    isChaptersExpanded: Boolean = false,
+    onChapterCountClick: ((String) -> Unit)? = null,
+    onChapterSelect: ((Artifact, com.saurabh.artifact.model.ArtifactChapter) -> Unit)? = null,
 ) {
     if (hydrationLevel == com.saurabh.artifact.ui.feed.HydrationLevel.SHELL) {
         LightweightArtifactCard(artifact, onPlayClick, modifier, creatorProfile)
@@ -500,16 +508,39 @@ fun ArtifactCard(
                                     Spacer(modifier = Modifier.width(0.dp))
                                 }
 
-                                if (hydrationLevel >= HydrationLevel.METADATA &&
-                                    effectiveReactionCounts.totalCount > 0
-                                ) {
-                                    Spacer(modifier = Modifier.width(Spacing.Small))
-                                    ResonanceDisplay(
-                                        counts = effectiveReactionCounts,
-                                        isOwner = isOwner,
-                                        onClick = onResonatorsCountClick?.let { cb -> { cb(artifact.id) } }
-                                    )
+                                val showResonance = hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0
+                                val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.size >= 2
+
+                                if (showResonance || hasChapters) {
+                                    if (hasChapters) {
+                                        ChapterCountControl(
+                                            chapterCount = artifact.chapters.size,
+                                            isExpanded = isChaptersExpanded,
+                                            onClick = { onChapterCountClick?.invoke(artifact.id) }
+                                        )
+                                    }
+
+                                    if (showResonance) {
+                                        Spacer(modifier = Modifier.width(Spacing.Small))
+                                        ResonanceDisplay(
+                                            counts = effectiveReactionCounts,
+                                            isOwner = isOwner,
+                                            onClick = onResonatorsCountClick?.let { cb -> { cb(artifact.id) } }
+                                        )
+                                    }
                                 }
+                            }
+
+                            val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.size >= 2
+                            if (hasChapters && isChaptersExpanded) {
+                                Spacer(modifier = Modifier.height(Spacing.Medium))
+                                ArtifactChapterCarousel(
+                                    chapters = artifact.chapters,
+                                    onChapterClick = { chapter ->
+                                        onChapterSelect?.invoke(artifact, chapter)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         }
                     }
@@ -857,6 +888,130 @@ fun PreviewArtifactCardAtmospheric() {
                 currentUserId = "user_1",
                 modifier = Modifier.padding(vertical = Spacing.Medium)
             )
+        }
+    }
+}
+
+/**
+ * Compact interactive control displaying available chapter count.
+ * Positioned in the card's bottom action bar to the left of ResonateDisplay.
+ */
+@Composable
+fun ChapterCountControl(
+    chapterCount: Int,
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        color = ArtifactTheme.colors.surfaceLoom,
+        border = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = if (isExpanded) {
+                Color(0xFFFFB74D)
+            } else {
+                ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f)
+            }
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                contentDescription = "$chapterCount Chapters",
+                tint = if (isExpanded) Color(0xFFFFB74D) else ArtifactTheme.colors.onSurfaceAura,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "$chapterCount Chapters",
+                style = ArtifactTheme.typography.labelSmall,
+                color = if (isExpanded) Color(0xFFFFB74D) else ArtifactTheme.colors.onSurfaceAura,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (isExpanded) Color(0xFFFFB74D) else ArtifactTheme.colors.onSurfaceMuted,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Horizontally swipeable chapter carousel expanded underneath ArtifactCard.
+ * Displays one full card + next card partially visible (260dp width).
+ */
+@Composable
+fun ArtifactChapterCarousel(
+    chapters: List<com.saurabh.artifact.model.ArtifactChapter>,
+    onChapterClick: (com.saurabh.artifact.model.ArtifactChapter) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+
+    androidx.compose.foundation.lazy.LazyRow(
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        itemsIndexed(chapters) { index, chapter ->
+            val timeText = com.saurabh.artifact.util.TimeUtils.formatDurationMillis(chapter.startTimeMs, configuration)
+
+            Surface(
+                onClick = { onChapterClick(chapter) },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                color = Color(0xFF1E1E24),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFFB74D).copy(alpha = 0.35f)),
+                modifier = Modifier.width(260.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "CHAPTER ${index + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFFB74D),
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.6f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = chapter.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            lineHeight = 20.sp
+                        ),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

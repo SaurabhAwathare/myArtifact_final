@@ -179,28 +179,37 @@ class PublishingOrchestrator @Inject constructor(
         Result.success(result)
     }
 
-    private fun enqueuePublishingWork(draftId: String) {
-        val inputData = workDataOf(PublishingWorker.KEY_DRAFT_ID to draftId)
-        
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
+    private suspend fun enqueuePublishingWork(draftId: String, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
+        val workInfos = try {
+            workManager.getWorkInfosForUniqueWork(WorkNames.forPublishing(draftId)).await()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val isRunning = workInfos.any { it.state == WorkInfo.State.RUNNING }
 
-        val publishingWork = OneTimeWorkRequestBuilder<PublishingWorker>()
-            .setInputData(inputData)
-            .setConstraints(constraints)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-            .addTag(WorkNames.forPublishing(draftId))
-            .addTag(SessionConstants.TAG_USER_SESSION_WORK)
-            .build()
+        if (!isRunning) {
+            val inputData = workDataOf(PublishingWorker.KEY_DRAFT_ID to draftId)
 
-        workManager.enqueueUniqueWork(
-            WorkNames.forPublishing(draftId),
-            ExistingWorkPolicy.KEEP,
-            publishingWork
-        )
-        Log.d("PUBLISH_TRACE", "Publishing worker enqueued.")
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val publishingWork = OneTimeWorkRequestBuilder<PublishingWorker>()
+                .setInputData(inputData)
+                .setConstraints(constraints)
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                .addTag(WorkNames.forPublishing(draftId))
+                .addTag(SessionConstants.TAG_USER_SESSION_WORK)
+                .build()
+
+            workManager.enqueueUniqueWork(
+                WorkNames.forPublishing(draftId),
+                policy,
+                publishingWork
+            )
+            Log.d("PUBLISH_TRACE", "Publishing worker enqueued with policy $policy.")
+        }
     }
 
     suspend fun retryPublishing(draftId: String) = withContext(Dispatchers.IO) {
@@ -217,7 +226,7 @@ class PublishingOrchestrator @Inject constructor(
         if (draft.status.publication is SyncStatus.Failed || draft.lifecycle == ArtifactLifecycle.READY_TO_PUBLISH) {
             draftRepository.updateUploadStatus(draftId, SyncStatus.Queued)
             UploadService.start(context, draftId)
-            enqueuePublishingWork(draftId)
+            enqueuePublishingWork(draftId, ExistingWorkPolicy.REPLACE)
         }
     }
 }

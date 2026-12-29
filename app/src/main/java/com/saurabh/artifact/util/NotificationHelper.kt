@@ -79,9 +79,6 @@ object NotificationHelper {
     const val CHANNEL_NAME_UPLOADS = "Upload Status"
     const val CHANNEL_DESC_UPLOADS = "Status updates for your artifact uploads."
 
-    const val CHANNEL_ID_EXPORTS = "exports_channel"
-    const val CHANNEL_NAME_EXPORTS = "Data Export"
-    const val CHANNEL_DESC_EXPORTS = "Progress and results for your personal data exports."
 
     const val CHANNEL_ID_PLAYBACK = "playback_channel"
     const val CHANNEL_NAME_PLAYBACK = "Playback"
@@ -139,14 +136,6 @@ object NotificationHelper {
                 setShowBadge(false) // Uploads don't need badges
             }
 
-            // Create Exports Channel (IMPORTANCE_DEFAULT to ensure visibility during long-running tasks)
-            val exportsChannel = NotificationChannel(
-                CHANNEL_ID_EXPORTS,
-                CHANNEL_NAME_EXPORTS,
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = CHANNEL_DESC_EXPORTS
-            }
 
             // Create Playback Channel (IMPORTANCE_LOW - non-interruptive updates)
             val playbackChannel = NotificationChannel(
@@ -168,86 +157,8 @@ object NotificationHelper {
             }
             
             notificationManager.createNotificationChannels(
-                listOf(interactionsChannel, resonancesChannel, remindersChannel, uploadsChannel, exportsChannel, playbackChannel, criticalAlertsChannel)
+                listOf(interactionsChannel, resonancesChannel, remindersChannel, uploadsChannel, playbackChannel, criticalAlertsChannel)
             )
-        }
-    }
-
-    const val EXPORT_NOTIFICATION_ID = 5001
-
-    fun buildExportProgressNotification(
-        context: Context,
-        statusText: String,
-        isIndeterminate: Boolean = true,
-        progress: Int = 0,
-        cancelIntent: PendingIntent? = null
-    ): Notification {
-        return NotificationCompat.Builder(context, CHANNEL_ID_EXPORTS)
-            .setContentTitle("Exporting your Artifacts")
-            .setContentText(statusText)
-            .setSmallIcon(R.drawable.ic_notification_small)
-            .setOngoing(true)
-            .setProgress(100, progress, isIndeterminate)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .apply {
-                cancelIntent?.let {
-                    addAction(R.drawable.ic_notification_small, "Cancel", it)
-                }
-            }
-            .build()
-    }
-
-    suspend fun updateExportProgress(
-        context: Context,
-        statusText: String,
-        isIndeterminate: Boolean = true,
-        progress: Int = 0,
-        cancelIntent: PendingIntent? = null
-    ) {
-        if (!isNotificationEnabled(context)) return
-
-        try {
-            if (hasNotificationPermission(context)) {
-                val notification = buildExportProgressNotification(context, statusText, isIndeterminate, progress, cancelIntent)
-                NotificationManagerCompat.from(context).notify(EXPORT_NOTIFICATION_ID, notification)
-            }
-        } catch (_: SecurityException) {
-            // Permission revoked mid-operation
-        }
-    }
-
-    suspend fun showExportResultNotification(
-        context: Context,
-        title: String,
-        message: String,
-        isSuccess: Boolean,
-        fileName: String? = null
-    ) {
-        if (!isNotificationEnabled(context)) return
-
-        try {
-            if (hasNotificationPermission(context)) {
-                val finalMessage = if (isSuccess && fileName != null) {
-                    "$fileName\n$message"
-                } else {
-                    message
-                }
-
-                val notification = NotificationCompat.Builder(context, CHANNEL_ID_EXPORTS)
-                    .setContentTitle(title)
-                    .setContentText(finalMessage)
-                    .setSmallIcon(R.drawable.ic_notification_small)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(finalMessage))
-                    .setAutoCancel(true)
-                    .setPriority(if (isSuccess) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_HIGH)
-                    .build()
-                
-                NotificationManagerCompat.from(context).notify(EXPORT_NOTIFICATION_ID + (if (isSuccess) 1 else 2), notification)
-            }
-        } catch (_: SecurityException) {
-            // Permission revoked
         }
     }
 

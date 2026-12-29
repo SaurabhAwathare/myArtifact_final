@@ -7,6 +7,7 @@ import com.saurabh.artifact.repository.PromptRepository
 import com.saurabh.artifact.repository.PromptSyncRepository
 import dagger.Lazy
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,6 +20,7 @@ import javax.inject.Singleton
 class ReflectionPromptManager @Inject constructor(
     private val promptRepository: PromptRepository,
     private val promptSyncRepository: Lazy<PromptSyncRepository>? = null,
+    private val settingsRepository: Lazy<com.saurabh.artifact.repository.SettingsRepository>? = null,
 ) {
 
     /**
@@ -53,6 +55,18 @@ class ReflectionPromptManager @Inject constructor(
         userId: String,
         startBatchNumber: Int = 1
     ): PromptSelectionResult = withContext(Dispatchers.IO) {
+        val configuredSource = try {
+            settingsRepository?.get()?.questionSource?.firstOrNull()?.uppercase() ?: "DEFAULT"
+        } catch (_: Exception) {
+            "DEFAULT"
+        }
+
+        if (configuredSource == "PERSONAL") {
+            val personalPrompts = promptRepository.getPersonalPromptsForUser(userId)
+            if (personalPrompts.isNotEmpty()) {
+                return@withContext PromptSelectionResult.Success(personalPrompts.first(), startBatchNumber)
+            }
+        }
         promptRepository.getNextPromptInProgression(userId, startBatchNumber)
     }
 
@@ -64,6 +78,18 @@ class ReflectionPromptManager @Inject constructor(
         userId: String,
         batchNumber: Int
     ): PromptSelectionResult = withContext(Dispatchers.IO) {
+        val configuredSource = try {
+            settingsRepository?.get()?.questionSource?.firstOrNull()?.uppercase() ?: "DEFAULT"
+        } catch (_: Exception) {
+            "DEFAULT"
+        }
+
+        if (configuredSource == "PERSONAL") {
+            val personalPrompts = promptRepository.getPersonalPromptsForUser(userId)
+            if (personalPrompts.isNotEmpty()) {
+                return@withContext PromptSelectionResult.Success(personalPrompts.first(), batchNumber)
+            }
+        }
         promptRepository.getPromptForBatch(userId, batchNumber)
     }
 

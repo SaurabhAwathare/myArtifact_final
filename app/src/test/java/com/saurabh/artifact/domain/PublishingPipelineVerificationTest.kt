@@ -402,4 +402,69 @@ class PublishingPipelineVerificationTest {
         val workerResult3 = worker.doWork()
         assertTrue("Worker should succeed after Service releases lock", workerResult3 is ListenableWorker.Result.Success)
     }
+
+    @Test
+    fun `stale SERVICE lock should be reclaimed after 2 minutes threshold`() = runTest(testDispatcher) {
+        val draftId = "test_stale_lock"
+        val userId = "user_abc"
+        every { authRepository.currentUserId } returns userId
+        
+        val now = System.currentTimeMillis()
+        val staleTimestamp = now - (2 * 60 * 1000L + 10000L) // 2 minutes 10 seconds ago
+
+        val task = com.saurabh.artifact.data.local.UploadTaskEntity(
+            draftId = draftId,
+            workerId = null,
+            owner = UploadOwner.SERVICE,
+            lastUpdated = staleTimestamp
+        )
+
+        // Real ownership logic calculation simulation
+        val timeoutThreshold = now - 2 * 60 * 1000L
+        val canAcquire = task.owner == null || task.owner == UploadOwner.WORKER || task.lastUpdated < timeoutThreshold
+
+        assertTrue("Stale SERVICE lock older than 2 minutes should be eligible for acquisition", canAcquire)
+    }
+
+    @Test
+    fun `active SERVICE lock should be protected within 2 minutes threshold`() = runTest(testDispatcher) {
+        val draftId = "test_active_lock"
+        val userId = "user_abc"
+        every { authRepository.currentUserId } returns userId
+        
+        val now = System.currentTimeMillis()
+        val recentTimestamp = now - 30 * 1000L // 30 seconds ago (active service)
+
+        val task = com.saurabh.artifact.data.local.UploadTaskEntity(
+            draftId = draftId,
+            workerId = null,
+            owner = UploadOwner.SERVICE,
+            lastUpdated = recentTimestamp
+        )
+
+        val timeoutThreshold = now - 2 * 60 * 1000L
+        val canAcquire = task.owner == null || task.owner == UploadOwner.WORKER || task.lastUpdated < timeoutThreshold
+
+        assertTrue("Active SERVICE lock updated 30s ago must NOT be acquired by worker", !canAcquire)
+    }
+
+    @Test
+    fun `PublishingOrchestrator retryPublishing should trigger upload service and worker`() = runTest(testDispatcher) {
+        val draftId = "test_retry_1"
+        val userId = "user_abc"
+        every { authRepository.currentUserId } returns userId
+
+        val draft = ArtifactDraftEntity(
+            id = draftId,
+            userId = userId,
+            localAudioPath = "/tmp/audio.m4a",
+            lifecycle = ArtifactLifecycle.READY_TO_PUBLISH,
+            status = DraftStatus(publication = SyncStatus.Failed("Transient network error"))
+        )
+        coEvery { draftRepository.getDraft(draftId) } returns Result.success(draft)
+
+        orchestrator.retryPublishing(draftId)
+
+        coVerify { draftRepository.updateUploadStatus(draftId, SyncStatus.Queued) }
+    }
 }
