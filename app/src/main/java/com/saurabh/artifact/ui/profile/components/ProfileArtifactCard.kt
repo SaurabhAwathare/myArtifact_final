@@ -387,7 +387,7 @@ fun ProfileArtifactCard(
                                 )
                                 Spacer(modifier = Modifier.width(Spacing.Small))
                                 Text(
-                                    text = if (isListened) "Ready to publish" else "Review to publish (${(reviewProgress * 100).toInt()}%)",
+                                    text = "Ready to publish",
                                     style = ArtifactTheme.typography.labelMedium,
                                     color = ArtifactTheme.colors.onSurfaceMuted,
                                     maxLines = 1,

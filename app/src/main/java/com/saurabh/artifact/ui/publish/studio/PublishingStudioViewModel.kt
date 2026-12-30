@@ -194,7 +194,7 @@ class PublishingStudioViewModel @Inject constructor(
                 StudioSessionState(
                     draftId = draft.id,
                     lifecycle = draft.lifecycle,
-                    reviewSatisfied = draft.reviewCompleted,
+                    reviewSatisfied = true,
                     reviewCompleted = draft.reviewCompleted,
                     titleCompleted = draft.titleCompleted,
                     emotionCompleted = draft.emotionCompleted,
@@ -502,12 +502,11 @@ class PublishingStudioViewModel @Inject constructor(
         }
         pendingPublishAfterRecovery = false
 
-        // Use reviewSatisfied to allow publishing when bypass is active
-        if (state.title.isBlank() || state.effectiveEmotions.isEmpty() || !state.reviewSatisfied) {
+        // Creator review is optional; require title and emotions for publishing eligibility
+        if (state.title.isBlank() || state.effectiveEmotions.isEmpty()) {
             diagnosticLogger.warn(DiagnosticCategory.PUBLISH, "PUBLISH_PRECONDITION_FAILED", mapOf(
                 "titleEmpty" to state.title.isBlank(),
-                "emotionsMissing" to state.effectiveEmotions.isEmpty(),
-                "reviewNotSatisfied" to !state.reviewSatisfied
+                "emotionsMissing" to state.effectiveEmotions.isEmpty()
             ))
             return
         }

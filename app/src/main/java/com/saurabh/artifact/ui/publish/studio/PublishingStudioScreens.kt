@@ -416,7 +416,7 @@ fun StudioBottomBar(
                         .fillMaxWidth()
                         .height(56.dp),
                     shape = CardShape,
-                    enabled = !state.isPublishing && state.reviewCompleted && state.titleCompleted && state.emotionCompleted,
+                    enabled = !state.isPublishing && state.titleCompleted && state.emotionCompleted,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ArtifactTheme.colors.goldAura,
                         contentColor = Obsidian950,
@@ -454,7 +454,7 @@ fun StudioBottomBar(
                         .height(56.dp),
                     shape = CardShape,
                     enabled = when (state.currentStep) {
-                        StudioStep.REVIEW -> state.reviewCompleted
+                        StudioStep.REVIEW -> true
                         StudioStep.DETAILS -> state.titleCompleted && state.emotionCompleted
                         StudioStep.PROCESSING,
                         StudioStep.PUBLISHING,
@@ -657,9 +657,9 @@ fun StudioReviewStep(
                         color = ArtifactTheme.colors.onSurfaceMuted.copy(alpha = 0.5f)
                     )
                     Text(
-                        text = "95% Required",
+                        text = "Optional Preview",
                         style = ArtifactTheme.typography.labelSmall,
-                        color = if (state.coveragePercent >= 0.95f) TrustMoss else ArtifactTheme.colors.goldAura,
+                        color = ArtifactTheme.colors.goldAura,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
@@ -669,57 +669,29 @@ fun StudioReviewStep(
                     )
                 }
 
-                // Requirements feedback
-                if (state.reviewCompleted) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = TrustMoss.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, TrustMoss.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
+                // Voluntary review info banner
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Obsidian950.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, Obsidian700),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(Spacing.Medium),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(Spacing.Medium),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = TrustMoss,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Review requirement met. You can now continue.",
-                                style = ArtifactTheme.typography.bodySmall,
-                                color = ArtifactTheme.colors.onSurfaceMain,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Obsidian950.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, Obsidian700),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(Spacing.Medium),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = null,
-                                tint = ArtifactTheme.colors.goldAura,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Listen to at least 95% of your recording and reach the end before continuing.",
-                                style = ArtifactTheme.typography.bodySmall,
-                                color = ArtifactTheme.colors.onSurfaceMuted
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = ArtifactTheme.colors.goldAura,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Audio review is optional. You may preview your recording or tap Continue at any time.",
+                            style = ArtifactTheme.typography.bodySmall,
+                            color = ArtifactTheme.colors.onSurfaceMuted
+                        )
                     }
                 }
             }
@@ -1093,16 +1065,16 @@ fun StudioApprovalStep(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = if (state.reviewCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
+                            imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = if (state.reviewCompleted) TrustMoss else ArtifactTheme.colors.goldAura,
+                            tint = TrustMoss,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (state.reviewCompleted) "Verified" else "${(state.coveragePercent * 100).toInt()}% reviewed",
+                            text = "Ready to publish",
                             style = ArtifactTheme.typography.bodyMedium,
-                            color = if (state.reviewCompleted) TrustMoss else ArtifactTheme.colors.goldAura,
+                            color = TrustMoss,
                             fontWeight = FontWeight.Medium
                         )
                     }
