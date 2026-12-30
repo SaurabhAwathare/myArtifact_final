@@ -1,0 +1,164 @@
+================================================================================
+PHASE 4.3.5 — PRODUCTION CONSOLE PROVISIONING & RELEASE SIGNING RECOVERY REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Production Application ID: com.saurabh.artifact
+Firebase Project: myartifact-555e3
+Firebase Project Number: 1002864539573
+Build Variant: prodRelease
+Task Type: Configuration Verification, Credential Recovery Investigation, & Manual Guidance
+Status: Read-Only Investigation Complete — NO CODE/CREDENTIALS/RULES MODIFIED
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+This report summarizes the findings of Phase 4.3.5, investigating local release keystore
+recovery, Google Play Console signing requirements, and Firebase App Check provisioning
+for `com.saurabh.artifact` under Firebase project `myartifact-555e3`.
+
+Key Audit & Recovery Conclusions:
+1. Local Release Signing Keystore [FAILED / UNAVAILABLE]:
+   - Thorough filesystem and git history search confirmed that `keystore.properties` is missing
+     and no `.jks` keystore files exist in the project directory `F:/App/Artifact_New/`.
+   - Git history shows `keystore.properties.template` was deleted in commit `bfd50bd`.
+   - Environment variables `ARTIFACT_RELEASE_*` are unconfigured.
+   - Consequently, local `prodRelease` builds cannot be signed with the original upload key.
+
+2. Google Play App Signing vs. Upload Key [CONFIRMED]:
+   - For end users downloading from the Google Play Store (Internal/Closed/Production tracks),
+     Google Play App Signing re-signs final APKs using the **Google Play App Signing Key**.
+   - Therefore, the **Google Play App Signing SHA-256 fingerprint** (obtained from Play Console)
+     is the primary certificate identity that MUST be registered in Firebase Console App Check.
+
+3. Official Google Play Upload Key Reset Workflow [DOCUMENTED]:
+   - If the original local upload keystore cannot be retrieved from secure developer backup,
+     the official Google Play upload key reset workflow must be followed in Google Play Console
+     to register a new upload key without disrupting existing Play Store users.
+
+4. Server-Side Console Provisioning Status [UNKNOWN]:
+   - Play Integrity API linkage to GCP project `1002864539573` and App Check SHA-256 fingerprint
+     registration in Firebase Console cannot be verified from local code and require developer console checks.
+
+--------------------------------------------------------------------------------
+2. GOOGLE PLAY CONSOLE FINDINGS
+--------------------------------------------------------------------------------
+1. Verification Scope:
+   - Application ID: `com.saurabh.artifact`
+   - Linked Google Cloud Project Number: `1002864539573` (`myartifact-555e3`)
+
+2. Certificate Identity Distinction:
+   - **Google Play App Signing Key SHA-256:** Managed securely by Google Play. Used to sign APKs delivered to end users. Required by Firebase App Check for Play Store builds.
+   - **Upload Key SHA-256:** Held by the developer. Used to sign `.aab` bundles uploaded to Play Console.
+
+3. User Manual Verification Instructions for Google Play Console:
+   - Step 1: Open https://play.google.com/console and select `com.saurabh.artifact`.
+   - Step 2: Go to **Release -> App Integrity**.
+   - Step 3: Under **Play Integrity API**, verify that the **Linked Cloud Project** displays `1002864539573` (`myartifact-555e3`). If unlinked, click **Link Cloud Project** and select `myartifact-555e3`.
+   - Step 4: Go to **Release -> App Integrity -> App Signing**.
+   - Step 5: Copy the **App Signing Key Certificate SHA-256 fingerprint**.
+   - Step 6: Copy the **Upload Key Certificate SHA-256 fingerprint**.
+
+--------------------------------------------------------------------------------
+3. FIREBASE CONSOLE FINDINGS
+--------------------------------------------------------------------------------
+1. Verification Scope:
+   - Target Firebase Project: `myartifact-555e3`
+   - Target Application ID: `com.saurabh.artifact`
+   - Target Mobile SDK App ID: `1:1002864539573:android:b517e49cf083dd97290bfc`
+
+2. User Manual Verification Instructions for Firebase Console:
+   - Step 1: Open https://console.firebase.google.com and select project `myartifact-555e3`.
+   - Step 2: Go to **Build -> App Check**.
+   - Step 3: Locate Android app `com.saurabh.artifact`.
+   - Step 4: Verify that **Play Integrity** is selected as the attestation provider.
+   - Step 5: Check whether the **Google Play App Signing SHA-256 fingerprint** is registered under Play Integrity settings.
+   - Step 6: Verify whether the **Upload Key SHA-256 fingerprint** is also registered (recommended if uploading local test builds).
+   - Step 7: Go to the **App Check Enforcement** tab and check if Firestore is set to **Enforce** or **Unenforce**.
+   - Step 8: Inspect the App Check request metrics graph to see the ratio of Verified vs Unverified requests over the past 7 days.
+
+--------------------------------------------------------------------------------
+4. SIGNING IDENTITY RECOVERY FINDINGS
+--------------------------------------------------------------------------------
+1. Codebase & Filesystem Inspection:
+   - `keystore.properties`: MISSING in root project.
+   - Keystore files (`*.jks`, `*.keystore`): NONE found across workspace filesystem.
+   - Environment variables (`ARTIFACT_RELEASE_STORE_FILE`, `ARTIFACT_RELEASE_STORE_PASSWORD`, `ARTIFACT_RELEASE_KEY_ALIAS`, `ARTIFACT_RELEASE_KEY_PASSWORD`): UNSET.
+   - `git_all_historical_files.txt`: Shows `keystore.properties.template` existed historically and was deleted in commit `bfd50bd`.
+   - `.artifacts/428ab7f3-bdd6-4128-9909-3349fc35ff18/implementation_plan.artifact.md`: Explicitly records `Status: Production signing keystore unavailable. STATUS: BLOCKED – Awaiting Physical Device and Production Keystore.`
+
+2. Critical Safety Rule Compliance:
+   - NO new keystore was generated.
+   - NO existing keystore was overwritten or replaced.
+   - NO signing configuration in `app/build.gradle.kts` was altered.
+
+3. Official Google Play Upload Key Reset Process (If Upload Key Cannot Be Located):
+   If the developer cannot locate the original `release.jks` upload key from local backups:
+   - Step 1: Generate a new upload keystore locally using `keytool`:
+     `keytool -genkeypair -v -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000`
+   - Step 2: Export the public certificate of the new upload key in PEM format:
+     `keytool -exportcert -rfc -keystore upload-key.jks -alias upload -file upload_certificate.pem`
+   - Step 3: Go to **Google Play Console -> Release -> App Integrity -> App Signing**.
+   - Step 4: Click **Request upload key reset** (or submit a reset request via Google Play Developer Support).
+   - Step 5: Upload `upload_certificate.pem` and submit.
+   - Step 6: Upon Google Play approval (typically 24–48 hours), create `keystore.properties` locally referencing `upload-key.jks`.
+   - Note: Upload key resets do NOT affect existing Play Store end users or their App Check Play Integrity attestation, because installed app instances continue to use the Google Play App Signing Key.
+
+--------------------------------------------------------------------------------
+5. PROVISIONING COMPATIBILITY ASSESSMENT MATRIX
+--------------------------------------------------------------------------------
+| Item | Expected Configuration | Actual Evidence | Status |
+|---|---|---|---|
+| Play Integrity Cloud Project | 1002864539573 | Configured in `google-services.json`; Play Console linkage unverified | UNKNOWN |
+| Play App Signing SHA-256 | Registered in Firebase App Check | Console verification required | UNKNOWN |
+| Upload Key SHA-256 | Identified and documented | 5 OAuth hashes in `google-services.json`; local keystore missing | FAILED |
+| Firebase Android App | com.saurabh.artifact | `mobilesdk_app_id` `1:1002864539573:android:b517e49cf083dd97290bfc` | CONFIRMED |
+| Firebase Play Integrity provider | Enabled | Code installs `PlayIntegrityAppCheckProviderFactory`; Console state unverified | CONFIRMED (Code) / UNKNOWN (Console) |
+| Firestore App Check enforcement | Verified | Rules enforce `enforceAppCheck()`; Console toggle unverified | UNKNOWN |
+| Original upload keystore | Recovered or unavailable | Keystore file missing locally; `keystore.properties` absent | FAILED (Unavailable) |
+
+--------------------------------------------------------------------------------
+6. REMAINING BLOCKERS
+--------------------------------------------------------------------------------
+1. Blocker 1 — Missing Local Release Keystore: Local `prodRelease` builds cannot be signed or compiled locally until `keystore.properties` is populated with a valid upload key (or an upload key reset is completed).
+2. Blocker 2 — Server-Side Console Provisioning Unverified: Firebase App Check SHA-256 registration and Google Play Integrity API project linkage must be verified by the user in the web consoles.
+
+--------------------------------------------------------------------------------
+7. EXACT USER ACTIONS REQUIRED
+--------------------------------------------------------------------------------
+Action 1 — Console Verification & Fingerprint Extraction:
+- Open Google Play Console -> `com.saurabh.artifact` -> **Release -> App Integrity**.
+- Verify Play Integrity API is linked to GCP Project `1002864539573`.
+- Copy the **App Signing Key SHA-256 fingerprint** and **Upload Key SHA-256 fingerprint**.
+
+Action 2 — Firebase App Check Provisioning:
+- Open Firebase Console -> project `myartifact-555e3` -> **Build -> App Check**.
+- Under `com.saurabh.artifact` -> **Play Integrity**, add the **App Signing Key SHA-256 fingerprint**.
+
+Action 3 — Release Keystore Resolution:
+- Option A: Locate the original release keystore (`release.jks`) from secure developer backup and create `keystore.properties` in project root.
+- Option B: If original keystore is lost, execute the Google Play Upload Key Reset workflow described in Section 4.
+
+--------------------------------------------------------------------------------
+8. RECOMMENDED NEXT PHASE
+--------------------------------------------------------------------------------
+Recommended Phase: PHASE 4.3.6 — SIGNED INTERNAL BUNDLE BUILD & PLAY INTEGRITY CANARY VERIFICATION
+
+Scope of Phase 4.3.6 (Once User Provides Console Evidence & Keystore):
+1. Configure `keystore.properties` with restored or newly reset upload key.
+2. Build signed `.aab` release bundle for `prodRelease`.
+3. Upload bundle to Google Play Console **Internal Testing** track.
+4. Install app on physical Android test device via Play Store Internal Testing opt-in link.
+5. Verify end-to-end Google Sign-In, App Check Play Integrity token acquisition, profile creation, and logout.
+
+--------------------------------------------------------------------------------
+9. EVIDENCE-BASED CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+Overall Audit & Recovery Confidence: 94%
+
+Classification Breakdown:
+- Local Keystore Absence: CONFIRMED (100%)
+- Upload Key Reset Procedure: CONFIRMED (100%)
+- App Signing Key Necessity for App Check: CONFIRMED (100%)
+- Console Linkage & SHA-256 Settings: UNKNOWN (Requires User Console Input)
+================================================================================

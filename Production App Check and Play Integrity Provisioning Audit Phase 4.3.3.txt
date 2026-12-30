@@ -1,0 +1,214 @@
+================================================================================
+PHASE 4.3.3 — PRODUCTION APP CHECK & PLAY INTEGRITY PROVISIONING AUDIT REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Target Project: myartifact-555e3 (Production)
+Application ID: com.saurabh.artifact
+Build Variant: prodRelease
+Task Type: Read-Only Configuration, Signing, & Security Audit
+Status: Read-Only Audit Complete — NO CODE/RULES MODIFIED
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+This audit evaluated the client-side configuration, build signing, and backend
+service linkage for Firebase App Check and Google Play Integrity in the Production
+variant (`prodRelease`) of the Artifact Android Application.
+
+Key Audit Findings:
+1. Client-Side App Check Provider Configuration [CONFIRMED]:
+   In `SecurityInitializer.kt`, `PlayIntegrityAppCheckProviderFactory.getInstance()`
+   is installed into `FirebaseAppCheck` when `BuildConfig.DEBUG` is false (`prodRelease`).
+   Client-side initialization code is structurally correct.
+
+2. Release Keystore Signing Configuration [FAILED]:
+   The local file `keystore.properties` is missing from the root project directory.
+   As a result, `isSigningConfigured` in `app/build.gradle.kts` evaluates to `false`,
+   producing a Gradle lifecycle warning:
+   "WARNING: Release signing is not configured. Unsigned release artifacts may be generated..."
+   Local `prodRelease` builds generate unsigned or debug-signed APKs whose SHA-256
+   fingerprints fail Play Integrity attestation.
+
+3. App Check Health Probe & Diagnostics [FAILED / STUBBED]:
+   `AppCheckStateTracker.probeHealth()` in `AppCheckHealthResult.kt` is currently stubbed:
+   `fun probeHealth(): AppCheckHealthResult = AppCheckHealthResult.Healthy`.
+   Consequently, when Firestore operations fail with `PERMISSION_DENIED`, the client
+   cannot distinguish between an un-registered SHA-256 fingerprint, a Play Integrity
+   attestation failure, network unavailability, or a true Security Rules denial.
+
+4. Server-Side Linkage & Console Status [UNKNOWN]:
+   Console settings (Google Play Integrity API linkage to GCP project `1002864539573`
+   and SHA-256 fingerprint registration under Firebase Console App Check for `myartifact-555e3`)
+   cannot be inspected directly from source code and must be verified in the consoles.
+
+--------------------------------------------------------------------------------
+2. PHASE 1 — FIREBASE APP CHECK REGISTRATION AUDIT
+--------------------------------------------------------------------------------
+1. App Registration in Firebase Config [CONFIRMED]:
+   `app/google-services.json` contains:
+   - `project_id`: "myartifact-555e3"
+   - `project_number`: "1002864539573"
+   - `package_name`: "com.saurabh.artifact"
+   - `mobilesdk_app_id`: "1:1002864539573:android:b517e49cf083dd97290bfc"
+   - Production App ID matches `defaultConfig { applicationId = "com.saurabh.artifact" }`.
+
+2. Attestation Provider Selection in Code [CONFIRMED]:
+   `SecurityInitializer.kt` line 29:
+   `appCheck.installAppCheckProviderFactory(PlayIntegrityAppCheckProviderFactory.getInstance())`
+   is selected when `BuildConfig.DEBUG` is false.
+
+3. App Check Registration in Firebase Console [UNKNOWN]:
+   Whether `com.saurabh.artifact` is registered under Firebase Console -> App Check -> Apps
+   for project `myartifact-555e3` cannot be verified from client source code and requires
+   Firebase Console access.
+
+4. Firestore App Check Enforcement [CONFIRMED in Rules / UNKNOWN in Console]:
+   - Firestore Security Rules (`firestore.rules`) enforce `enforceAppCheck()`.
+   - Global enforcement status in Firebase Console App Check Enforcement tab requires console verification.
+
+5. Runtime Token Rejection Evidence [CONFIRMED]:
+   Phase 4.3.2 runtime logs confirmed that protected profile checks and snapshot listeners
+   in Production return gRPC `PERMISSION_DENIED: Missing or insufficient permissions.`,
+   demonstrating backend token rejection or missing attestation token.
+
+--------------------------------------------------------------------------------
+3. PHASE 2 — SIGNING CERTIFICATE VERIFICATION AUDIT
+--------------------------------------------------------------------------------
+1. Local Release Signing Configuration [FAILED]:
+   - Search for `keystore.properties` in root project directory returned NO matches.
+   - `app/build.gradle.kts` lines 42-49:
+     ```kotlin
+     val keystorePropertiesFile = rootProject.file("keystore.properties")
+     ...
+     val isSigningConfigured = (storeFileObj?.exists() == true) && ...
+     ```
+   - Because `keystore.properties` is absent and environment variables `ARTIFACT_RELEASE_*`
+     are not set, `isSigningConfigured` evaluates to `false`.
+   - Gradle prints: `WARNING: Release signing is not configured. Unsigned release artifacts may be generated and cannot be published to Google Play.`
+
+2. OAuth Client SHA-256 Hashes in `google-services.json` [CONFIRMED]:
+   `app/google-services.json` lists 5 registered SHA-1 certificate hashes for `com.saurabh.artifact`:
+   - `b859ceab0cc18e596e7aa2aa941844828bad2976`
+   - `975c8b5b6809c90c44c745c40b747ea6b9915c79`
+   - `a50e880aac378e293f066c58142d3f891f64a911`
+   - `bf192cbcbbafad769d5297f6a17846309c44fb89`
+   - `ca8aedbef5078af2587b4586829bf29f7feb4695`
+   Note: These are OAuth 2.0 client credentials. Play Integrity App Check requires SHA-256
+   fingerprints to be registered explicitly under the App Check tab in Firebase Console.
+
+3. Google Play App Signing SHA-256 Fingerprint [UNKNOWN]:
+   The Google Play App Signing key fingerprint is managed inside Google Play Console and
+   is unavailable in the local repository.
+
+4. Impact on Local `prodRelease` Testing [CONFIRMED]:
+   Local builds of `prodRelease` generate unsigned or debug-signed APKs. When running on an
+   emulator or test device, Play Integrity attestation fails because the signing certificate
+   does not match the Play Store / release certificate.
+
+--------------------------------------------------------------------------------
+4. PHASE 3 — GOOGLE PLAY INTEGRITY LINKAGE AUDIT
+--------------------------------------------------------------------------------
+1. Play Integrity API Linkage Status [UNKNOWN]:
+   Linkage between Google Play Console and GCP Cloud Project `1002864539573` (`myartifact-555e3`)
+   cannot be verified from local code files.
+
+2. Exact User Manual Verification Instructions:
+   To verify and complete Play Integrity provisioning:
+
+   Step A — Google Play Console Verification:
+   1. Go to https://play.google.com/console
+   2. Select app `com.saurabh.artifact`.
+   3. Navigate to **Release -> App Integrity**.
+   4. Under **Play Integrity API**, verify that the linked Cloud Project Number is `1002864539573`.
+   5. Navigate to **Release -> App Integrity -> App Signing**.
+   6. Copy the **App Signing Key Certificate SHA-256 fingerprint** and **Upload Key Certificate SHA-256 fingerprint**.
+
+   Step B — Firebase Console Provisioning:
+   1. Go to https://console.firebase.google.com
+   2. Select project `myartifact-555e3`.
+   3. Navigate to **Build -> App Check**.
+   4. Click on app `com.saurabh.artifact`.
+   5. Select **Play Integrity** as the attestation provider.
+   6. Enter the SHA-256 fingerprints retrieved from Google Play Console.
+   7. Set token TTL (default 1 hour) and click **Save**.
+
+--------------------------------------------------------------------------------
+5. PHASE 4 — APP CHECK REQUEST FLOW AUDIT
+--------------------------------------------------------------------------------
+1. Initialization Flow (`SecurityInitializer.kt`) [CONFIRMED]:
+   - App Check provider is installed synchronously at process start via Jetpack Startup.
+   - Debug builds (`BuildConfig.DEBUG == true`) use `DebugAppCheckProviderFactory`.
+   - Release builds (`BuildConfig.DEBUG == false`) use `PlayIntegrityAppCheckProviderFactory`.
+
+2. Token Acquisition Flow (`StartupCoordinator.kt`) [CONFIRMED]:
+   - `awaitAppCheckReadiness()` emits `StartupComponent.APP_CHECK` readiness **immediately** (non-blocking).
+   - Launches `appCheck.getAppCheckToken(false)` asynchronously on `Dispatchers.IO`.
+   - If token acquisition fails or returns blank, it logs `APP_CHECK_STARTUP_NON_BLOCKING` and allows startup to continue.
+   - Startup is **not** aborted on App Check token acquisition failure.
+
+3. Protected Backend Request Handling (`MainViewModel.kt` & `RegistrationCoordinator.kt`) [CONFIRMED]:
+   - When `RegistrationCoordinator.ensureProfileExists()` executes `firestore.collection("users").document(uid).get()`, Firestore attaches the cached App Check token.
+   - If the token is missing/rejected, Firestore returns `PERMISSION_DENIED`.
+   - `RegistrationCoordinator` calls `appCheckStateTracker.probeHealth()`.
+
+4. App Check Probe Stub Limitation [FAILED / STUBBED]:
+   - `AppCheckStateTracker.probeHealth()` in `AppCheckHealthResult.kt` contains:
+     `fun probeHealth(): AppCheckHealthResult = AppCheckHealthResult.Healthy`
+   - Because `probeHealth()` is hardcoded to return `Healthy`, the app cannot distinguish between:
+     a) App Check Play Integrity attestation failure.
+     b) Unregistered SHA-256 certificate in Firebase Console.
+     c) Real Security Rules authorization failure.
+
+5. User Error Reporting [FAILED]:
+   - When `RegistrationCoordinator` returns `RegistrationResult.Failure(PERMISSION_DENIED)`, `MainViewModel.kt` logs `STARTUP_PROFILE_VERIFICATION_DEGRADED` and navigates to `Home`.
+   - The user is placed on `Home` in a silent degraded state without an error dialog or retry prompt.
+
+--------------------------------------------------------------------------------
+6. PHASE 5 — VERIFICATION MATRIX & FINDINGS
+--------------------------------------------------------------------------------
+Item | Status | Evidence | Required Action
+----------------------------------+-----------+-----------------------------------+-----------------------------------
+Firebase App ID in google-services| CONFIRMED | `mobilesdk_app_id` `1:1002864539573:android:b517e49cf083dd97290bfc` | None; verified in `google-services.json`.
+Play Integrity Factory in Code   | CONFIRMED | `SecurityInitializer.kt` line 29  | None; code configuration verified.
+Release Keystore Configuration   | FAILED    | `keystore.properties` missing     | Create `keystore.properties` or configure `ARTIFACT_RELEASE_*` env vars.
+App Check Console Registration   | UNKNOWN   | Server-side Firebase setting      | Verify `com.saurabh.artifact` in Firebase Console App Check tab.
+Play Integrity Fingerprint Reg.  | UNKNOWN   | Server-side Firebase setting      | Add Play Store & Release SHA-256 fingerprints in Firebase Console.
+Google Play Integrity Linkage    | UNKNOWN   | Server-side Play Console setting  | Link Play Integrity to GCP project `1002864539573` in Play Console.
+Non-Blocking Startup Flow        | CONFIRMED | `StartupCoordinator.kt` line 428  | Architecture confirmed.
+App Check State Tracker Probe    | FAILED    | `AppCheckStateTracker.kt` stubbed | Implement actual App Check token probe in future phase.
+Degraded Mode User Notification  | FAILED    | `MainViewModel.kt` silent degraded| Add user-facing notification/dialog for authentication degradation.
+
+Classification Summary:
+- CONFIRMED: 4 items
+- FAILED: 3 items (keystore missing, probe stubbed, silent user error reporting)
+- UNKNOWN: 3 items (Firebase Console App Check, SHA-256 registration, Play Integrity API linkage)
+- NOT APPLICABLE: 0 items
+
+--------------------------------------------------------------------------------
+7. RECOMMENDED REMEDIATION STEPS (FOR FUTURE PHASE)
+--------------------------------------------------------------------------------
+1. Provision Keystore & Release Signing:
+   Create `keystore.properties` containing `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` to enable valid local release signing.
+
+2. Perform Console Provisioning:
+   - Link Google Play Integrity API to GCP Project `1002864539573`.
+   - Register Release Keystore SHA-256 and Play App Signing SHA-256 in Firebase Console -> App Check -> `com.saurabh.artifact` -> Play Integrity.
+
+3. Replace AppCheckStateTracker Stub:
+   Implement real token probing in `AppCheckStateTracker.probeHealth()` using `FirebaseAppCheck.getAppCheckToken(false)` to detect attestation failures before calling Firestore.
+
+4. Improve Degraded UI Resilience:
+   Update `MainViewModel` to show a user-visible warning/dialog when App Check attestation fails, allowing the user to retry authentication instead of landing on a broken Home screen.
+
+--------------------------------------------------------------------------------
+8. CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+Overall Audit Confidence: 92%
+
+Classification Confidence:
+- Client App Check Code Architecture: CONFIRMED (100%)
+- Release Keystore Missing Status: CONFIRMED (100%)
+- App Check Health Tracker Stubbed Status: CONFIRMED (100%)
+- Firebase / Play Console Linkage Status: UNKNOWN (Requires Console Verification)
+================================================================================

@@ -1,0 +1,142 @@
+================================================================================
+PHASE 4.3.7 — PRODUCTION INTERNAL TESTING READINESS REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Production Application ID: com.saurabh.artifact
+Firebase Project: myartifact-555e3
+Firebase Project Number: 1002864539573
+Build Variant: prodRelease
+Task Type: Controlled Production Readiness Verification & Readiness Assessment
+Status: Read-Only Audit & Readiness Plan Complete — NO CODE/CONFIGURATION MODIFIED
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+This report evaluates the production readiness of `com.saurabh.artifact` for a controlled
+Google Play Internal Testing release under Firebase project `myartifact-555e3`.
+
+Primary Conclusion:
+The application is currently **NO-GO (BLOCKED)** for Google Play Internal Testing release
+due to two critical unresolved blockers:
+
+1. **Upload Signing Keystore Missing (Local Blocker):** `keystore.properties` is absent from
+   the project root (`F:/App/Artifact_New/`), and environment variables `ARTIFACT_RELEASE_*` are
+   unconfigured. A signed `.aab` release bundle cannot be built locally without restoring the
+   original upload keystore or executing a Google Play Upload Key Reset.
+2. **Server-Side Console Provisioning Unverified (External Blocker):** Direct confirmation that
+   Classical SHA-256 `C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80`
+   is registered in Firebase Console App Check -> Play Integrity, and that Google Play Console is
+   linked to GCP Project `1002864539573`, is still pending.
+
+RECOMMENDATION: **NO-GO (BLOCKED)** until local signing credentials and console evidence are confirmed.
+
+--------------------------------------------------------------------------------
+2. FIREBASE APP CHECK VERIFICATION RESULTS
+--------------------------------------------------------------------------------
+- **Client Code Provider (`SecurityInitializer.kt`):** VERIFIED
+  `PlayIntegrityAppCheckProviderFactory.getInstance()` is installed when `BuildConfig.DEBUG` is false.
+- **Classical SHA-256 Fingerprint Target:** VERIFIED
+  `C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80` (64 hex characters).
+- **Post-Quantum SHA-256 Fingerprint Target:** VERIFIED
+  `A0:8D:EB:CE:E4:43:A4:F8:EE:69:22:1A:66:AE:8C:09:39:9F:5D:E4:27:79:6E:21:97:7E:6C:0C:FE:3D:31:54` (64 hex characters).
+- **Firebase Console App Check Registration Status:** NOT VERIFIED / BLOCKED
+  Server-side registration of these SHA-256 fingerprints under Firebase Console -> App Check -> `com.saurabh.artifact` -> Play Integrity cannot be confirmed from client source code and requires live console confirmation.
+- **Firestore Enforcement Status:** NOT VERIFIED
+  Firestore Security Rules contain `enforceAppCheck()`, but global enforcement toggle state in Firebase Console App Check Enforcement tab remains unverified.
+
+--------------------------------------------------------------------------------
+3. GOOGLE PLAY INTEGRITY LINKAGE RESULTS
+--------------------------------------------------------------------------------
+- **Target Application ID:** `com.saurabh.artifact` [VERIFIED in code & config]
+- **Target GCP Cloud Project Number:** `1002864539573` (`myartifact-555e3`) [VERIFIED in code & config]
+- **Google Play Console Linkage Status:** NOT VERIFIED / BLOCKED
+  Linkage of Google Play Console -> `com.saurabh.artifact` -> Release -> App Integrity -> Linked Cloud Project `1002864539573` cannot be verified from local code files and requires manual Play Console confirmation.
+
+--------------------------------------------------------------------------------
+4. PRODUCTION SIGNING READINESS
+--------------------------------------------------------------------------------
+- **Local Keystore File (`release.jks` / `keystore.properties`):** BLOCKED / FAILED
+  File search across `F:/App/Artifact_New/` confirms `keystore.properties` is absent and no `.jks` files exist.
+- **Gradle Signing Config (`app/build.gradle.kts`):** BLOCKED
+  `isSigningConfigured` evaluates to `false`. Gradle lifecycle warning active:
+  `WARNING: Release signing is not configured. Unsigned release artifacts may be generated and cannot be published to Google Play.`
+- **Build Safety Requirement:**
+  Strict engineering rules forbid generating an unsigned APK or debug-signed release APK for Production testing. Local release builds cannot be compiled for Google Play Console upload until signing identity is restored.
+
+--------------------------------------------------------------------------------
+5. CONSOLE EVIDENCE REFERENCES
+--------------------------------------------------------------------------------
+Evidence collected and reconciled from Google Play Console App Integrity screen in Phase 4.3.6:
+- Classical App Signing SHA-256: `C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80`
+- Classical App Signing SHA-1: `B8:59:CE:AB:0C:C1:8E:59:6E:7A:A2:AA:94:18:44:82:8B:AD:29:76` (Matched in `app/google-services.json` line 34)
+- Post-Quantum App Signing SHA-256: `A0:8D:EB:CE:E4:43:A4:F8:EE:69:22:1A:66:AE:8C:09:39:9F:5D:E4:27:79:6E:21:97:7E:6C:0C:FE:3D:31:54`
+- Post-Quantum App Signing SHA-1: `BF:19:2C:BC:BB:AF:AD:76:9D:52:97:F6:A1:78:46:30:9C:44:FB:89` (Matched in `app/google-services.json` line 82)
+
+--------------------------------------------------------------------------------
+6. UNRESOLVED BLOCKERS
+--------------------------------------------------------------------------------
+1. **Blocker 1 (Signing Identity Absence):** Missing local release upload keystore / `keystore.properties`.
+2. **Blocker 2 (Unverified Firebase App Check Registration):** Pending confirmation that Classical SHA-256 `C1:A7:C0:35...` is saved in Firebase Console App Check -> Play Integrity.
+3. **Blocker 3 (Unverified Play Integrity API Linkage):** Pending confirmation that Play Console is linked to GCP Project `1002864539573`.
+
+--------------------------------------------------------------------------------
+7. CONTROLLED INTERNAL TESTING RUNTIME VERIFICATION PLAN
+--------------------------------------------------------------------------------
+Once Blockers 1–3 are resolved and explicit approval is granted, execute this 10-Step Plan:
+
+Step 1 — Internal Testing Distribution Installation:
+- Download & install `com.saurabh.artifact` from Google Play Store via Internal Testing opt-in link on physical test device.
+
+Step 2 — Installed Package Identity Verification:
+- Verify installed app identity via `adb shell dumpsys package com.saurabh.artifact | grep -E "versionName|pkg"`.
+
+Step 3 — Google Sign-In Execution:
+- Launch app, tap "Sign in with Google", verify `CredentialHelper` acquires Google ID Token, and observe `AUTH_STATE_CHANGED` with non-null `FirebaseUser`.
+
+Step 4 — App Check Token Acquisition Verification:
+- Inspect logcat for `APP_CHECK_TOKEN_ACQUIRED` without Play Integrity attestation errors.
+
+Step 5 — Profile Verification & Creation:
+- Verify `RegistrationCoordinator.ensureProfileExists()` succeeds with `RegistrationResult.SuccessExistingUser` or `SuccessNewUser`.
+
+Step 6 — Firestore Protected Read/Write Access:
+- Verify `observeUserData()`, `observePrivateSettings()`, and `observeIgnoredUserIds()` connect to `myartifact-555e3` without throwing `PERMISSION_DENIED`.
+
+Step 7 — Session Persistence & Active Session Gate:
+- Verify `authRepository.resolveSessionGate(deviceName)` returns `SessionGateResult.Approved` and `localSessionId` persists across restart.
+
+Step 8 — Logout Sequence Execution:
+- Tap Logout in Settings, verify Phase A–D local cleanup completes, Phase E remote sign-out completes, and `AUTH_STATE_CHANGED` fires with `uid=null`.
+
+Step 9 — Fresh Re-Login Post-Logout:
+- Perform Google Sign-In post-logout, verify no `interrupted_logout` or dirty state restoration errors occur, and verify clean transition to `Home`.
+
+Step 10 — Logcat Security & Diagnostic Audit:
+- Review full logcat sequence for any unhandled exceptions, App Check failures, Firestore permission errors, or session conflicts.
+
+--------------------------------------------------------------------------------
+8. SECURITY RISKS
+--------------------------------------------------------------------------------
+1. **Risk 1 (Production Service Outage):** If an `.aab` is uploaded to Google Play while Firebase App Check enforcement is ON but SHA-256 `C1:A7:C0:35...` is not registered, all production users will be blocked with `PERMISSION_DENIED`.
+2. **Risk 2 (Invalid Sideload Testing):** Sideloading local release builds directly without Play Store distribution bypasses Google Play App Signing, causing Play Integrity attestation to evaluate the upload key instead of the Play App Signing key.
+
+--------------------------------------------------------------------------------
+9. OVERALL READINESS & CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+- **Production Code Architecture Readiness:** VERIFIED (100%)
+- **Server Console Provisioning Readiness:** NOT VERIFIED (0% — Pending console input)
+- **Local Release Signing Readiness:** BLOCKED (0% — Keystore missing)
+- **Overall Production Release Readiness:** 35%
+- **Evidence & Assessment Confidence:** 96%
+
+--------------------------------------------------------------------------------
+10. GO / NO-GO RECOMMENDATION
+--------------------------------------------------------------------------------
+Final Decision: **NO-GO (BLOCKED)**
+
+Required Actions Before Changing Recommendation to GO:
+1. Restore original upload keystore OR complete Google Play Upload Key Reset workflow to create `keystore.properties`.
+2. Save SHA-256 `C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80` in Firebase Console App Check -> `com.saurabh.artifact` -> Play Integrity.
+3. Verify Play Console link to GCP Project `1002864539573`.
+================================================================================

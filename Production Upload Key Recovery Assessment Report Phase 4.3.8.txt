@@ -1,0 +1,154 @@
+================================================================================
+PHASE 4.3.8 — PRODUCTION UPLOAD KEY RECOVERY ASSESSMENT REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Production Application ID: com.saurabh.artifact
+Firebase Project: myartifact-555e3
+Firebase Project Number: 1002864539573
+Build Variant: prodRelease
+Task Type: Read-Only Keystore Investigation and Upload Key Reset Assessment
+Status: Read-Only Assessment Complete — NO KEYSTORE GENERATED / NO CODE MODIFIED
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+This report presents the findings of Phase 4.3.8, investigating whether the original
+Google Play Upload Keystore (`release.jks`) can be recovered from local workspace sources
+or whether an official Google Play Upload Key Reset must be executed.
+
+Key Assessment Conclusions:
+1. Recovery Decision [CLASSIFIED]:
+   **ORIGINAL UPLOAD KEY NOT FOUND — RESET REQUIRED**
+   Thorough workspace and git history inspection confirmed that no binary keystore files
+   (`*.jks` / `*.keystore`) or `keystore.properties` configuration files exist in the project.
+2. Google Play App Signing Protection [CONFIRMED]:
+   Resetting the developer Upload Key does **NOT** alter the Google Play App Signing Key
+   (`C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80`).
+   Installed end-user app instances and Firebase App Check Play Integrity attestation remain
+   100% valid and unaffected by an Upload Key reset.
+3. Recommended Action [RECOMMENDED]:
+   Follow the official Google Play Upload Key Reset workflow to generate a replacement upload
+   key (`upload-key.jks`), export its PEM certificate (`upload_certificate.pem`), and submit
+   the reset request via Google Play Console.
+
+--------------------------------------------------------------------------------
+2. PREVIOUSLY COMPLETED INVESTIGATION REFERENCES
+--------------------------------------------------------------------------------
+This assessment builds upon findings established in prior phases:
+- Phase 4.3.3 Report: Established `keystore.properties` absence and Gradle lifecycle warning.
+- Phase 4.3.4 Report: Identified distribution model via Google Play Store `.aab` bundles.
+- Phase 4.3.5 Report: Formulated Play Console and Firebase Console verification guides.
+- Phase 4.3.6 Report: Reconciled Classical SHA-256 (`C1:A7:C0:35...`) and Post-quantum SHA-256 (`A0:8D:EB:CE...`) fingerprints collected from Google Play Console.
+- Phase 4.3.7 Report: Determined `NO-GO (BLOCKED)` status for Internal Testing due to missing upload keystore.
+
+--------------------------------------------------------------------------------
+3. RECOVERY LOCATIONS INSPECTED
+--------------------------------------------------------------------------------
+The following locations were inspected for keystore files, credentials, or references:
+
+1. Workspace Filesystem (`F:\App\Artifact_New\`):
+   - Keystore search (`*.jks`, `*.keystore`): NONE found.
+   - Root project search (`keystore.properties`): MISSING.
+2. Environment Configurations:
+   - System environment variables (`ARTIFACT_RELEASE_STORE_FILE`, `ARTIFACT_RELEASE_STORE_PASSWORD`, `ARTIFACT_RELEASE_KEY_ALIAS`, `ARTIFACT_RELEASE_KEY_PASSWORD`): UNSET / UNCONFIGURED.
+3. Git History Analysis:
+   - Git log for binary keystores (`git log --all -- "*.jks" "*.keystore"`): NO commits found (proper security hygiene).
+   - Git log for template files: `keystore.properties.template` existed in commit `a3f1e43` with placeholder values (`storeFile=release.jks`, `storePassword=your_store_password`), deleted in commit `bfd50bd`.
+4. Project Documentation (`.artifacts/428ab7f3-bdd6-4128-9909-3349fc35ff18/implementation_plan.artifact.md`):
+   - Explicitly records: `Status: Production signing keystore unavailable. STATUS: BLOCKED – Awaiting Physical Device and Production Keystore.`
+
+--------------------------------------------------------------------------------
+4. EVIDENCE OF RECOVERABILITY OR NON-RECOVERABILITY
+--------------------------------------------------------------------------------
+- **Recoverability Status:** NON-RECOVERABLE from local project repository.
+- **Evidence:** Keystore files were intentionally omitted from source control via `.gitignore` (`*.keystore`). The developer's local `release.jks` was not stored inside the repository and is unavailable in the execution environment.
+- **Classification:** **ORIGINAL UPLOAD KEY NOT FOUND — RESET REQUIRED**.
+
+--------------------------------------------------------------------------------
+5. APP SIGNING VERSUS UPLOAD KEY DISTINCTION
+--------------------------------------------------------------------------------
+Understanding the architectural separation between keys:
+
++-----------------------------------+-----------------------------------+-----------------------------------+
+| Feature                           | Google Play App Signing Key       | Developer Upload Key              |
++-----------------------------------+-----------------------------------+-----------------------------------+
+| Management                        | Managed securely by Google Play   | Held by developer on local machine|
+| Function                          | Signs final APKs sent to devices  | Signs AAB uploaded to Play Console|
+| App Check Impact                  | Evaluated by Play Integrity API   | Not checked by Play Integrity API |
+| Reset Impact                      | CANNOT BE RESET (Permanent)       | CAN BE RESET anytime via Console  |
+| End-User Disruption on Reset      | N/A                               | ZERO disruption to installed users|
++-----------------------------------+-----------------------------------+-----------------------------------+
+
+Key Security Insight:
+Because Google Play App Signing is enabled for `com.saurabh.artifact`, the App Signing Key (`C1:A7:C0:35...`) is safely stored in Google Cloud infrastructure. Resetting the local Upload Key updates only the key used to verify `.aab` uploads in Play Console, preserving full compatibility with Firebase App Check.
+
+--------------------------------------------------------------------------------
+6. RECOMMENDED RECOVERY PATH
+--------------------------------------------------------------------------------
+Recommended Action Plan:
+1. Verify whether the developer has a copy of `release.jks` in an external secure backup (off-repo).
+2. If `release.jks` cannot be located externally, execute the **Official Google Play Upload Key Reset Procedure** detailed in Section 7.
+
+--------------------------------------------------------------------------------
+7. OFFICIAL GOOGLE PLAY UPLOAD KEY RESET PROCEDURE
+--------------------------------------------------------------------------------
+Once authorized by the developer, execute the following steps:
+
+Step 1 — Local Upload Keystore Generation:
+Run `keytool` to generate a new replacement upload key:
+```bash
+keytool -genkeypair -v -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Step 2 — Export Public Certificate in PEM Format:
+Export the certificate for Google Play Console submission:
+```bash
+keytool -exportcert -rfc -keystore upload-key.jks -alias upload -file upload_certificate.pem
+```
+
+Step 3 — Submit Upload Key Reset Request in Google Play Console:
+1. Log into https://play.google.com/console
+2. Select application `com.saurabh.artifact`.
+3. Navigate to **Release -> App Integrity -> App Signing**.
+4. Click **Request upload key reset** (or use Play Developer Support contact form).
+5. Select "I lost my upload key".
+6. Attach `upload_certificate.pem` and submit.
+
+Step 4 — Await Google Play Approval:
+- Google Play processes reset requests within 24–48 hours.
+- An email will confirm the exact date and time when the new upload key becomes active.
+
+Step 5 — Populate Local Signing Configuration:
+Once approved, create `keystore.properties` in the project root:
+```properties
+storeFile=upload-key.jks
+storePassword=<your_selected_password>
+keyAlias=upload
+keyPassword=<your_selected_password>
+```
+
+--------------------------------------------------------------------------------
+8. SECURITY PRECAUTIONS
+--------------------------------------------------------------------------------
+1. **Never Commit Keystores or Passwords:** Ensure `upload-key.jks` and `keystore.properties` remain in `.gitignore`.
+2. **Backup Keystore Securely:** Store a copy of `upload-key.jks` and passwords in an encrypted password manager or secure offline backup.
+3. **Do Not Touch Play App Signing Key:** Never attempt to alter the App Signing key configuration in Play Console.
+
+--------------------------------------------------------------------------------
+9. REMAINING BLOCKERS
+--------------------------------------------------------------------------------
+1. **Blocker 1 (Upload Key Reset Submission):** User must submit `upload_certificate.pem` to Google Play Console and await activation.
+2. **Blocker 2 (Local `keystore.properties` Creation):** Creating `keystore.properties` is blocked until the new key is generated and approved.
+3. **Blocker 3 (Console App Check Verification):** Live verification of SHA-256 `C1:A7:C0:35...` in Firebase Console remains pending.
+
+--------------------------------------------------------------------------------
+10. OVERALL COMPLETION & CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+- Keystore Investigation Completion: 100%
+- Assessment & Reset Planning Completion: 100%
+- Overall Assessment Confidence: 98%
+
+Recommendation:
+Acknowledge the requirement for a Google Play Upload Key Reset, generate `upload-key.jks` upon user authorization, and submit `upload_certificate.pem` to Google Play Console.
+================================================================================

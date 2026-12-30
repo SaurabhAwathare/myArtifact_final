@@ -1,0 +1,107 @@
+================================================================================
+PHASE 4.3.11 — GOOGLE PLAY UPLOAD KEY RESET SUBMISSION PREPARATION REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Production Application ID: com.saurabh.artifact
+Firebase Project: myartifact-555e3
+Firebase Project Number: 1002864539573
+Build Variant: prodRelease
+Task Type: Google Play Console Submission Preparation & Controlled Guidance
+Status: PREPARATION COMPLETE — AWAITING DEVELOPER PLAY CONSOLE SUBMISSION
+
+--------------------------------------------------------------------------------
+1. PRE-SUBMISSION CREDENTIAL VERIFICATION
+--------------------------------------------------------------------------------
+- **Private Keystore File:** `F:\App\Artifact_New\upload-key.jks` [VERIFIED & READABLE]
+- **Public PEM Certificate:** `F:\App\Artifact_New\upload_certificate.pem` [VERIFIED & READABLE]
+- **Independent SHA-256 Fingerprint Matching:** `upload-key.jks` and `upload_certificate.pem` match 100% identically [VERIFIED]
+- **Git Protection Status:**
+  - `upload-key.jks` -> IGNORED (`.gitignore` line 21)
+  - `upload_certificate.pem` -> IGNORED (`.gitignore` line 23)
+  - `keystore.properties` -> IGNORED (`.gitignore` line 20)
+
+--------------------------------------------------------------------------------
+2. BACKUP VERIFICATION
+--------------------------------------------------------------------------------
+- **Local Files:** `upload-key.jks` is stored locally in project root `F:\App\Artifact_New\`.
+- **Developer Action Required:** Before proceeding with Play Console submission, copy `upload-key.jks` and its keystore password to a secure off-repo storage location (e.g., encrypted USB drive or secure password manager).
+- **Public Artifact Scope:** Only `upload_certificate.pem` will be submitted to Google Play Console. Never upload `upload-key.jks` or passwords to Google Play.
+
+--------------------------------------------------------------------------------
+3. REPLACEMENT UPLOAD KEY FINGERPRINTS
+--------------------------------------------------------------------------------
+- **Replacement Upload Key SHA-256:**
+  `05:33:B4:6B:FC:94:FE:4E:B0:C7:83:D8:AF:30:B5:C9:3B:D9:A5:DD:51:75:54:A4:D9:37:F9:03:D8:93:A6:56`
+- **Replacement Upload Key SHA-1:**
+  `39:2A:FB:19:3A:42:8F:3C:71:E5:48:42:01:A8:AD:95:F6:39:EE:D6`
+- **Google Play App Signing Key SHA-256 (Unchanged):**
+  `C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80`
+
+Key Architectural Safeguard:
+The replacement Upload Key is separate from the Google Play App Signing Key. Resetting the Upload Key will NOT disrupt installed end users or alter Firebase App Check Play Integrity attestation.
+
+--------------------------------------------------------------------------------
+4. EXACT GOOGLE PLAY CONSOLE NAVIGATION & INSTRUCTIONS
+--------------------------------------------------------------------------------
+Developer Action Steps:
+
+1. Open Google Play Console:
+   Log into https://play.google.com/console with the developer account owning `com.saurabh.artifact`.
+
+2. Navigate to App Integrity:
+   - Select application **Artifact (`com.saurabh.artifact`)**.
+   - In the left navigation menu, scroll to **Release** -> click **App Integrity**.
+   - Select the **App Signing** tab.
+
+3. Initiate Upload Key Reset:
+   - Scroll down to the **Upload key certificate** section.
+   - Click **Request upload key reset** (or use the Play Console Help -> Upload Key Reset Form if direct button is not visible on your account layout).
+
+4. Select Reason and Upload Certificate:
+   - Select Reason: **"I lost my upload key"** (or **"Upload key security compromised"**).
+   - In the certificate file upload box, select and upload:
+     `F:\App\Artifact_New\upload_certificate.pem`
+
+5. Verify SHA-256 Fingerprint in Console:
+   - Verify that Google Play Console displays the uploaded SHA-256 fingerprint:
+     `05:33:B4:6B:FC:94:FE:4E:B0:C7:83:D8:AF:30:B5:C9:3B:D9:A5:DD:51:75:54:A4:D9:37:F9:03:D8:93:A6:56`
+   - Click **Submit Request**.
+
+--------------------------------------------------------------------------------
+5. CURRENT OFFICIAL SUBMISSION REQUIREMENTS & EXPECTATIONS
+--------------------------------------------------------------------------------
+- **Review Window:** Google Play Support reviews upload key reset requests within 24 to 48 hours.
+- **Confirmation Email:** Google sends an automated notification email to the account owner once the reset request is approved.
+- **Activation Timestamp:** For security reasons, Google Play enforces a registration propagation period (typically 48 hours from request submission/approval) before the new upload key becomes active.
+- **Build Hold Rule:** **DO NOT upload new `.aab` bundles signed with `upload-key.jks` until the exact activation date and time specified in Google's confirmation email has passed.**
+
+--------------------------------------------------------------------------------
+6. SECURITY PRECAUTIONS
+--------------------------------------------------------------------------------
+1. **Private Key Protection:** Never share `upload-key.jks` with third parties, public repositories, or Google Play support. Only `upload_certificate.pem` is submitted.
+2. **Password Isolation:** Keep keystore and key passwords in an encrypted password manager. Do not store them in plain text inside the project workspace.
+3. **Git Hygiene:** Verify `.gitignore` continues to exclude `keystore.properties`, `upload-key.jks`, and `upload_certificate.pem`.
+
+--------------------------------------------------------------------------------
+7. REMAINING BLOCKERS
+--------------------------------------------------------------------------------
+1. **Blocker 1 (Submission):** Developer must complete the manual upload of `upload_certificate.pem` in Google Play Console.
+2. **Blocker 2 (Activation Window):** Awaiting Google Play approval and key activation timestamp.
+3. **Blocker 3 (Local Config Population):** `keystore.properties` will be created in Phase 4.3.12 after Google Play accepts the reset request.
+
+--------------------------------------------------------------------------------
+8. OVERALL COMPLETION & CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+- **Pre-Submission Verification Completion:** 100%
+- **Play Console Navigation & Instructions Completion:** 100%
+- **Evidence & Process Confidence:** 100%
+
+--------------------------------------------------------------------------------
+9. DEVELOPER INSTRUCTION & FINAL RECOMMENDATION
+--------------------------------------------------------------------------------
+INSTRUCTION FOR DEVELOPER:
+Please log into Google Play Console and follow the navigation steps in Section 4 to upload `F:\App\Artifact_New\upload_certificate.pem`.
+
+Once Google Play Console confirms submission and provides the reset confirmation email, respond to proceed to **Phase 4.3.12 — Local Signing Setup & Verification Build**.
+================================================================================

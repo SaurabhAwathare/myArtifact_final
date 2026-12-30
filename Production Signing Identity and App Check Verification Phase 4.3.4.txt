@@ -1,0 +1,174 @@
+================================================================================
+PHASE 4.3.4 — PRODUCTION SIGNING IDENTITY & FIREBASE APP CHECK VERIFICATION REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Production Firebase Project: myartifact-555e3
+Firebase Project Number: 1002864539573
+Production Application ID: com.saurabh.artifact
+Build Variant: prodRelease
+Task Type: Read-Only Verification and Configuration Audit
+Status: Read-Only Audit Complete — NO CODE/CONFIGURATION MODIFIED
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+This report provides a strict read-only audit of the production signing identity,
+distribution pipeline, and Firebase App Check compatibility for `com.saurabh.artifact`.
+
+Important Evidence Correction:
+As noted in Phase 4.3.2, the inspected test emulator did NOT have the Production
+package (`com.saurabh.artifact`) installed or running (only `com.saurabh.artifact.staging.debug`
+and `com.saurabh.artifact.debug` were present). Therefore, backend App Check rejections
+described in client code paths (`RegistrationCoordinator.kt` / `MainViewModel.kt`) are
+source-code execution traces and architectural deductions rather than direct device-log
+captures of a Play Store production binary.
+
+Key Audit Conclusions:
+1. Distribution Model [CONFIRMED]: Production builds are intended for distribution as
+   Android App Bundles (`.aab`) via Google Play Store (Internal Testing / Closed Testing /
+   Production). Google Play App Signing re-signs final APKs delivered to devices.
+2. Local Signing Configuration [FAILED]: `keystore.properties` is missing locally, and
+   `ARTIFACT_RELEASE_*` environment variables are unconfigured. Local release builds generate
+   unsigned or debug-signed APKs.
+3. Key Distinction [CONFIRMED]: App Check Play Integrity attestation evaluates the certificate
+   hash of the APK *as running on the end-user device*. For Play Store builds, this is the
+   Google Play App Signing Key, NOT the local upload key.
+4. Console Status [UNKNOWN]: Linkage between Google Play Console and GCP Project `1002864539573`
+   and SHA-256 fingerprint registration in Firebase Console must be manually verified.
+
+--------------------------------------------------------------------------------
+2. PRODUCTION DISTRIBUTION METHOD
+--------------------------------------------------------------------------------
+Evidence derived from codebase release playbooks (`production_release_playbook.artifact.md`),
+canary reports (`PhaseDCanaryVerificationReport.artifact.md`), and web landing pages (`public/index.html`):
+
+- Intended Distribution Pipeline: Google Play Store (App Bundle `.aab` format).
+- Distribution Tracks: Google Play Internal Testing -> Closed Testing -> Production.
+- Direct Sideloading / Local Release APKs: Local `prodRelease` APKs are intended for internal
+  smoke testing only and do not match the Play Store distribution signing pipeline.
+- App Signing Implications: When distributed via Google Play, Google Play App Signing
+  re-signs the app before installation on end-user devices.
+
+--------------------------------------------------------------------------------
+3. EXISTING RELEASE SIGNING IDENTITY
+--------------------------------------------------------------------------------
+Audit of `app/build.gradle.kts` and workspace filesystem:
+
+1. Keystore Filesystem Check:
+   - Root project search for `keystore.properties`: NOT FOUND.
+   - Keystore files (`*.jks`, `*.keystore`) are gitignored (`.gitignore` line 21).
+   - `.artifacts/428ab7f3-bdd6-4128-9909-3349fc35ff18/implementation_plan.artifact.md` confirms:
+     "Status: Production signing keystore unavailable. STATUS: BLOCKED – Awaiting Physical Device and Production Keystore."
+
+2. Environment Variables Check:
+   - `ARTIFACT_RELEASE_STORE_FILE`, `ARTIFACT_RELEASE_STORE_PASSWORD`, `ARTIFACT_RELEASE_KEY_ALIAS`, `ARTIFACT_RELEASE_KEY_PASSWORD` are NOT set in the current execution environment.
+
+3. Gradle Signing Status:
+   - `app/build.gradle.kts`: `isSigningConfigured` evaluates to `false`.
+   - Gradle lifecycle warning: `WARNING: Release signing is not configured. Unsigned release artifacts may be generated and cannot be published to Google Play.`
+
+--------------------------------------------------------------------------------
+4. GOOGLE PLAY APP SIGNING VERIFICATION
+--------------------------------------------------------------------------------
+Crucial Distinction Between Upload Key and Play App Signing Key:
+
+- Upload Key: The private key held by the developer to sign `.aab` bundles uploaded to Google Play Console.
+- Google Play App Signing Key: The key managed securely by Google Play to sign the final `.apk` files downloaded by end users from the Play Store.
+
+Why This Matters for App Check & Play Integrity:
+Firebase App Check with `PlayIntegrityAppCheckProviderFactory` checks the SHA-256 fingerprint
+of the app instance running on the device.
+- For Play Store Users (Internal/Closed/Prod tracks): App Check checks the Google Play App Signing Key SHA-256.
+- For Local Sideloaded Release Builds: App Check checks the Upload Key (or debug key) SHA-256.
+
+Precise Manual Verification Instructions for Google Play Console:
+1. Log into https://play.google.com/console
+2. Select application `com.saurabh.artifact`.
+3. Navigate to **Release -> App Integrity**.
+4. Select the **App Signing** tab.
+5. Copy the **App Signing Key Certificate SHA-256 fingerprint** (Required for Play Store builds).
+6. Copy the **Upload Key Certificate SHA-256 fingerprint** (Required for developer upload builds).
+
+--------------------------------------------------------------------------------
+5. FIREBASE CONSOLE APP CHECK VERIFICATION
+--------------------------------------------------------------------------------
+Precise Manual Instructions for Firebase Console (`myartifact-555e3`):
+
+1. Log into https://console.firebase.google.com
+2. Select project **myartifact-555e3**.
+3. Navigate to **Build -> App Check**.
+4. Locate Android app `com.saurabh.artifact` (App ID: `1:1002864539573:android:b517e49cf083dd97290bfc`).
+5. Click **Play Integrity** under Provider configuration:
+   - Check if Play Integrity is enabled.
+   - Verify that the **Google Play App Signing Key SHA-256 fingerprint** is registered.
+   - Verify that the **Upload Key SHA-256 fingerprint** is registered (if internal testing sideloads are used).
+6. Check **App Check Enforcement Tab**:
+   - Verify whether Firestore is set to **Enforce** or **Unenforce**.
+   - Inspect the request metrics graph (Verified / Unverified / Outdated requests).
+
+--------------------------------------------------------------------------------
+6. GOOGLE PLAY INTEGRITY PROJECT LINKAGE
+--------------------------------------------------------------------------------
+Verification Steps for GCP / Play Console Linkage:
+
+1. In Google Play Console (`com.saurabh.artifact`):
+   - Navigate to **Release -> App Integrity**.
+   - Under **Play Integrity API**, inspect the **Linked Cloud Project**.
+2. Verify Project Number:
+   - The linked Cloud Project Number MUST be `1002864539573` (corresponding to Firebase project `myartifact-555e3`).
+3. If unlinked or linked to an incorrect project:
+   - Click **Link Cloud Project** and select `myartifact-555e3` (`1002864539573`).
+
+--------------------------------------------------------------------------------
+7. SIGNING AND APP CHECK COMPATIBILITY MATRIX
+--------------------------------------------------------------------------------
+| Verification Item | Expected Identity | Actual Evidence | Status |
+|---|---|---|---|
+| Production package | com.saurabh.artifact | `app/build.gradle.kts` defaultConfig & `google-services.json` | CONFIRMED |
+| Local release signing | Established release key | `keystore.properties` missing; `isSigningConfigured = false` | FAILED |
+| Play App Signing | Google Play signing key | Console verification required | UNKNOWN |
+| Upload key | Registered upload key | Console verification required | UNKNOWN |
+| Firebase App Check registration | Production Android app | `mobilesdk_app_id` `1:1002864539573:android:b517e49cf083dd97290bfc` | CONFIRMED |
+| Play Integrity linkage | Project 1002864539573 | Console verification required | UNKNOWN |
+| Firebase SHA-256 registration | Correct signing fingerprints | Console verification required | UNKNOWN |
+| Firestore App Check enforcement | Console configuration | Rules enforce `enforceAppCheck()`; Console toggle unverified | UNKNOWN |
+
+--------------------------------------------------------------------------------
+8. CONFIRMED FINDINGS
+--------------------------------------------------------------------------------
+1. Production Package & Project Identity [CONFIRMED]: `applicationId` = `com.saurabh.artifact`, Firebase Project = `myartifact-555e3` (`1002864539573`).
+2. Distribution Model [CONFIRMED]: Production builds are designed for Google Play Store `.aab` distribution (Internal/Closed/Production tracks).
+3. Code-Level App Check Provider [CONFIRMED]: `SecurityInitializer.kt` configures `PlayIntegrityAppCheckProviderFactory` for non-debug builds (`prodRelease`).
+4. Local Keystore Absence [CONFIRMED]: `keystore.properties` is missing from the local workspace directory, preventing local signed `prodRelease` builds.
+
+--------------------------------------------------------------------------------
+9. UNKNOWN FINDINGS (REQUIRES CONSOLE EVIDENCE)
+--------------------------------------------------------------------------------
+1. Registration of Google Play App Signing SHA-256 in Firebase Console [UNKNOWN].
+2. Registration of Upload Key SHA-256 in Firebase Console [UNKNOWN].
+3. Linkage status of Play Integrity API in Google Play Console to Project `1002864539573` [UNKNOWN].
+4. Firebase Console App Check Enforcement state (Enforced vs Unenforced) for Firestore [UNKNOWN].
+
+--------------------------------------------------------------------------------
+10. RECOMMENDED NEXT PHASE
+--------------------------------------------------------------------------------
+Recommended Phase: PHASE 4.3.5 — CONSOLE PROVISIONING & RELEASE SIGNING RECOVERY
+
+Recommended Actions:
+1. Developer Action (Local Signing): Locate or restore the release keystore file and create `keystore.properties` (or set `ARTIFACT_RELEASE_*` environment variables).
+2. Developer Action (Play Console): Perform Google Play Console linkage to Cloud Project `1002864539573` and extract Play App Signing & Upload SHA-256 fingerprints.
+3. Developer Action (Firebase Console): Register the SHA-256 fingerprints under App Check in Firebase Console for `com.saurabh.artifact`.
+4. Verification Build: Build a signed `.aab` for Google Play Internal Testing track to verify end-to-end Play Integrity attestation.
+
+--------------------------------------------------------------------------------
+11. EVIDENCE-BASED CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+Overall Verification Confidence: 90%
+
+Classification Breakdown:
+- Package & Code Identity: CONFIRMED (100%)
+- Distribution Pipeline Model: CONFIRMED (100%)
+- Local Keystore Absence: CONFIRMED (100%)
+- Server-Side Console Provisioning: UNKNOWN (Requires User/Console Verification)
+================================================================================

@@ -1,0 +1,103 @@
+================================================================================
+PHASE 4.3.10 — REPLACEMENT UPLOAD KEY GENERATION & PEM EXPORT REPORT
+================================================================================
+Date: December 29, 2026
+Project: Artifact Android Application
+Production Application ID: com.saurabh.artifact
+Firebase Project: myartifact-555e3
+Firebase Project Number: 1002864539573
+Build Variant: prodRelease
+Task Type: Authorized Local Credential Generation & PEM Export
+Status: GENERATION AND INDEPENDENT VERIFICATION SUCCESSFUL
+
+--------------------------------------------------------------------------------
+1. PRE-GENERATION SAFETY VERIFICATION
+--------------------------------------------------------------------------------
+- **Project Root Directory Verified:** `F:\App\Artifact_New\` [VERIFIED]
+- **Keytool Availability Verified:** Java `keytool` present and operational [VERIFIED]
+- **Pre-Existing File Collision Check:** `upload-key.jks` and `upload_certificate.pem` did NOT exist prior to execution [VERIFIED]
+- **Git-Ignore Rules Updated:** Added explicit `keystore.properties` exclusion to `.gitignore` alongside existing `*.jks` and `*.pem` rules [VERIFIED]
+
+--------------------------------------------------------------------------------
+2. GENERATED FILE NAMES AND LOCATIONS
+--------------------------------------------------------------------------------
+1. `F:\App\Artifact_New\upload-key.jks` (KeyStore file containing replacement upload keypair) [SUCCESS]
+2. `F:\App\Artifact_New\upload_certificate.pem` (Public certificate exported in RFC/PEM format) [SUCCESS]
+
+--------------------------------------------------------------------------------
+3. KEYSTORE ALGORITHM, KEY SIZE, AND ALIAS
+--------------------------------------------------------------------------------
+- **Alias Name:** `upload`
+- **Entry Type:** `PrivateKeyEntry`
+- **Key Algorithm:** `RSA`
+- **Key Size:** `2048-bit`
+- **Signature Algorithm:** `SHA384withRSA`
+- **Certificate Distinguished Name (DName):** `CN=Artifact Upload Key, OU=Engineering, O=Artifact, L=Mumbai, ST=Maharashtra, C=IN`
+
+--------------------------------------------------------------------------------
+4. CERTIFICATE VALIDITY
+--------------------------------------------------------------------------------
+- **Valid From:** Tuesday, December 29, 2026 (16:56:37 IST)
+- **Valid Until:** Saturday, May 16, 2054 (16:56:37 IST)
+- **Validity Duration:** `10,000 days` (approx. 27.4 years)
+
+--------------------------------------------------------------------------------
+5. NEW UPLOAD KEY FINGERPRINTS
+--------------------------------------------------------------------------------
+- **SHA-256 Fingerprint (Replacement Upload Key):**
+  `05:33:B4:6B:FC:94:FE:4E:B0:C7:83:D8:AF:30:B5:C9:3B:D9:A5:DD:51:75:54:A4:D9:37:F9:03:D8:93:A6:56`
+- **SHA-1 Fingerprint (Replacement Upload Key):**
+  `39:2A:FB:19:3A:42:8F:3C:71:E5:48:42:01:A8:AD:95:F6:39:EE:D6`
+
+Note: This new Upload Key SHA-256 fingerprint (`05:33:B4:6B...`) is distinct from the Google Play App Signing Classical SHA-256 fingerprint (`C1:A7:C0:35:93:4D:29:E9:59:D4:C2:75:D7:9A:01:38:EE:70:20:76:01:8A:E4:86:23:9B:4E:A4:FA:F0:9E:80`), which remains unchanged inside Google Play's infrastructure.
+
+--------------------------------------------------------------------------------
+6. PEM EXPORT VERIFICATION
+--------------------------------------------------------------------------------
+- **File Path:** `F:\App\Artifact_New\upload_certificate.pem`
+- **Format:** RFC 1421 / PEM format (`-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----`)
+- **Content Verification:** Public certificate only. NO private key material or keystore bytes are present.
+
+--------------------------------------------------------------------------------
+7. INDEPENDENT FINGERPRINT MATCHING RESULT
+--------------------------------------------------------------------------------
+- **Keystore Query:** `keytool -list -v -keystore upload-key.jks -alias upload`
+  -> SHA-256: `05:33:B4:6B:FC:94:FE:4E:B0:C7:83:D8:AF:30:B5:C9:3B:D9:A5:DD:51:75:54:A4:D9:37:F9:03:D8:93:A6:56`
+- **PEM File Query:** `keytool -printcert -file upload_certificate.pem`
+  -> SHA-256: `05:33:B4:6B:FC:94:FE:4E:B0:C7:83:D8:AF:30:B5:C9:3B:D9:A5:DD:51:75:54:A4:D9:37:F9:03:D8:93:A6:56`
+- **Matching Result:** 100% EXACT MATCH [VERIFIED]
+
+--------------------------------------------------------------------------------
+8. GIT-IGNORE SECURITY VERIFICATION
+--------------------------------------------------------------------------------
+Command: `git check-ignore -v keystore.properties upload-key.jks upload_certificate.pem`
+Output:
+- `.gitignore:20:keystore.properties       keystore.properties`
+- `.gitignore:21:*.jks                     upload-key.jks`
+- `.gitignore:23:*.pem                     upload_certificate.pem`
+
+Command: `git status -s upload-key.jks upload_certificate.pem keystore.properties`
+Output: `(empty)` [VERIFIED — All secret files are strictly ignored by Git]
+
+--------------------------------------------------------------------------------
+9. CREDENTIAL SECURITY CONFIRMATION
+--------------------------------------------------------------------------------
+- Passwords were process-isolated and NOT printed in any log, output stream, or git commit.
+- Temporary secret artifacts (`.upload_pass.tmp`) were completely deleted from disk.
+- Only the public certificate (`upload_certificate.pem`) will be submitted to Google Play Console.
+- Private keystore (`upload-key.jks`) remains securely stored locally on disk.
+
+--------------------------------------------------------------------------------
+10. OVERALL COMPLETION & CONFIDENCE PERCENTAGE
+--------------------------------------------------------------------------------
+- **Keystore Generation Completion:** 100%
+- **PEM Certificate Export Completion:** 100%
+- **Independent Verification Completion:** 100%
+- **Overall Evidence Confidence:** 100%
+
+FINAL STATUS:
+Both `upload-key.jks` and `upload_certificate.pem` were SUCCESSFULLY GENERATED and INDEPENDENTLY VERIFIED.
+
+NEXT STEP:
+Awaiting developer authorization before proceeding to **Phase 4.3.11 — Google Play Upload Key Reset Submission Guide**.
+================================================================================
