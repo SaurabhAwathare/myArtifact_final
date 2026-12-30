@@ -49,11 +49,26 @@ class RecordingRepository @Inject constructor(
         checksum: String? = null,
         isEncrypted: Boolean = false,
         mimeType: String = "audio/wav",
-        promptId: String? = null
+        promptId: String? = null,
+        promptTitle: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val currentUserId = userRepository.getCurrentUserId() 
                 ?: return@withContext Result.failure(AppError.Unauthenticated())
+
+            val initialChapterTitle = if (!promptId.isNullOrBlank()) {
+                promptRepository?.get()?.getApprovedPromptById(promptId)?.question ?: promptTitle ?: "Chapter 1"
+            } else {
+                promptTitle ?: "Chapter 1"
+            }
+
+            val initialChapters = listOf(
+                com.saurabh.artifact.model.ArtifactChapter(
+                    title = initialChapterTitle,
+                    startTimeMs = 0L,
+                    promptId = promptId
+                )
+            )
 
             val draft = ArtifactDraftEntity(
                 id = id,
@@ -67,6 +82,7 @@ class RecordingRepository @Inject constructor(
                 lifecycle = if (durationMs > 0) ArtifactLifecycle.REVIEW_REQUIRED else ArtifactLifecycle.RECORDING,
                 mimeType = mimeType,
                 promptId = promptId,
+                chapters = initialChapters,
                 status = DraftStatus(
                     publication = SyncStatus.LocalOnly
                 ),
@@ -82,7 +98,8 @@ class RecordingRepository @Inject constructor(
                 mimeType = mimeType,
                 title = null,
                 emotion = null,
-                promptId = promptId
+                promptId = promptId,
+                chapters = initialChapters
             ).getOrThrow()
             
             draftDao.get().insert(draft)

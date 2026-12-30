@@ -268,7 +268,8 @@ class RecordingRepositoryTest {
                 title = any(),
                 emotion = any(),
                 emotions = any(),
-                promptId = any()
+                promptId = any(),
+                chapters = any()
             )
         } returns KResult.failure(expectedError)
 

@@ -257,7 +257,16 @@ class RecordingSessionManager @Inject constructor(
         _reservationError.value = null
     }
 
-    suspend fun updateActiveDraftPrompt(newPromptId: String): Result<Unit> = sessionMutex.withLock {
+    fun getRecordedPositionMs(): Long {
+        val count = _rawServiceState.value.amplitudes.size
+        return (count * 50L).coerceAtLeast(0L)
+    }
+
+    suspend fun updateActiveDraftPrompt(
+        newPromptId: String,
+        newPromptTitle: String? = null,
+        positionMs: Long = getRecordedPositionMs()
+    ): Result<Unit> = sessionMutex.withLock {
         val userId = userRepository.getCurrentUserId() ?: run {
             diagnosticLogger.error(DiagnosticCategory.RECORDING, "UPDATE_DRAFT_PROMPT_FAILED_UNAUTHENTICATED")
             return@withLock Result.failure(IllegalStateException("User unauthenticated"))
@@ -269,9 +278,36 @@ class RecordingSessionManager @Inject constructor(
         }
 
         try {
-            val rowsUpdated = draftDao.get().updateDraftPromptId(
+            val currentDraft = _activeDraft.value ?: draftDao.get().getDraftById(draftId, userId)
+                ?: return@withLock Result.failure(IllegalStateException("Draft $draftId not found"))
+
+            val lastChapter = currentDraft.chapters.lastOrNull()
+            
+            // Deduplication & Monotonicity Guards
+            if (lastChapter != null && lastChapter.promptId == newPromptId) {
+                diagnosticLogger.info(DiagnosticCategory.RECORDING, "NEXT_PROMPT_CHAPTER_DUPLICATE_SKIPPED", mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to newPromptId))
+                return@withLock Result.success(Unit)
+            }
+
+            if (lastChapter != null && positionMs <= lastChapter.startTimeMs) {
+                diagnosticLogger.warn(DiagnosticCategory.RECORDING, "NEXT_PROMPT_CHAPTER_NON_MONOTONIC", mapOf(LogKeys.DRAFT_ID to draftId, "positionMs" to positionMs, "lastStart" to lastChapter.startTimeMs))
+                return@withLock Result.failure(IllegalStateException("Invalid chapter timestamp: $positionMs must exceed previous chapter start time ${lastChapter.startTimeMs}"))
+            }
+
+            val questionTitle = newPromptTitle ?: "Chapter ${currentDraft.chapters.size + 1}"
+
+            val newChapter = com.saurabh.artifact.model.ArtifactChapter(
+                title = questionTitle,
+                startTimeMs = positionMs,
+                promptId = newPromptId
+            )
+
+            val updatedChapters = currentDraft.chapters + newChapter
+
+            val rowsUpdated = draftDao.get().updateDraftChapters(
                 id = draftId,
                 userId = userId,
+                chapters = updatedChapters,
                 promptId = newPromptId,
                 expectedLifecycle = ArtifactLifecycle.RECORDING
             )
@@ -282,33 +318,32 @@ class RecordingSessionManager @Inject constructor(
                     "UPDATE_DRAFT_PROMPT_FAILED_NO_ROWS",
                     mapOf(LogKeys.DRAFT_ID to draftId, "userId" to userId, "promptId" to newPromptId)
                 )
-                return@withLock Result.failure(IllegalStateException("Failed to update prompt for draft $draftId (affected 0 rows)"))
+                return@withLock Result.failure(IllegalStateException("Failed to update prompt and chapters for draft $draftId"))
             }
 
-            val currentDraft = _activeDraft.value ?: draftDao.get().getDraftById(draftId, userId)
-            val updatedDraft = currentDraft?.copy(
+            val updatedDraft = currentDraft.copy(
                 promptId = newPromptId,
+                chapters = updatedChapters,
                 updatedAt = System.currentTimeMillis()
             )
             _activeDraft.value = updatedDraft
 
-            if (currentDraft != null) {
-                localDraftManager.writeManifest(
-                    draftId = draftId,
-                    userId = userId,
-                    createdAt = currentDraft.createdAt,
-                    mimeType = currentDraft.mimeType,
-                    title = currentDraft.title,
-                    emotion = currentDraft.emotion,
-                    emotions = currentDraft.emotions,
-                    promptId = newPromptId
-                )
-            }
+            localDraftManager.writeManifest(
+                draftId = draftId,
+                userId = userId,
+                createdAt = currentDraft.createdAt,
+                mimeType = currentDraft.mimeType,
+                title = currentDraft.title,
+                emotion = currentDraft.emotion,
+                emotions = currentDraft.emotions,
+                promptId = newPromptId,
+                chapters = updatedChapters
+            ).getOrThrow()
 
             diagnosticLogger.info(
                 DiagnosticCategory.RECORDING,
-                "ACTIVE_DRAFT_PROMPT_UPDATED",
-                mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to newPromptId)
+                "ACTIVE_DRAFT_CHAPTER_ADDED",
+                mapOf(LogKeys.DRAFT_ID to draftId, "promptId" to newPromptId, "chapterCount" to updatedChapters.size, "startTimeMs" to positionMs)
             )
 
             Result.success(Unit)

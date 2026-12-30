@@ -67,7 +67,7 @@ class PublishApprovalRepository @Inject constructor(
         }
     }
 
-    suspend fun validateDraft(draft: ArtifactDraftEntity, transcript: List<TranscriptSegment>): ValidationResult = withContext(Dispatchers.Default) {
+    suspend fun validateDraft(draft: ArtifactDraftEntity, transcript: List<TranscriptSegment> = emptyList()): ValidationResult = withContext(Dispatchers.Default) {
         val title = draft.title ?: ""
         
         // 1. Title PII Scan (UI Bypass Prevention)
@@ -86,23 +86,6 @@ class PublishApprovalRepository @Inject constructor(
                     hasSensitiveInfo = true,
                     sensitiveFlagCount = leaks.size
                 )
-            }
-
-            // 2. Transcript PII Scan (Phase 10: Responsible Anonymity)
-            for (segment in transcript) {
-                val transcriptLeaks = identityScout.detectLeaks(segment.text, realName, email)
-                if (transcriptLeaks.any { 
-                    it.reason == ValidationReason.REAL_NAME || 
-                    it.reason == ValidationReason.EMAIL_ADDRESS || 
-                    it.reason == ValidationReason.PHONE_NUMBER 
-                }) {
-                    return@withContext ValidationResult(
-                        isValid = false,
-                        errorCode = "TRANSCRIPT_PII_DETECTED",
-                        errorMessage = "Your transcript contains sensitive identity information. Please redact it before publishing.",
-                        hasSensitiveInfo = true
-                    )
-                }
             }
         } finally {
             realName?.clear()
@@ -193,7 +176,7 @@ class PublishApprovalRepository @Inject constructor(
         ValidationResult(isValid = true)
     }
 
-    suspend fun approveAndFreeze(draftId: String, transcript: List<TranscriptSegment>): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun approveAndFreeze(draftId: String, transcript: List<TranscriptSegment> = emptyList()): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val userId = authRepository.currentUserId
             if (userId.isEmpty()) return@withContext Result.failure(AppError.Unauthenticated())
@@ -201,20 +184,7 @@ class PublishApprovalRepository @Inject constructor(
             val draft = draftDao.get().getDraftById(draftId, userId) 
                 ?: return@withContext Result.failure(AppError.NotFound("Draft", draftId))
             
-            // Phase 10: Mandatory Sanitization at the freeze boundary
-            val user = authRepository.currentUser.value
-            val realName = user?.displayName?.let { SecureString.fromString(it) }
-            val email = user?.email?.let { SecureString.fromString(it) }
-            
-            val sanitizedTranscript = try {
-                sanitizeTranscript(transcript, realName, email)
-            } finally {
-                realName?.clear()
-                email?.clear()
-            }
-
             // 1. Generate Immutable Snapshot
-            val transcriptJson = if (sanitizedTranscript.isEmpty()) null else Json.encodeToString(sanitizedTranscript)
             val frozenAudioFile = File(context.filesDir, "frozen_audio/${draftId}_approved.m4a").apply {
                 parentFile?.mkdirs()
             }
@@ -240,7 +210,7 @@ class PublishApprovalRepository @Inject constructor(
             } else {
                 emptyList()
             }
-            val transcriptDigest = uploadGuard.computeTranscriptDigest(sanitizedTranscript)
+            val transcriptDigest = ""
             val token = uploadGuard.generateApprovalToken(
                 userId = userId,
                 draftId = draftId,
@@ -255,11 +225,10 @@ class PublishApprovalRepository @Inject constructor(
             Log.d("PublishApprovalRepo", "Approval token generation success.")
 
             // 3. Persist Snapshot
-            val secureTranscript = transcriptJson?.let { SecureString.fromString(it) }
             draftDao.get().freezeSnapshot(
                 id = draftId,
                 userId = userId,
-                transcriptJson = secureTranscript,
+                transcriptJson = null,
                 audioPath = frozenAudioFile.absolutePath,
                 token = token,
                 fingerprint = fingerprint,

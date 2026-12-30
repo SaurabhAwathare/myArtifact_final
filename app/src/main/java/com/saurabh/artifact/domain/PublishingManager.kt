@@ -172,36 +172,10 @@ class PublishingManager @Inject constructor(
                 url
             }
 
-            // 5. Upload Transcript (if present)
-            diagnosticLogger.debug(DiagnosticCategory.PUBLISH, "PUBLISH_STEP_5_TRANSCRIPT", mapOf(LogKeys.DRAFT_ID to draftId))
-            val transcriptUrl = if (updatedDraft.frozenTranscriptJson != null) {
-                val uploadResult = artifactRepository.uploadTranscript(
-                    userId = firebaseUser.uid,
-                    draftId = updatedDraft.id,
-                    transcriptJson = updatedDraft.frozenTranscriptJson.toUnsecureString()
-                )
-                
-                if (uploadResult.isFailure) {
-                    val error = uploadResult.exceptionOrNull() ?: Exception("Transcript upload failed")
-                    diagnosticLogger.error(
-                        DiagnosticCategory.PUBLISH, 
-                        "TRANSCRIPT_UPLOAD_STEP_FAILED", 
-                        mapOf(
-                            LogKeys.DRAFT_ID to draftId,
-                            "lifecycle" to updatedDraft.lifecycle.name,
-                            "publicationStatus" to updatedDraft.status.publication.toString()
-                        ), 
-                        error
-                    )
-                    return@withContext Result.failure(error)
-                }
-                uploadResult.getOrNull()
-            } else null
-
             draftRepository.updateUploadStatus(draftId, SyncStatus.Finalizing)
 
             // 6. Finalize Firestore Document (Server-Authoritative)
-            diagnosticLogger.debug(DiagnosticCategory.FIRESTORE, "PUBLISH_STEP_6_FINALIZE", mapOf(LogKeys.DRAFT_ID to draftId, "audioUrl" to downloadUrl, "transcriptUrl" to (transcriptUrl ?: "none")))
+            diagnosticLogger.debug(DiagnosticCategory.FIRESTORE, "PUBLISH_STEP_6_FINALIZE", mapOf(LogKeys.DRAFT_ID to draftId, "audioUrl" to downloadUrl, "transcriptUrl" to "none"))
             artifactRepository.finalizePublish(draft = updatedDraft).getOrThrow()
 
             // 7. Success Cleanup

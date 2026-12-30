@@ -252,17 +252,14 @@ class PublishApprovalRepositoryTest {
     }
 
     @Test
-    fun `TRANSCRIPT_PII - should fail validation if segment contains user email`() = runBlocking {
+    fun `TITLE_PII - should fail validation if title contains user email`() = runBlocking {
         // Arrange
         val audioFile = createMockAudioFile("test.m4a", byteArrayOf(
             0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70.toByte() // ftyp m4a
         ))
         val draft = ArtifactDraftEntity(
             id = "d1", userId = "u1", localAudioPath = audioFile.absolutePath,
-            durationMs = 5000, title = "Clean Title"
-        )
-        val transcript = listOf(
-            com.saurabh.artifact.model.TranscriptSegment(text = "Hello, my email is john@example.com")
+            durationMs = 5000, title = "Reflection by john@example.com"
         )
         
         val mockUser = mockk<FirebaseUser>(relaxed = true) {
@@ -271,53 +268,11 @@ class PublishApprovalRepositoryTest {
         every { authRepository.currentUser } returns MutableStateFlow(mockUser)
 
         // Act
-        val result = repository.validateDraft(draft, transcript)
+        val result = repository.validateDraft(draft)
 
         // Assert
         assertFalse(result.isValid)
-        assertEquals("TRANSCRIPT_PII_DETECTED", result.errorCode)
-    }
-
-    @Test
-    fun `TRANSCRIPT_PII - freeze should REDACT sensitive info even if validation is bypassed`() = runTest {
-        // Arrange
-        val audioFile = createMockAudioFile("test.m4a", byteArrayOf(
-            0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70.toByte() // ftyp m4a
-        ))
-        val draft = ArtifactDraftEntity(
-            id = "d1", userId = "u1", localAudioPath = audioFile.absolutePath,
-            durationMs = 5000, title = "Clean Title"
-        )
-        val transcript = listOf(
-            com.saurabh.artifact.model.TranscriptSegment(text = "My name is John Doe")
-        )
-        
-        val mockUser = mockk<FirebaseUser>(relaxed = true) {
-            every { displayName } returns "John Doe"
-            every { uid } returns "u1"
-        }
-        every { authRepository.currentUser } returns MutableStateFlow(mockUser)
-        every { authRepository.currentUserId } returns "u1"
-        coEvery { draftDao.getDraftById("d1", "u1") } returns draft
-        every { uploadGuard.calculatePlaintextChecksum(any(), any()) } returns "valid_checksum"
-
-        // Act
-        repository.approveAndFreeze("d1", transcript)
-
-        // Assert
-        val capturedJson = slot<com.saurabh.artifact.util.SecureString>()
-        coVerify { 
-            draftDao.freezeSnapshot(
-                id = "d1",
-                userId = "u1",
-                transcriptJson = capture(capturedJson),
-                any(), any(), any(), any()
-            )
-        }
-        
-        val json = capturedJson.captured.toUnsecureString()
-        assertTrue("JSON should contain REDACTED", json.contains("[REDACTED]"))
-        assertFalse("JSON should NOT contain real name", json.contains("John Doe"))
+        assertEquals("TITLE_PII_DETECTED", result.errorCode)
     }
 
     @Test

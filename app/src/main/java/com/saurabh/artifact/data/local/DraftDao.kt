@@ -315,6 +315,17 @@ interface DraftDao {
     @Query("UPDATE artifact_drafts SET reviewProgress = :progress, updatedAt = :timestamp WHERE id = :id AND userId = :userId")
     suspend fun updateReviewProgress(id: String, userId: String, progress: Float, timestamp: Long = System.currentTimeMillis())
 
+    /** User-scoped: Update draft chapters and promptId with ownership and lifecycle enforcement. */
+    @Query("UPDATE artifact_drafts SET chapters = :chapters, promptId = :promptId, updatedAt = :timestamp WHERE id = :id AND userId = :userId AND lifecycle = :expectedLifecycle")
+    suspend fun updateDraftChapters(
+        id: String,
+        userId: String,
+        chapters: List<com.saurabh.artifact.model.ArtifactChapter>,
+        promptId: String?,
+        timestamp: Long = System.currentTimeMillis(),
+        expectedLifecycle: ArtifactLifecycle = ArtifactLifecycle.RECORDING
+    ): Int
+
     /** User-scoped: Internal update for approval state with ownership enforcement. */
     @Query("UPDATE artifact_drafts SET status = :status, lifecycle = :lifecycle, publishApprovalTimestamp = :timestamp, updatedAt = :timestamp WHERE id = :id AND userId = :userId")
     suspend fun _markAsApprovedInternal(id: String, userId: String, status: DraftStatus, lifecycle: ArtifactLifecycle, timestamp: Long)

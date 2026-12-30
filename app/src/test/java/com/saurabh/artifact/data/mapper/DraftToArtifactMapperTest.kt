@@ -151,78 +151,17 @@ class DraftToArtifactMapperTest {
     }
 
     @Test
-    fun `map should decode transcript segments when present`() {
-        val transcriptJson = """[{"id":"s1","text":"Hello","startMs":0,"endMs":1000}]"""
+    fun `map should return empty transcript`() {
         val draft = ArtifactDraftEntity(
             id = "draft_123",
             userId = TEST_USER_ID,
-            localAudioPath = "/path/to/audio.wav",
-            transcriptSegmentsJson = SecureString.fromString(transcriptJson)
-        )
-        val author = AuthorSnapshot(anonymousId = "user_456")
-
-        val result = mapper.map(draft, author, "T")
-
-        assertEquals(1, result.transcript.size)
-        assertEquals("s1", result.transcript[0].id)
-        assertEquals("Hello", result.transcript[0].text)
-        assertEquals(0L, result.transcript[0].startMs)
-        assertEquals(1000L, result.transcript[0].endMs)
-    }
-
-    @Test
-    fun `map should return empty transcript on malformed JSON`() {
-        val draft = ArtifactDraftEntity(
-            id = "draft_123",
-            userId = TEST_USER_ID,
-            localAudioPath = "/path/to/audio.wav",
-            transcriptSegmentsJson = SecureString.fromString("invalid-json")
+            localAudioPath = "/path/to/audio.wav"
         )
         val author = AuthorSnapshot(anonymousId = "user_456")
 
         val result = mapper.map(draft, author, "T")
 
         assertTrue(result.transcript.isEmpty())
-    }
-
-    @Test
-    fun `map should cache transcript decoding`() {
-        var decodeCount = 0
-        val decoder = object : DraftToArtifactMapper.TranscriptDecoder {
-            override fun decode(json: String): List<TranscriptSegment> {
-                decodeCount++
-                return emptyList()
-            }
-        }
-        mapper.decoder = decoder
-
-        val transcriptJson = """[]"""
-        val draft = ArtifactDraftEntity(
-            id = "d1",
-            userId = TEST_USER_ID,
-            localAudioPath = "/path.wav",
-            transcriptSegmentsJson = SecureString.fromString(transcriptJson)
-        )
-        val author = AuthorSnapshot(anonymousId = "u1")
-
-        // First call
-        mapper.map(draft, author, "T")
-        assertEquals(1, decodeCount)
-
-        // Second call with same transcript content (different object from Room simulation)
-        val draftSameContent = draft.copy(
-            transcriptSegmentsJson = SecureString.fromString(transcriptJson),
-            reviewProgress = 0.5f // Metadata change
-        )
-        mapper.map(draftSameContent, author, "T")
-        assertEquals(1, decodeCount) // Should be cached
-
-        // Third call with different content
-        val draftDifferentContent = draft.copy(
-            transcriptSegmentsJson = SecureString.fromString("""[{"id":"s1"}]""")
-        )
-        mapper.map(draftDifferentContent, author, "T")
-        assertEquals(2, decodeCount)
     }
 
     @Test

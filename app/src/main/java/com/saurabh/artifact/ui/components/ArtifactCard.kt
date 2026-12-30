@@ -135,16 +135,6 @@ fun ArtifactCard(
             fallbackTitle = "A quiet moment shared..."
         )
     }
-    
-    val displayEmotionWithEmoji = remember(artifact.emotion) {
-        val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
-            it.label.equals(artifact.emotion, ignoreCase = true) || 
-            it.name.equals(artifact.emotion, ignoreCase = true) 
-        }
-        if (emotionEnum != null) {
-            "${emotionEnum.emoji} ${emotionEnum.label.lowercase()}"
-        } else ""
-    }
 
     val resolvedIdentity = remember(artifact, creatorProfile) {
         ResolvedCreatorIdentity.resolve(artifact, creatorProfile)
@@ -470,122 +460,90 @@ fun ArtifactCard(
                             }
                         }
 
-                        val showBottomRow = displayEmotionWithEmoji.isNotEmpty() ||
-                            (hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0)
+                        val showResonance = hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0
+                        val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.size >= 2
+                        val showBottomRow = showResonance || hasChapters
 
                         if (showBottomRow) {
                             Spacer(modifier = Modifier.height(Spacing.Medium))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (displayEmotionWithEmoji.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f, fill = false)
-                                            .clip(MaterialTheme.shapes.small)
-                                            .background(ArtifactTheme.colors.surfaceLoom)
-                                            .border(
-                                                width = 1.dp,
-                                                color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                                shape = MaterialTheme.shapes.small
-                                            )
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            .semantics {
-                                                contentDescription = "Emotion: ${artifact.emotion}"
-                                            }
-                                    ) {
-                                        Text(
-                                            text = displayEmotionWithEmoji,
-                                            style = ArtifactTheme.typography.labelSmall,
-                                            color = ArtifactTheme.colors.onSurfaceAura,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                } else {
-                                    Spacer(modifier = Modifier.width(0.dp))
+                                if (hasChapters) {
+                                    ChapterCountControl(
+                                        chapterCount = artifact.chapters.size,
+                                        isExpanded = isChaptersExpanded,
+                                        onClick = { onChapterCountClick?.invoke(artifact.id) }
+                                    )
                                 }
 
-                                val showResonance = hydrationLevel >= HydrationLevel.METADATA && effectiveReactionCounts.totalCount > 0
-                                val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.size >= 2
-
-                                if (showResonance || hasChapters) {
-                                    if (hasChapters) {
-                                        ChapterCountControl(
-                                            chapterCount = artifact.chapters.size,
-                                            isExpanded = isChaptersExpanded,
-                                            onClick = { onChapterCountClick?.invoke(artifact.id) }
-                                        )
-                                    }
-
-                                    if (showResonance) {
-                                        Spacer(modifier = Modifier.width(Spacing.Small))
-                                        ResonanceDisplay(
-                                            counts = effectiveReactionCounts,
-                                            isOwner = isOwner,
-                                            onClick = onResonatorsCountClick?.let { cb -> { cb(artifact.id) } }
-                                        )
-                                    }
+                                if (showResonance) {
+                                    Spacer(modifier = Modifier.width(Spacing.Small))
+                                    ResonanceDisplay(
+                                        counts = effectiveReactionCounts,
+                                        isOwner = isOwner,
+                                        onClick = onResonatorsCountClick?.let { cb -> { cb(artifact.id) } }
+                                    )
                                 }
                             }
+                        }
 
-                            val hasChapters = hydrationLevel >= HydrationLevel.METADATA && artifact.chapters.size >= 2
-                            if (hasChapters && isChaptersExpanded) {
-                                Spacer(modifier = Modifier.height(Spacing.Medium))
-                                ArtifactChapterCarousel(
-                                    chapters = artifact.chapters,
-                                    onChapterClick = { chapter ->
-                                        onChapterSelect?.invoke(artifact, chapter)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                        if (hasChapters && isChaptersExpanded) {
+                            Spacer(modifier = Modifier.height(Spacing.Medium))
+                            ArtifactChapterCarousel(
+                                chapters = artifact.chapters,
+                                onChapterClick = { chapter ->
+                                    onChapterSelect?.invoke(artifact, chapter)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }
             }
-        }
-    if (showOptionsSheet) {
-        ArtifactOptionsSheet(
-            isOwner = isOwner,
-            isPublic = artifact.isPublic,
-            isDraft = artifact.isDraft,
-            onReportClick = onReportClick,
-            onDismiss = { showOptionsSheet = false },
-            showDelete = false,
-            showSettings = true,
-            onFeedbackClick = onFeedbackClick,
-            onSettingsClick = onSettingsClick,
-            onWhyThisClick = { showWhySheet = true },
-            recommendationReason = recommendationReason,
-            onShareClick = {
-                val payload = com.saurabh.artifact.model.SharePayload(
-                    artifactId = artifact.id,
-                    title = artifact.title,
-                    authorName = resolvedIdentity.name,
-                    authorSigil = resolvedIdentity.sigil,
-                    shareUrl = com.saurabh.artifact.util.ShareUrlGenerator.generateArtifactUrl(artifact.id)
-                )
-                val shareText = com.saurabh.artifact.util.ShareFormatter.formatShareText(payload)
-                
-                val sendIntent = android.content.Intent().apply {
-                    action = android.content.Intent.ACTION_SEND
-                    putExtra(android.content.Intent.EXTRA_TEXT, shareText)
-                    type = "text/plain"
-                }
-                val shareIntent = android.content.Intent.createChooser(sendIntent, null)
-                context.startActivity(shareIntent)
-            }
-        )
-    }
 
-    if (showWhySheet && recommendationReason != null) {
-        RecommendationExplanationSheet(
-            reason = recommendationReason,
-            onDismiss = { showWhySheet = false }
-        )
+        if (showOptionsSheet) {
+            ArtifactOptionsSheet(
+                isOwner = isOwner,
+                isPublic = artifact.isPublic,
+                isDraft = artifact.isDraft,
+                onReportClick = onReportClick,
+                onDismiss = { showOptionsSheet = false },
+                showDelete = false,
+                showSettings = true,
+                onFeedbackClick = onFeedbackClick,
+                onSettingsClick = onSettingsClick,
+                onWhyThisClick = { showWhySheet = true },
+                recommendationReason = recommendationReason,
+                onShareClick = {
+                    val payload = com.saurabh.artifact.model.SharePayload(
+                        artifactId = artifact.id,
+                        title = artifact.title,
+                        authorName = resolvedIdentity.name,
+                        authorSigil = resolvedIdentity.sigil,
+                        shareUrl = com.saurabh.artifact.util.ShareUrlGenerator.generateArtifactUrl(artifact.id)
+                    )
+                    val shareText = com.saurabh.artifact.util.ShareFormatter.formatShareText(payload)
+                    
+                    val sendIntent = android.content.Intent().apply {
+                        action = android.content.Intent.ACTION_SEND
+                        putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                        type = "text/plain"
+                    }
+                    val shareIntent = android.content.Intent.createChooser(sendIntent, null)
+                    context.startActivity(shareIntent)
+                }
+            )
+        }
+
+        if (showWhySheet && recommendationReason != null) {
+            RecommendationExplanationSheet(
+                reason = recommendationReason,
+                onDismiss = { showWhySheet = false }
+            )
+        }
     }
 }
 
@@ -606,16 +564,6 @@ private fun LightweightArtifactCard(
             episodeNumber = artifact.episodeNumber,
             fallbackTitle = "A quiet moment shared..."
         )
-    }
-
-    val displayEmotionWithEmoji = remember(artifact.emotion) {
-        val emotionEnum = com.saurabh.artifact.model.Emotion.entries.find { 
-            it.label.equals(artifact.emotion, ignoreCase = true) || 
-            it.name.equals(artifact.emotion, ignoreCase = true) 
-        }
-        if (emotionEnum != null) {
-            "${emotionEnum.emoji} ${emotionEnum.label.lowercase()}"
-        } else ""
     }
 
     val resolvedIdentity = remember(artifact, creatorProfile) {
@@ -755,55 +703,23 @@ private fun LightweightArtifactCard(
                 }
             }
 
-            // Bottom Row: Emotion Tag (Bottom-Left) & Resonance parity (Bottom-Right)
-            val showBottomRow = displayEmotionWithEmoji.isNotEmpty() || artifact.reactionCount > 0
-            if (showBottomRow) {
+            // Bottom Row: Resonance parity (Bottom-Right)
+            if (artifact.reactionCount > 0) {
                 Spacer(modifier = Modifier.height(Spacing.Medium))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (displayEmotionWithEmoji.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clip(MaterialTheme.shapes.small)
-                                .background(ArtifactTheme.colors.surfaceLoom)
-                                .border(
-                                    width = 1.dp,
-                                    color = ArtifactTheme.colors.waveformInactive.copy(alpha = 0.5f),
-                                    shape = MaterialTheme.shapes.small
-                                )
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                .semantics {
-                                    contentDescription = "Emotion: ${artifact.emotion}"
-                                }
-                        ) {
-                            Text(
-                                text = displayEmotionWithEmoji,
-                                style = ArtifactTheme.typography.labelSmall,
-                                color = ArtifactTheme.colors.onSurfaceAura,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(0.dp))
-                    }
-
-                    if (artifact.reactionCount > 0) {
-                        Spacer(modifier = Modifier.width(Spacing.Small))
-                        ResonanceDisplay(
-                            counts = ArtifactReactionCounts(
-                                artifactId = artifact.id,
-                                totalCount = artifact.reactionCount,
-                                visibility = artifact.reactionVisibility
-                            ),
-                            isOwner = false,
-                            onClick = null
-                        )
-                    }
+                    ResonanceDisplay(
+                        counts = ArtifactReactionCounts(
+                            artifactId = artifact.id,
+                            totalCount = artifact.reactionCount,
+                            visibility = artifact.reactionVisibility
+                        ),
+                        isOwner = false,
+                        onClick = null
+                    )
                 }
             }
         }

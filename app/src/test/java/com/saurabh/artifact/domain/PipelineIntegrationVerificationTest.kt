@@ -244,7 +244,6 @@ class PipelineIntegrationVerificationTest {
         uploadTaskDao.releaseOwnership(draftId)
 
         coEvery { artifactRepository.getArtifact(any()) } returns Result.failure(Exception("Not found yet"))
-        coEvery { artifactRepository.uploadTranscript(any(), any(), any()) } returns Result.success("https://cdn.com/transcript.json")
         val user = mockk<User>(relaxed = true)
         every { user.id } returns "user_1"
         every { user.anonymousId } returns "usr_123"

@@ -37,23 +37,8 @@ class DraftToArtifactMapper @Inject constructor() {
         )
     }
 
-    internal interface TranscriptDecoder {
-        fun decode(json: String): List<TranscriptSegment>
-    }
-
-    private val defaultDecoder = object : TranscriptDecoder {
-        override fun decode(json: String): List<TranscriptSegment> {
-            return kotlinx.serialization.json.Json.decodeFromString(json)
-        }
-    }
-
-    // Accessible for behavior-based testing
-    internal var decoder: TranscriptDecoder = defaultDecoder
-
-    private val transcriptCache = ConcurrentHashMap<TranscriptCacheKey, List<TranscriptSegment>>()
     private val artifactCache = ConcurrentHashMap<String, CachedArtifact>()
 
-    private data class TranscriptCacheKey(val draftId: String, val contentHash: Int)
     private data class CachedArtifact(val artifact: Artifact, val signature: MappingSignature)
     private data class MappingSignature(
         val audioPath: String,
@@ -64,7 +49,6 @@ class DraftToArtifactMapper @Inject constructor() {
         val createdAt: Long,
         val amplitudeHash: Int,
         val author: AuthorSnapshot,
-        val transcriptHash: Int?,
         val isPublic: Boolean,
         val isEncrypted: Boolean,
         val lifecycle: ArtifactLifecycle,
@@ -79,9 +63,6 @@ class DraftToArtifactMapper @Inject constructor() {
         author: AuthorSnapshot,
         fallbackTitle: String
     ): Artifact {
-        val transcriptHash = draft.transcriptSegmentsJson?.contentHash()
-        val transcript = getOrDecodeTranscript(draft, transcriptHash)
-
         val effectiveDraftEmotions = if (draft.emotions.isNotEmpty()) {
             draft.emotions
         } else if (draft.emotion != null) {
@@ -101,7 +82,6 @@ class DraftToArtifactMapper @Inject constructor() {
             createdAt = draft.createdAt,
             amplitudeHash = draft.amplitudeData.hashCode(),
             author = author,
-            transcriptHash = transcriptHash,
             isPublic = draft.isPublic,
             isEncrypted = draft.isEncrypted,
             lifecycle = draft.lifecycle,
@@ -162,7 +142,7 @@ class DraftToArtifactMapper @Inject constructor() {
                 else -> ArtifactStatus.DRAFT
             },
             amplitudeData = draft.amplitudeData,
-            transcript = transcript,
+            transcript = emptyList(),
             isDraftField = true,
             isEncrypted = draft.isEncrypted,
             visibility = if (draft.isPublic) Visibility.PUBLIC else Visibility.PRIVATE,
@@ -173,39 +153,6 @@ class DraftToArtifactMapper @Inject constructor() {
         artifactCache[draft.id] = CachedArtifact(artifact, signature)
         return artifact
     }
-
-    private fun getOrDecodeTranscript(draft: ArtifactDraftEntity, contentHash: Int?): List<TranscriptSegment> {
-        if (contentHash == null) return emptyList()
-
-        val key = TranscriptCacheKey(draft.id, contentHash)
-        return transcriptCache.getOrPut(key) {
-            ArtifactLogger.d(DiagnosticCategory.DATABASE, "TRANSCRIPT_DECODE_STARTED", mapOf(LogKeys.DRAFT_ID to draft.id))
-            runCatching {
-                val decoded = decoder.decode(draft.transcriptSegmentsJson!!.toUnsecureString())
-                ArtifactLogger.d(
-                    DiagnosticCategory.DATABASE,
-                    "TRANSCRIPT_DECODE_SUCCESS",
-                    mapOf(
-                        LogKeys.DRAFT_ID to draft.id,
-                        "segmentCount" to decoded.size
-                    )
-                )
-                decoded
-            }.getOrElse { e ->
-                ArtifactLogger.e(
-                    DiagnosticCategory.DATABASE,
-                    "TRANSCRIPT_DECODE_FAILED",
-                    mapOf(
-                        LogKeys.DRAFT_ID to draft.id,
-                        LogKeys.EXCEPTION_CLASS to e.javaClass.simpleName
-                    )
-                )
-                emptyList()
-            }
-        }
-    }
-
-    private fun SecureString.contentHash(): Int = toUnsecureString().hashCode()
 
     /**
      * Ensures the audio URL is a valid local file URI.
@@ -223,9 +170,5 @@ class DraftToArtifactMapper @Inject constructor() {
      */
     fun invalidateCache(draftId: String) {
         artifactCache.remove(draftId)
-        // Note: Transcript cache uses content hash, so we might keep some orphan segments 
-        // but it's keyed by draftId too so we can filter if needed.
-        val keysToRemove = transcriptCache.keys().asSequence().filter { it.draftId == draftId }.toList()
-        keysToRemove.forEach { transcriptCache.remove(it) }
     }
 }

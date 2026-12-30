@@ -525,23 +525,16 @@ class RecordingViewModel @Inject constructor(
                 }
 
                 val currentPrompt = uiState.value.currentPrompt
-                if (currentPrompt != null) {
-                    val consumeResult = promptManager.markPromptConsumed(userId = currentUid, promptId = currentPrompt.id)
-                    if (consumeResult.isFailure) {
-                        diagnosticLogger.error(
-                            DiagnosticCategory.RECORDING,
-                            "PROMPT_CONSUMPTION_FAILED_ON_SKIP",
-                            mapOf("userId" to currentUid, "promptId" to currentPrompt.id),
-                            consumeResult.exceptionOrNull()
-                        )
-                        return@launch
-                    }
-                }
 
                 val nextBatch = if (currentSessionBatch < 8) currentSessionBatch + 1 else 1
                 when (val result = promptManager.getNextPromptForUser(userId = currentUid, startBatchNumber = nextBatch)) {
                     is PromptSelectionResult.Success -> {
-                        val updateResult = recordingSessionManager.updateActiveDraftPrompt(result.prompt.id)
+                        val currentPositionMs = recordingSessionManager.getRecordedPositionMs()
+                        val updateResult = recordingSessionManager.updateActiveDraftPrompt(
+                            newPromptId = result.prompt.id,
+                            newPromptTitle = result.prompt.question,
+                            positionMs = currentPositionMs
+                        )
                         if (updateResult.isFailure) {
                             diagnosticLogger.error(
                                 DiagnosticCategory.RECORDING,
@@ -551,6 +544,19 @@ class RecordingViewModel @Inject constructor(
                             )
                             _uiState.update { it.copy(error = RecordingError.Unknown) }
                             return@launch
+                        }
+
+                        // Consume replaced prompt ONLY after chapter & draft update succeeds
+                        if (currentPrompt != null) {
+                            val consumeResult = promptManager.markPromptConsumed(userId = currentUid, promptId = currentPrompt.id)
+                            if (consumeResult.isFailure) {
+                                diagnosticLogger.error(
+                                    DiagnosticCategory.RECORDING,
+                                    "PROMPT_CONSUMPTION_FAILED_ON_SKIP",
+                                    mapOf("userId" to currentUid, "promptId" to currentPrompt.id),
+                                    consumeResult.exceptionOrNull()
+                                )
+                            }
                         }
 
                         _uiState.update { it.copy(currentPrompt = result.prompt, isPromptVisible = true) }

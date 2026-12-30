@@ -77,7 +77,6 @@ fun ImmersivePlayerScreen(
     onAuthorClick: (String) -> Unit = {},
     onChapterSelect: (com.saurabh.artifact.model.ArtifactChapter) -> Unit = {}
 ) {
-    var showTranscript by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     
     // 0. System Back Handling
@@ -192,10 +191,8 @@ fun ImmersivePlayerScreen(
                     ) {
                         PlayerHeader(
                             artifact = artifact,
-                            showTranscript = showTranscript,
                             isVerifiedDraft = isVerifiedDraft,
                             onCollapse = onCollapse,
-                            onToggleTranscript = { showTranscript = !showTranscript },
                             onMoreClick = onMoreClick,
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
@@ -208,28 +205,12 @@ fun ImmersivePlayerScreen(
                         }
                     }
 
-                    // 2. Centered Identity Section (or Transcript) — Phase 2.18 Approved Visual Redesign
-                    if (showTranscript) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (isCompactHeight) 140.dp else 190.dp)
-                                .padding(vertical = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            com.saurabh.artifact.ui.player.components.TranscriptSyncView(
-                                segments = artifact?.transcript ?: emptyList(),
-                                currentPosition = uiState.currentPosition,
-                                onSegmentClick = { seekMs -> onSeek(seekMs.toFloat()) },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                        ) {
+                    // 2. Centered Identity Section — Phase 2.18 Approved Visual Redesign
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth(),
@@ -489,7 +470,6 @@ fun ImmersivePlayerScreen(
             }
         }
     }
-}
 
 /**
  * Isolated Header component for the player.
@@ -498,15 +478,11 @@ fun ImmersivePlayerScreen(
 @Composable
 private fun PlayerHeader(
     artifact: PlayerArtifact?,
-    showTranscript: Boolean,
     isVerifiedDraft: Boolean,
     onCollapse: () -> Unit,
-    onToggleTranscript: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hasTranscript = artifact?.transcript?.isNotEmpty() == true
-
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -534,7 +510,7 @@ private fun PlayerHeader(
             modifier = Modifier.weight(1f)
         ) {
             Text(
-                text = if (showTranscript) "Transcript" else "Now Playing",
+                text = "Now Playing",
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White.copy(alpha = 0.8f),
                 fontWeight = FontWeight.Bold,
@@ -545,19 +521,6 @@ private fun PlayerHeader(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (hasTranscript) {
-                IconButton(
-                    onClick = onToggleTranscript,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        if (showTranscript) Icons.Rounded.Audiotrack else Icons.Rounded.Description,
-                        contentDescription = "Toggle Transcript",
-                        tint = if (showTranscript) GoldAura400 else Color.White.copy(alpha = 0.8f)
-                    )
-                }
-            }
-
             if (!isVerifiedDraft) {
                 IconButton(
                     onClick = onMoreClick,
