@@ -49,7 +49,7 @@ class FeedRanker @Inject constructor(
 
     private fun calculateScore(artifact: Artifact, user: User?, currentMood: String?): Double {
         val profile = personalizationEngine.userProfile.value
-        val personalizationScore = personalizationEngine.scoreContent(artifact.emotion, profile)
+        val personalizationScore = personalizationEngine.scoreContent(artifact.emotion, profile, artifact.userId)
         
         val moodScore = calculateMoodMatch(artifact, user, currentMood)
         val styleScore = calculateStyleMatch(artifact, profile) // New

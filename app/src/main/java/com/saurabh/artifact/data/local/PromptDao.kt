@@ -56,9 +56,6 @@ interface PromptDao {
     @Update
     suspend fun updatePrompt(prompt: PromptEntity)
 
-    @Query("UPDATE prompts SET isFavorite = :isFavorite WHERE id = :id")
-    suspend fun updateFavoriteStatus(id: String, isFavorite: Boolean)
-
     @Query("UPDATE prompts SET isConsumed = 1 WHERE id = :id")
     suspend fun markAsConsumed(id: String)
 

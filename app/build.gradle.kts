@@ -235,7 +235,6 @@ dependencies {
     implementation(libs.firebase.appcheck.debug)
     implementation(libs.firebase.crashlytics)
     implementation(libs.firebase.perf)
-    implementation(libs.firebase.ai)
 
     // Credential Manager
     implementation(libs.androidx.credentials)

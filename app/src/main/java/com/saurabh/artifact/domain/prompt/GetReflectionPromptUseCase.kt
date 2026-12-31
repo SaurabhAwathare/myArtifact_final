@@ -2,32 +2,23 @@ package com.saurabh.artifact.domain.prompt
 
 import com.saurabh.artifact.model.PromptSelectionResult
 import com.saurabh.artifact.model.ReflectionPrompt
-import com.saurabh.artifact.service.AdManager
-import com.saurabh.artifact.service.SafetyEvaluator
-import com.saurabh.artifact.service.SafetyLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class PromptResult(
     val prompt: ReflectionPrompt?,
-    val safetyLevel: SafetyLevel,
-    val isCrisis: Boolean = false,
 )
 
 data class SessionPromptResult(
     val selectionResult: PromptSelectionResult,
-    val safetyLevel: SafetyLevel,
-    val isCrisis: Boolean = false,
 )
 
 class GetReflectionPromptUseCase @Inject constructor(
     private val reflectionPromptManager: ReflectionPromptManager,
-    private val safetyEvaluator: SafetyEvaluator,
-    private val adManager: AdManager,
 ) {
     /**
-     * Account-scoped session prompt selection with safety evaluation.
+     * Account-scoped session prompt selection.
      */
     suspend fun getPromptForSession(
         userId: String,
@@ -35,27 +26,6 @@ class GetReflectionPromptUseCase @Inject constructor(
         emotion: String? = null,
         context: String? = null,
     ): SessionPromptResult = withContext(Dispatchers.Default) {
-        val assessment = safetyEvaluator.evaluate(listOfNotNull(emotion, context).joinToString(" "))
-        adManager.updateSafetyContext(assessment)
-
-        if (assessment.isCrisis) {
-            val crisisPrompt = assessment.suggestedPrompt
-            return@withContext SessionPromptResult(
-                selectionResult = if (crisisPrompt != null) PromptSelectionResult.Success(crisisPrompt, startBatchNumber) else PromptSelectionResult.CatalogExhausted,
-                safetyLevel = assessment.level,
-                isCrisis = true,
-            )
-        }
-
-        if ((assessment.level == SafetyLevel.MEDIUM) && (assessment.suggestedPrompt != null)) {
-            val suggested = assessment.suggestedPrompt
-            return@withContext SessionPromptResult(
-                selectionResult = PromptSelectionResult.Success(suggested, startBatchNumber),
-                safetyLevel = assessment.level,
-                isCrisis = false,
-            )
-        }
-
         val selectionResult = reflectionPromptManager.getNextPromptForUser(
             userId = userId,
             startBatchNumber = startBatchNumber
@@ -63,13 +33,11 @@ class GetReflectionPromptUseCase @Inject constructor(
 
         SessionPromptResult(
             selectionResult = selectionResult,
-            safetyLevel = assessment.level,
-            isCrisis = false,
         )
     }
 
     /**
-     * Batch-locked prompt selection with safety evaluation.
+     * Batch-locked prompt selection.
      * Does not advance session progression or consume the prompt.
      */
     suspend fun getPromptForBatch(
@@ -78,27 +46,6 @@ class GetReflectionPromptUseCase @Inject constructor(
         emotion: String? = null,
         context: String? = null,
     ): SessionPromptResult = withContext(Dispatchers.Default) {
-        val assessment = safetyEvaluator.evaluate(listOfNotNull(emotion, context).joinToString(" "))
-        adManager.updateSafetyContext(assessment)
-
-        if (assessment.isCrisis) {
-            val crisisPrompt = assessment.suggestedPrompt
-            return@withContext SessionPromptResult(
-                selectionResult = if (crisisPrompt != null) PromptSelectionResult.Success(crisisPrompt, batchNumber) else PromptSelectionResult.CatalogExhausted,
-                safetyLevel = assessment.level,
-                isCrisis = true,
-            )
-        }
-
-        if ((assessment.level == SafetyLevel.MEDIUM) && (assessment.suggestedPrompt != null)) {
-            val suggested = assessment.suggestedPrompt
-            return@withContext SessionPromptResult(
-                selectionResult = PromptSelectionResult.Success(suggested, batchNumber),
-                safetyLevel = assessment.level,
-                isCrisis = false,
-            )
-        }
-
         val selectionResult = reflectionPromptManager.getPromptForBatch(
             userId = userId,
             batchNumber = batchNumber
@@ -106,8 +53,6 @@ class GetReflectionPromptUseCase @Inject constructor(
 
         SessionPromptResult(
             selectionResult = selectionResult,
-            safetyLevel = assessment.level,
-            isCrisis = false,
         )
     }
 
@@ -116,29 +61,6 @@ class GetReflectionPromptUseCase @Inject constructor(
         emotion: String?,
         context: String?,
     ): PromptResult = withContext(Dispatchers.Default) {
-        // 1. Evaluate Safety first (Single Source of Truth)
-        val assessment = safetyEvaluator.evaluate(listOfNotNull(emotion, context).joinToString(" "))
-        adManager.updateSafetyContext(assessment)
-
-        // 2. Short-circuit if crisis detected
-        if (assessment.isCrisis) {
-            return@withContext PromptResult(
-                prompt = assessment.suggestedPrompt,
-                safetyLevel = assessment.level,
-                isCrisis = true,
-            )
-        }
-
-        // 3. If medium risk with a suggestion, use that instead of generating
-        if ((assessment.level == SafetyLevel.MEDIUM) && (assessment.suggestedPrompt != null)) {
-            return@withContext PromptResult(
-                prompt = assessment.suggestedPrompt,
-                safetyLevel = assessment.level,
-                isCrisis = false,
-            )
-        }
-
-        // 4. Otherwise, proceed with prompt selection
         val prompt = reflectionPromptManager.getSmartReflectionPrompt(
             progressionCount = progressionCount,
             emotion = emotion,
@@ -148,8 +70,6 @@ class GetReflectionPromptUseCase @Inject constructor(
 
         PromptResult(
             prompt = prompt,
-            safetyLevel = assessment.level,
-            isCrisis = false,
         )
     }
 

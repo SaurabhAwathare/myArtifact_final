@@ -175,16 +175,6 @@ class PlayerViewModel @Inject constructor(
         )
     }.distinctUntilChanged()
 
-    // Isolated transcript lookup - Optimized with Binary Search and Distinct emission
-    private val currentTranscriptSegment = combine(
-        playbackCoordinator.currentArtifact,
-        playbackCoordinator.smoothPosition
-    ) { artifact, position ->
-        artifact?.transcript?.findSegmentAt(position.inWholeMilliseconds)
-    }.distinctUntilChanged { old, new ->
-        old?.id == new?.id
-    }
-
     private val userIdentityFlow = combine(
         authRepository.currentUser.map { it?.uid }.distinctUntilChanged(),
         authRepository.userData.map { it?.anonymousId }.distinctUntilChanged()
@@ -286,9 +276,8 @@ class PlayerViewModel @Inject constructor(
     private val dynamicState = combine(
         playbackState,
         reviewSessionManager.reviewProgress,
-        currentTranscriptSegment,
         playbackCoordinator.sleepTimerRemaining
-    ) { pb, reviewState, transcriptSegment, sleepTimer ->
+    ) { pb, reviewState, sleepTimer ->
         val progress = if (pb.duration > Duration.ZERO) (pb.position / pb.duration).toFloat() else 0f
         val furthestProgress = if (reviewState.artifactId == pb.artifact?.id) reviewState.progress else 0f
 
@@ -301,8 +290,7 @@ class PlayerViewModel @Inject constructor(
             playbackProgress = progress,
             listeningProgress = furthestProgress,
             isSilenceSkipEnabled = pb.isSilenceSkipEnabled,
-            sleepTimerMillisRemaining = sleepTimer?.inWholeMilliseconds,
-            currentTranscriptSegment = transcriptSegment
+            sleepTimerMillisRemaining = sleepTimer?.inWholeMilliseconds
         )
     }.distinctUntilChanged()
 
@@ -376,7 +364,6 @@ class PlayerViewModel @Inject constructor(
             canShowResonators = static.canShowResonators,
             isSilenceSkipEnabled = dynamic.isSilenceSkipEnabled,
             sleepTimerMillisRemaining = dynamic.sleepTimerMillisRemaining,
-            currentTranscriptSegment = dynamic.currentTranscriptSegment,
             showAdvancedControls = static.showAdvancedControls,
             
             // DECISION: Map progress based on whether it's a draft review or a listener unlock
@@ -486,6 +473,18 @@ class PlayerViewModel @Inject constructor(
         // REFACTOR: Optimistic state is now handled by ReactionRepository -> PendingInteractionDao -> UseCase
         viewModelScope.launch {
             reactionUseCase.get().toggleReaction(artifactId, userId, type).onFailure { error ->
+                reportError(mapAppErrorToUserMessage(error), DiagnosticCategory.RESONATE, error)
+            }
+        }
+    }
+
+    fun toggleDislike() {
+        if (uiState.value.isOwner) return
+        val artifactId = uiState.value.currentArtifact?.id ?: return
+        val userId = authRepository.currentUser.value?.uid ?: return
+
+        viewModelScope.launch {
+            reactionUseCase.get().toggleReaction(artifactId, userId, ReactionType.DISLIKE).onFailure { error ->
                 reportError(mapAppErrorToUserMessage(error), DiagnosticCategory.RESONATE, error)
             }
         }
@@ -790,6 +789,5 @@ private data class PlayerDynamicState(
     val playbackProgress: Float = 0f,
     val listeningProgress: Float = 0f,
     val isSilenceSkipEnabled: Boolean = false,
-    val sleepTimerMillisRemaining: Long? = null,
-    val currentTranscriptSegment: TranscriptSegment? = null
+    val sleepTimerMillisRemaining: Long? = null
 )

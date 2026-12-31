@@ -12,6 +12,7 @@ data class ArtifactStats(
     val uniqueListeners: Long = 0,
     val matureListeners: Long = 0,
     val independentListeners: Long = 0,
+    val dislikeCount: Long = 0L,
     val lastUpdated: Timestamp = Timestamp.now()
 ) {
     /**

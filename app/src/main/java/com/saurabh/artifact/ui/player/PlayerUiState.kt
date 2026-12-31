@@ -25,9 +25,11 @@ data class PlayerUiState(
     val qualifiedPlayCount: Long = 0L,
     val commentCount: Long = 0L,
     val savedCount: Long = 0L,
+    val dislikeCount: Long = 0L,
 
     // Interaction State
     val isResonated: Boolean = false,
+    val isDisliked: Boolean = false,
     val resonanceSyncStatus: InteractionSyncStatus = InteractionSyncStatus.SYNCED,
     val selectedReactionType: ReactionType = ReactionType.I_HEAR_YOU,
     val isResonating: Boolean = false,
@@ -43,7 +45,6 @@ data class PlayerUiState(
     // Advanced Controls State
     val isSilenceSkipEnabled: Boolean = false,
     val sleepTimerMillisRemaining: Long? = null,
-    val currentTranscriptSegment: TranscriptSegment? = null,
     val showAdvancedControls: Boolean = false,
 
     // Review Mode State (Phase 1)

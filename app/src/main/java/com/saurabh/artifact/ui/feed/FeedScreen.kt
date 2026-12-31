@@ -36,10 +36,10 @@ import androidx.paging.compose.itemKey
 import kotlinx.coroutines.delay
 import androidx.compose.ui.zIndex
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
+import com.saurabh.artifact.model.FeedTab
 import com.saurabh.artifact.ui.components.ArtifactCard
 import com.saurabh.artifact.ui.components.AmbientUploadBar
 import com.saurabh.artifact.ui.components.HumanALogo
-import com.saurabh.artifact.ui.components.CrisisSupportCard
 import com.saurabh.artifact.ui.components.EmotionList
 import com.saurabh.artifact.ui.components.state.EmptyFeedState
 import com.saurabh.artifact.ui.components.state.FeedErrorState
@@ -123,19 +123,10 @@ fun FeedScreen(
     val isRankedLoading by viewModel.isRankedLoading.collectAsStateWithLifecycle()
     val stage by viewModel.startupStage.collectAsStateWithLifecycle()
     
-    val selectedEmotion by viewModel.selectedEmotion.collectAsStateWithLifecycle()
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val publishState by viewModel.currentPublishState.collectAsStateWithLifecycle()
 
     val refreshState = recentArtifacts.loadState.refresh
-    var committedEmotion by remember { mutableStateOf(selectedEmotion) }
-
-    LaunchedEffect(refreshState, selectedEmotion) {
-        if (selectedEmotion != committedEmotion && refreshState !is LoadState.Loading) {
-            committedEmotion = selectedEmotion
-        }
-    }
-
-    val isTransitioning = selectedEmotion != committedEmotion
 
     val reflectionPrompt by viewModel.reflectionPrompt.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
@@ -200,10 +191,9 @@ fun FeedScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            FeedVibeHeader(
-                selectedEmotion = selectedEmotion,
-                onEmotionSelect = { viewModel.setEmotionFilter(it) },
-                isTransitioning = isTransitioning
+            FeedTabHeader(
+                selectedTab = selectedTab,
+                onTabSelect = { viewModel.selectTab(it) }
             )
 
             AmbientUploadBar(
@@ -237,8 +227,6 @@ fun FeedScreen(
                         onAuthorClick = onAuthorClick,
                         onResonatorsCountClick = onResonatorsCountClick,
                         onNavigateToSecurity = onNavigateToSecurity,
-                        selectedEmotion = selectedEmotion,
-                        committedEmotion = committedEmotion,
                         recordingStatus = recordingStatus
                     )
                 }
@@ -334,11 +322,10 @@ internal fun FeedTopBar(
 }
 
 @Composable
-private fun FeedVibeHeader(
-    selectedEmotion: String?,
-    onEmotionSelect: (String?) -> Unit,
-    modifier: Modifier = Modifier,
-    isTransitioning: Boolean = false
+private fun FeedTabHeader(
+    selectedTab: FeedTab,
+    onTabSelect: (FeedTab) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.padding(bottom = 8.dp)) {
         LazyRow(
@@ -348,36 +335,13 @@ private fun FeedVibeHeader(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            items(FeedTab.entries.toTypedArray()) { tab ->
                 PetalChip(
-                    label = "All",
-                    selected = selectedEmotion == null,
-                    onClick = { onEmotionSelect(null) }
+                    label = tab.title,
+                    selected = selectedTab == tab,
+                    onClick = { onTabSelect(tab) }
                 )
             }
-            items(EmotionList) { emotion ->
-                PetalChip(
-                    label = emotion.label,
-                    selected = selectedEmotion == emotion.label,
-                    onClick = { onEmotionSelect(emotion.label) }
-                )
-            }
-        }
-
-        // Subtle, non-disruptive loading indicator during emotion transition
-        AnimatedVisibility(
-            visible = isTransitioning,
-            enter = fadeIn(animationSpec = tween(200)),
-            exit = fadeOut(animationSpec = tween(200))
-        ) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp)
-                    .height(2.dp),
-                color = Color(0xFFFFB84D), // Warm Amber
-                trackColor = Color.Transparent
-            )
         }
     }
 }
@@ -522,8 +486,6 @@ fun FeedHeader(
 ) {
     val logger = ArtifactTheme.logger
     val isPromptLoading by viewModel.isPromptLoading.collectAsStateWithLifecycle()
-    val safetyLevel by viewModel.safetyLevel.collectAsStateWithLifecycle()
-    val isCrisis by viewModel.isCrisis.collectAsStateWithLifecycle()
     val isMnemonicSaved by viewModel.isMnemonicSaved.collectAsStateWithLifecycle()
     val context = LocalContext.current
     
@@ -531,22 +493,6 @@ fun FeedHeader(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        if (isCrisis) {
-            CrisisSupportCard(
-                onCallHelp = { 
-                    try {
-                        val intent = Intent(Intent.ACTION_DIAL).apply {
-                            data = "tel:988".toUri()
-                        }
-                        context.startActivity(intent)
-                    } catch (e: Exception) {
-                        logger.error(DiagnosticCategory.FEED, "DIALER_LAUNCH_FAILED", throwable = e)
-                    }
-                },
-                onContinue = { viewModel.dismissCrisis() }
-            )
-        }
-
         if (selectedEmotion == null) {
             if (!isMnemonicSaved && (stage >= StartupStage.IMMERSION)) {
                 SecurityNudgeCard(onClick = onNavigateToSecurity)
@@ -557,7 +503,6 @@ fun FeedHeader(
                 ReflectionPromptCard(
                     prompt = reflectionPrompt,
                     isLoading = isPromptLoading,
-                    safetyLevel = safetyLevel,
                     onUse = { promptId, promptText -> onNavigateToRecord(promptId, promptText) },
                     onRefresh = { viewModel.refreshReflectionPrompt() }
                 )

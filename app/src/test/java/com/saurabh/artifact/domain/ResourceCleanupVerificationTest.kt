@@ -80,7 +80,6 @@ class ResourceCleanupVerificationTest {
             every { deleteDirectoryRecursively(any()) } answers { (it.invocation.args[0] as File).deleteRecursively() }
             every { legacyDraftsDirectory } returns File(context.filesDir, "legacy_drafts")
             every { waveformsDirectory } returns File(context.filesDir, "waveforms")
-            every { transcriptsDirectory } returns File(context.filesDir, "transcripts")
             every { frozenAudioDirectory } returns File(context.filesDir, "frozen_audio")
         }
 

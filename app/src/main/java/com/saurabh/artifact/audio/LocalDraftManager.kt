@@ -21,11 +21,6 @@ class LocalDraftManager @Inject constructor(
         return File(dir, "audio.$extension")
     }
 
-    fun createTranscriptFile(draftId: String): File {
-        val dir = storageManager.getDraftDirectory(draftId)
-        return File(dir, "transcript.txt")
-    }
-
     private fun getManifestFile(draftId: String): File {
         val dir = storageManager.getDraftDirectory(draftId)
         return File(dir, ".metadata")
@@ -177,7 +172,6 @@ class LocalDraftManager @Inject constructor(
         // 4. Prune specific sidecar directories
         listOf(
             storageManager.waveformsDirectory,
-            storageManager.transcriptsDirectory,
             storageManager.frozenAudioDirectory
         ).forEach { dir ->
             if (dir.exists() && dir.isDirectory) {

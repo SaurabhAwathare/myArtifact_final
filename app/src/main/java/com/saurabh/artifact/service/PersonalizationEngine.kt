@@ -22,7 +22,8 @@ data class UserPreferenceProfile(
     val primaryGoal: String? = null,
     val goals: Set<String> = emptySet(),
     val dominantEmotion: String? = null,
-    val affinityScores: Map<String, Double> = emptyMap()
+    val affinityScores: Map<String, Double> = emptyMap(),
+    val penalizedCreators: Set<String> = emptySet()
 )
 
 /**
@@ -139,7 +140,8 @@ class PersonalizationEngine @Inject constructor(
                     primaryGoal = document.primaryGoal,
                     goals = document.goals.toSet(),
                     dominantEmotion = document.dominantEmotion,
-                    affinityScores = affinities
+                    affinityScores = affinities,
+                    penalizedCreators = document.penalizedCreators.toSet()
                 )
             }
         } catch (e: Exception) {
@@ -201,6 +203,7 @@ class PersonalizationEngine @Inject constructor(
                     primaryGoal = profile.primaryGoal,
                     goals = profile.goals.toList(),
                     dominantEmotion = profile.dominantEmotion,
+                    penalizedCreators = profile.penalizedCreators.toList(),
                     lastInteractionTimestamp = System.currentTimeMillis()
                 )
 
@@ -209,6 +212,26 @@ class PersonalizationEngine @Inject constructor(
                 Log.e(TAG, "Failed to persist interaction to AppSearch", e)
             }
         }
+    }
+
+    /**
+     * Records a creator preference interaction (e.g., "Not for me" on creator's artifact).
+     * @param creatorId Canonical user ID of the creator.
+     * @param weight Negative for "Not for me" signals, positive for appreciation.
+     */
+    fun recordCreatorInteraction(creatorId: String, weight: Float = -1.0f) {
+        if (creatorId.isBlank() || !dataCollectionConsent.value) return
+
+        val currentProfile = _userProfile.value
+        val updatedCreators = if (weight < 0) {
+            currentProfile.penalizedCreators + creatorId
+        } else {
+            currentProfile.penalizedCreators - creatorId
+        }
+
+        val newProfile = currentProfile.copy(penalizedCreators = updatedCreators)
+        _userProfile.value = newProfile
+        persistProfileToDisk(newProfile)
     }
 
     /**
@@ -233,16 +256,20 @@ class PersonalizationEngine @Inject constructor(
     }
 
     /**
-     * Scores content based on the current personalized profile.
+     * Scores content based on the current personalized profile and optional creator ID.
      */
-    fun scoreContent(artifactEmotion: String, profile: UserPreferenceProfile): Double {
+    fun scoreContent(artifactEmotion: String, profile: UserPreferenceProfile, creatorId: String? = null): Double {
         if (!dataCollectionConsent.value) return 0.5
 
         val emotionMatch = if (artifactEmotion == profile.dominantEmotion) 1.0 else 0.0
         val affinity = profile.affinityScores[artifactEmotion] ?: 0.0
         
         // Weighed towards long-term affinity (0.6) and immediate dominant emotion (0.4)
-        return (emotionMatch * 0.4) + (affinity * 0.6)
+        val baseScore = (emotionMatch * 0.4) + (affinity * 0.6)
+
+        // Soft 0.5x penalty multiplier for penalized creators
+        val creatorMultiplier = if (!creatorId.isNullOrBlank() && creatorId in profile.penalizedCreators) 0.5 else 1.0
+        return baseScore * creatorMultiplier
     }
 
     /**

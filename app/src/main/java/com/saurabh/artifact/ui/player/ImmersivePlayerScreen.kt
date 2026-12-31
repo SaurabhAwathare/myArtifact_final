@@ -73,6 +73,7 @@ fun ImmersivePlayerScreen(
     onPublishClick: () -> Unit = {},
     onDeleteClick: () -> Unit = {},
     onCommentClick: () -> Unit = {},
+    onDislikeClick: () -> Unit = {},
     onMoreClick: () -> Unit = {},
     onAuthorClick: (String) -> Unit = {},
     onChapterSelect: (com.saurabh.artifact.model.ArtifactChapter) -> Unit = {}
@@ -456,13 +457,16 @@ fun ImmersivePlayerScreen(
                                 onSaveClick = onSaveClick,
                                 onCommentClick = onCommentClick,
                                 isCommentEnabled = uiState.isThresholdMet,
-                                commentDisabledReason = if (!uiState.isThresholdMet) "Listen to at least 95% of this Artifact before joining the conversation." else null,
+                                commentDisabledReason = if (!uiState.isThresholdMet) "Listen to at least 50% of this Artifact before joining the conversation or disliking." else null,
                                 isOwner = uiState.isOwner,
                                 showSave = true,
                                 qualifiedPlayCount = uiState.qualifiedPlayCount,
                                 showQualifiedPlayCount = !isVerifiedDraft && artifact != null && uiState.loadState != PlayerLoadState.LOADING,
                                 commentCount = uiState.commentCount,
-                                savedCount = uiState.savedCount
+                                savedCount = uiState.savedCount,
+                                isDisliked = uiState.isDisliked,
+                                dislikeCount = uiState.dislikeCount,
+                                onDislikeClick = onDislikeClick
                             )
                         }
                     }

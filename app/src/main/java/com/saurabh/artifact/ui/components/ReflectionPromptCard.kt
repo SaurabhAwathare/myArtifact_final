@@ -14,7 +14,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.saurabh.artifact.model.ReflectionPrompt
-import com.saurabh.artifact.service.SafetyLevel
 
 @Composable
 fun ReflectionPromptCard(
@@ -22,22 +21,12 @@ fun ReflectionPromptCard(
     isLoading: Boolean,
     onUse: (promptId: String, promptText: String) -> Unit,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier,
-    safetyLevel: SafetyLevel = SafetyLevel.LOW
+    modifier: Modifier = Modifier
 ) {
     if (prompt == null && !isLoading) return
 
-    val containerColor = when (safetyLevel) {
-        SafetyLevel.HIGH -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.1f)
-        SafetyLevel.MEDIUM -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.15f)
-        SafetyLevel.LOW -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
-    }
-
-    val tintColor = when (safetyLevel) {
-        SafetyLevel.HIGH -> MaterialTheme.colorScheme.error
-        SafetyLevel.MEDIUM -> MaterialTheme.colorScheme.tertiary
-        SafetyLevel.LOW -> MaterialTheme.colorScheme.primary
-    }
+    val containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
+    val tintColor = MaterialTheme.colorScheme.primary
 
     AnimatedContent(
         targetState = prompt to isLoading,
@@ -113,7 +102,7 @@ fun ReflectionPromptCard(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = tintColor,
-                            contentColor = if (safetyLevel == SafetyLevel.LOW) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onTertiary
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
@@ -124,7 +113,7 @@ fun ReflectionPromptCard(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (safetyLevel == SafetyLevel.HIGH) "I hear you" else "Reflect on this",
+                            text = "Reflect on this",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

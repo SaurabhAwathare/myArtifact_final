@@ -30,7 +30,6 @@ import com.saurabh.artifact.repository.SettingsRepository
 import com.saurabh.artifact.service.AdManager
 import com.saurabh.artifact.service.FeedComposer
 import com.saurabh.artifact.service.PersonalizationEngine
-import com.saurabh.artifact.service.SafetyLevel
 import com.saurabh.artifact.service.FeedSeparatorMapper
 import com.saurabh.artifact.security.DatabaseEncryptionManager
 import com.saurabh.artifact.security.UploadGuard
@@ -73,11 +72,9 @@ data class FeedUiState(
     val artifactDetails: Map<String, ArtifactDetail> = emptyMap(),
     val recommendationReasons: Map<String, FeedRecommendationReason> = emptyMap(),
     val isRankedLoading: Boolean = false,
-    val selectedEmotion: String? = null,
+    val selectedTab: FeedTab = FeedTab.FOR_YOU,
     val reflectionPrompt: ReflectionPrompt? = null,
     val isPromptLoading: Boolean = false,
-    val safetyLevel: SafetyLevel = SafetyLevel.LOW,
-    val isCrisis: Boolean = false,
     val isRefreshing: Boolean = false,
     val hasNewContent: Boolean = false,
     val isMnemonicSaved: Boolean = true,
@@ -138,11 +135,19 @@ class FeedViewModel @Inject constructor(
     }
 
     private companion object {
-        const val KEY_SELECTED_EMOTION = "selected_emotion"
+        const val KEY_SELECTED_TAB = "selected_tab"
     }
 
     // Persisted state properties (Single Source of Truth)
-    val selectedEmotion = savedStateHandle.getStateFlow<String?>(KEY_SELECTED_EMOTION, null)
+    private val initialTabName = savedStateHandle.get<String>(KEY_SELECTED_TAB) ?: FeedTab.FOR_YOU.name
+    private val initialTab = try { FeedTab.valueOf(initialTabName) } catch (_: Exception) { FeedTab.FOR_YOU }
+    private val _selectedTab = MutableStateFlow(initialTab)
+    val selectedTab: StateFlow<FeedTab> = _selectedTab.asStateFlow()
+
+    fun selectTab(tab: FeedTab) {
+        _selectedTab.value = tab
+        savedStateHandle[KEY_SELECTED_TAB] = tab.name
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val isMnemonicSavedFlow: Flow<Boolean> = authRepository.currentUser
@@ -162,11 +167,11 @@ class FeedViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = combine(
         _uiState,
-        selectedEmotion,
+        selectedTab,
         isMnemonicSavedFlow
-    ) { current, emotion, isMnemonicSaved ->
+    ) { current, tab, isMnemonicSaved ->
         current.copy(
-            selectedEmotion = emotion,
+            selectedTab = tab,
             isMnemonicSaved = isMnemonicSaved
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, FeedUiState())
@@ -211,10 +216,10 @@ class FeedViewModel @Inject constructor(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val artifacts: Flow<PagingData<FeedDisplayItem>> = combine(
-        selectedEmotion,
+        selectedTab,
         _refreshTrigger
-    ) { emotion, _ -> emotion }.flatMapLatest { emotion ->
-        getPersonalizedFeedFlowUseCase(emotion)
+    ) { tab, _ -> tab }.flatMapLatest { _ ->
+        getPersonalizedFeedFlowUseCase(null)
     }.map { pagingData ->
         pagingData.map { item ->
             hydrateFromPaging(item.artifact)
@@ -228,8 +233,6 @@ class FeedViewModel @Inject constructor(
     val isRankedLoading = uiState.map { it.isRankedLoading }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val reflectionPrompt = uiState.map { it.reflectionPrompt }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val isPromptLoading = uiState.map { it.isPromptLoading }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-    val safetyLevel = uiState.map { it.safetyLevel }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SafetyLevel.LOW)
-    val isCrisis = uiState.map { it.isCrisis }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val isRefreshing = uiState.map { it.isRefreshing }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val hasNewContent = uiState.map { it.hasNewContent }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val error = uiState.map { it.error }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -418,9 +421,6 @@ class FeedViewModel @Inject constructor(
     }
 
     private fun handlePostPlaybackAd() {
-        val state = _uiState.value
-        if (state.isCrisis || state.safetyLevel == SafetyLevel.HIGH) return
-
         if (adManager.canPlayAudioAd()) {
             adManager.recordAdShown()
         }
@@ -441,7 +441,7 @@ class FeedViewModel @Inject constructor(
                 val result = getReflectionPromptUseCase.getPromptForBatch(
                     userId = currentUid,
                     batchNumber = 1,
-                    emotion = selectedEmotion.value,
+                    emotion = null,
                     context = context
                 )
 
@@ -454,8 +454,6 @@ class FeedViewModel @Inject constructor(
 
                 _uiState.update {
                     it.copy(
-                        safetyLevel = result.safetyLevel,
-                        isCrisis = result.isCrisis,
                         reflectionPrompt = prompt
                     )
                 }
@@ -469,8 +467,8 @@ class FeedViewModel @Inject constructor(
         }
     }
 
-    fun setEmotionFilter(emotion: String?) {
-        savedStateHandle[KEY_SELECTED_EMOTION] = emotion
+    fun setFeedTab(tab: FeedTab) {
+        selectTab(tab)
     }
 
     fun loadRankedFeed(): kotlinx.coroutines.Job {
@@ -579,10 +577,6 @@ class FeedViewModel @Inject constructor(
 
     fun clearError() {
         _uiState.update { it.copy(error = null) }
-    }
-
-    fun dismissCrisis() {
-        _uiState.update { it.copy(isCrisis = false) }
     }
 
     fun showSettingsComingSoon() {

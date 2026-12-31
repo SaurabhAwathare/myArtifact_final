@@ -13,18 +13,6 @@ class AdManager @Inject constructor() {
     private var adsShownInSession = 0
 
     /**
-     * Updates eligibility based on safety level and crisis detection.
-     */
-    fun updateSafetyContext(safetyResult: SafetyResult) {
-        _isAdEligible.value = when {
-            safetyResult.isCrisis || safetyResult.level == SafetyLevel.HIGH -> false
-            safetyResult.level == SafetyLevel.MEDIUM -> false 
-            adsShownInSession >= MAX_ADS_PER_SESSION -> false
-            else -> true
-        }
-    }
-
-    /**
      * Checks if a soft audio ad is eligible to play.
      * MUST be called after content completion, not before playback.
      */

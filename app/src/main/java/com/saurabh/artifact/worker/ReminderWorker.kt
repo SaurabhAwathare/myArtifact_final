@@ -12,7 +12,6 @@ import androidx.hilt.work.HiltWorker
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
-import kotlin.random.Random
 
 /**
  * A periodic worker that sends gentle, daily reflection reminders.
@@ -33,14 +32,13 @@ class ReminderWorker @AssistedInject constructor(
             return Result.success()
         }
 
-        // 1. Retrieve emotional and safety context (Mocked for now)
+        // 1. Retrieve emotional context (Mocked for now)
         val emotion = getUserDominantEmotion()
-        val safetyLevel = getSafetyLevel()
 
         // 2. Generate personalized, empathetic copy
         val (title, message) = NotificationEngine.generateMessage(
             emotion = emotion,
-            safetyLevel = safetyLevel
+            safetyLevel = "LOW"
         )
 
         // 3. Show the non-intrusive reminder
@@ -54,13 +52,5 @@ class ReminderWorker @AssistedInject constructor(
      */
     private fun getUserDominantEmotion(): String {
         return listOf("Anxiety", "Sadness", "Joy", "Anger", "Peace").random()
-    }
-
-    /**
-     * Placeholder: In production, this will pull from the SafetyEvaluator.
-     */
-    private fun getSafetyLevel(): String {
-        // Simulate rare high-risk detection for testing override
-        return if (Random.nextFloat() < 0.1f) "HIGH" else "LOW"
     }
 }

@@ -23,7 +23,6 @@ import com.saurabh.artifact.domain.prompt.ReflectionPromptManager
 import com.saurabh.artifact.data.local.*
 import com.saurabh.artifact.model.*
 import com.saurabh.artifact.service.PersonalizationEngine
-import com.saurabh.artifact.service.ReflectionAIService
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.worker.InteractionSyncWorker

@@ -23,6 +23,9 @@ data class UserPreferenceDocument(
     @Document.StringProperty
     val dominantEmotion: String? = null,
 
+    @Document.StringProperty
+    val penalizedCreators: List<String> = emptyList(),
+
     @Document.LongProperty
     val lastInteractionTimestamp: Long = System.currentTimeMillis(),
 )

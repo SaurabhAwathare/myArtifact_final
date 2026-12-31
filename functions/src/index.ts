@@ -465,12 +465,14 @@ export const onReactionCreated = functions.firestore
       const artifactDoc = await transaction.get(artifactRef);
 
       // 1. Update Aggregate Document
+      const isDislike = typeId === "dislike" || typeId === "DISLIKE";
       const aggregateRef = db.collection("artifact_reaction_counts").doc(artifactId);
       transaction.set(
         aggregateRef,
         {
           totalCount: FieldValue.increment(1),
           [`breakdown.${typeId}`]: FieldValue.increment(1),
+          ...(isDislike ? { dislikeCount: FieldValue.increment(1) } : {}),
           lastUpdated: FieldValue.serverTimestamp(),
         },
         {merge: true}
@@ -478,9 +480,15 @@ export const onReactionCreated = functions.firestore
 
       // 2. Update Main Artifact Metadata
       if (artifactDoc.exists) {
-        transaction.update(artifactRef, {
-          reactionCount: FieldValue.increment(1),
-        });
+        if (isDislike) {
+          transaction.update(artifactRef, {
+            dislikeCount: FieldValue.increment(1),
+          });
+        } else {
+          transaction.update(artifactRef, {
+            reactionCount: FieldValue.increment(1),
+          });
+        }
       }
 
       logger.info(`[REACTION] Successfully queued transactional count updates | ArtifactID=${artifactId}`);
@@ -543,18 +551,29 @@ export const onReactionDeleted = functions.firestore
       const currentTotal = typeof aggData.totalCount === "number" ? aggData.totalCount : 1;
       const currentType = aggData.breakdown && typeof aggData.breakdown[typeId] === "number" ? aggData.breakdown[typeId] : 1;
 
+      const isDislike = typeId === "dislike" || typeId === "DISLIKE";
+      const currentDislike = typeof (aggregateData?.dislikeCount) === "number" ? aggregateData.dislikeCount : 0;
+
       transaction.update(aggregateRef, {
         totalCount: Math.max(0, currentTotal - 1),
         [`breakdown.${typeId}`]: Math.max(0, currentType - 1),
+        ...(isDislike ? { dislikeCount: Math.max(0, currentDislike - 1) } : {}),
         lastUpdated: FieldValue.serverTimestamp(),
       });
 
       if (artifactDoc.exists) {
         const artData = artifactDoc.data() || {};
-        const currentCount = typeof artData.reactionCount === "number" ? artData.reactionCount : 1;
-        transaction.update(artifactRef, {
-          reactionCount: Math.max(0, currentCount - 1),
-        });
+        if (isDislike) {
+          const currentDislikeArt = typeof artData.dislikeCount === "number" ? artData.dislikeCount : 1;
+          transaction.update(artifactRef, {
+            dislikeCount: Math.max(0, currentDislikeArt - 1),
+          });
+        } else {
+          const currentCount = typeof artData.reactionCount === "number" ? artData.reactionCount : 1;
+          transaction.update(artifactRef, {
+            reactionCount: Math.max(0, currentCount - 1),
+          });
+        }
       }
 
       logger.info(`[REACTION] Successfully queued transactional count decrements | ArtifactID=${artifactId}`);
@@ -1646,14 +1665,14 @@ export const onReactionIntentCreated = functions.firestore
         return;
       }
 
-      // 1.5 Server-Side Eligibility Gate: DISAGREE reactions require 50% listening eligibility (isCommentUnlocked === true)
-      const isDisagreeType = data.type === "disagree" || data.type === "respectfully_disagree" || data.type === "DISAGREE";
-      if (isDisagreeType) {
+      // 1.5 Server-Side Eligibility Gate: DISAGREE & DISLIKE reactions require 50% listening eligibility (isCommentUnlocked === true)
+      const isDisagreeOrDislikeType = data.type === "disagree" || data.type === "respectfully_disagree" || data.type === "DISAGREE" || data.type === "dislike" || data.type === "DISLIKE";
+      if (isDisagreeOrDislikeType) {
         const engagementDoc = await db.doc(`users/${uid}/engagement/${artifactId}`).get();
         const isUnlocked = engagementDoc.exists && engagementDoc.data()?.isCommentUnlocked === true;
 
         if (!isUnlocked) {
-          logger.warn(`[REACTION_REJECTED] Disagree requires 50% listening eligibility (isCommentUnlocked === true) | UID=${uid} | ArtifactID=${artifactId}`);
+          logger.warn(`[REACTION_REJECTED] Dislike/Disagree requires 50% listening eligibility (isCommentUnlocked === true) | UID=${uid} | ArtifactID=${artifactId}`);
           await db.doc(`users/${uid}/private/interactions/reactions/${artifactId}`).delete().catch(() => undefined);
           await snapshot.ref.delete().catch(() => undefined);
           return;

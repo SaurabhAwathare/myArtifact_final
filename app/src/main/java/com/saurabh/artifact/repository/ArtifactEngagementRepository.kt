@@ -98,21 +98,31 @@ class ArtifactEngagementRepository @Inject constructor(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         return@withContext try {
             com.saurabh.artifact.diagnostics.ArtifactLogger.i(DiagnosticCategory.FIRESTORE, "PRIVATE_FEEDBACK_STARTED", mapOf(LogKeys.ARTIFACT_ID to artifactId, "type" to type.name))
-            
+
+            val artifactDoc = try {
+                firestore.collection("artifacts").document(artifactId).get().await()
+            } catch (e: Exception) {
+                null
+            }
+            val creatorId = artifactDoc?.getString("userId") ?: artifactDoc?.getString("authorId") ?: ""
+            if (creatorId.isBlank()) {
+                diagnosticLogger.warn(DiagnosticCategory.FIRESTORE, "MISSING_CREATOR_ID_ON_FEEDBACK", mapOf(LogKeys.ARTIFACT_ID to artifactId))
+            }
+
             val feedbackId = "${userId}_${artifactId}_${type.name}"
             val feedbackRef = firestore.collection("feedback_private").document(feedbackId)
 
             firestore.runTransaction { transaction ->
-                val feedbackData = mapOf(
+                val feedbackData = mutableMapOf<String, Any>(
                     "userId" to userId,
                     "artifactId" to artifactId,
                     "type" to type.name,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
+                if (creatorId.isNotBlank()) {
+                    feedbackData["creatorId"] = creatorId
+                }
                 transaction[feedbackRef] = feedbackData
-
-                // [DEPRECATED] Client-side increment is now handled by authoritative backend trigger
-                // to comply with Firestore security rules.
             }.await()
 
             com.saurabh.artifact.diagnostics.ArtifactLogger.i(DiagnosticCategory.FIRESTORE, "PRIVATE_FEEDBACK_SUCCESS", mapOf(LogKeys.ARTIFACT_ID to artifactId, "type" to type.name))
@@ -121,10 +131,12 @@ class ArtifactEngagementRepository @Inject constructor(
             if (type == FeedbackType.NOT_FOR_ME) {
                 val hasConsent = settingsRepository.get().userSettings.first().dataCollectionConsent
                 if (hasConsent) {
-                    val artifact = firestore.collection("artifacts").document(artifactId).get().await()
-                    val emotion = artifact.getString("emotion") ?: ""
+                    val emotion = artifactDoc?.getString("emotion") ?: ""
                     if (emotion.isNotEmpty()) {
                         personalizationEngine.get().recordInteraction(emotion, weight = -1.0f)
+                    }
+                    if (creatorId.isNotBlank()) {
+                        personalizationEngine.get().recordCreatorInteraction(creatorId, weight = -1.0f)
                     }
                 }
             }

@@ -23,7 +23,8 @@ enum class ReactionType(val id: String, val label: String, val atmosphericLabel:
     HOLDING_SPACE("holding_space", "Holding space", "Someone is holding space for you", "🕯️"),
     THANK_YOU("thank_you", "Thank you", "A quiet thank-you was left behind", "🙏"),
     FELT_DEEPLY("felt_deeply", "Felt deeply", "This rippled deeply through a heart", "🌊"),
-    RESPECTFUL_DISAGREEMENT("respectfully_disagree", "Respectfully disagree", "Someone sees this differently, gently", "🧘");
+    RESPECTFUL_DISAGREEMENT("respectfully_disagree", "Respectfully disagree", "Someone sees this differently, gently", "🧘"),
+    DISLIKE("dislike", "Dislike", "Someone disliked this artifact", "👎");
 
     companion object {
         fun fromId(id: String): ReactionType {

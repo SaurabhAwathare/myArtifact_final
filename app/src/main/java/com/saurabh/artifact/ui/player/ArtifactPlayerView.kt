@@ -165,6 +165,7 @@ fun ArtifactPlayerView(
                         viewModel.deleteCurrentArtifact()
                     },
                     onCommentClick = { showCommentSheet = true },
+                    onDislikeClick = { viewModel.toggleDislike() },
                     onMoreClick = { showOptionsSheet = true },
                     onAuthorClick = onAuthorClick,
                     onChapterSelect = { chapter -> viewModel.seekToChapter(chapter) }

@@ -64,9 +64,6 @@ class StorageManager @Inject constructor(
     val waveformsDirectory: File
         get() = File(context.filesDir, "waveforms")
 
-    val transcriptsDirectory: File
-        get() = File(context.filesDir, "transcripts")
-
     val frozenAudioDirectory: File
         get() = File(context.filesDir, "frozen_audio")
 
@@ -189,7 +186,6 @@ class StorageManager @Inject constructor(
         val draftTargets = listOf(
             "Drafts Root" to draftsRootDirectory,
             "Waveforms" to waveformsDirectory,
-            "Transcripts" to transcriptsDirectory,
             "Frozen Audio" to frozenAudioDirectory,
             "Legacy Drafts" to legacyDraftsDirectory
         )

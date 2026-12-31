@@ -3,6 +3,16 @@ package com.saurabh.artifact.model
 import com.google.firebase.Timestamp
 
 /**
+ * Navigation tabs for the homepage community feed.
+ */
+enum class FeedTab(val title: String) {
+    FOR_YOU("For You"),
+    RECENT("Recent"),
+    RESONANT("Resonant"),
+    FOLLOWING("Following")
+}
+
+/**
  * A wrapper for Artifacts appearing in the feed, including recommendation metadata.
  */
 data class FeedArtifact(

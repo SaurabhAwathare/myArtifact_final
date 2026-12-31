@@ -60,7 +60,6 @@ class StorageManagerTest {
         // Setup targets
         val draftsDir = File(filesDir, "Artifact/Drafts").apply { mkdirs() }
         val waveformsDir = File(filesDir, "waveforms").apply { mkdirs() }
-        val transcriptsDir = File(filesDir, "transcripts").apply { mkdirs() }
         val recordingTemp = File(cacheDir, "recording_temp").apply { mkdirs() }
         
         File(draftsDir, "test.m4a").writeText("data")
@@ -70,7 +69,6 @@ class StorageManagerTest {
         
         assertFalse(draftsDir.exists())
         assertFalse(waveformsDir.exists())
-        assertFalse(transcriptsDir.exists())
         assertFalse(recordingTemp.exists())
         
         assertTrue(result.deletedDirectories.contains("Drafts Root"))

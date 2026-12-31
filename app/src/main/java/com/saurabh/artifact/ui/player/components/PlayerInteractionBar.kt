@@ -69,7 +69,10 @@ fun PlayerInteractionBar(
     qualifiedPlayCount: Long = 0L,
     showQualifiedPlayCount: Boolean = true,
     commentCount: Long = 0L,
-    savedCount: Long = 0L
+    savedCount: Long = 0L,
+    isDisliked: Boolean = false,
+    dislikeCount: Long = 0L,
+    onDislikeClick: () -> Unit = {}
 ) {
     Column(modifier = modifier) {
         Row(
@@ -129,7 +132,7 @@ fun PlayerInteractionBar(
                 )
             }
 
-            // 4. Comment (with commentCount badge and 95% listening gate)
+            // 4. Comment (with commentCount badge and 50% listening gate)
             InteractionItem(
                 icon = if (isCommentEnabled) Icons.Rounded.ChatBubble else Icons.Rounded.ChatBubbleOutline,
                 label = "Comment",
@@ -141,6 +144,20 @@ fun PlayerInteractionBar(
                 enabled = isCommentEnabled,
                 disabledReason = commentDisabledReason,
                 activeColor = GoldAura400
+            )
+
+            // 5. Dislike (with dislikeCount badge and 50% listening gate)
+            InteractionItem(
+                icon = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                label = "Dislike",
+                onClick = onDislikeClick,
+                badgeCount = if (isCommentEnabled && dislikeCount > 0L) dislikeCount else null,
+                badgeContentDescription = if (isCommentEnabled && dislikeCount > 0L) "$dislikeCount ${if (dislikeCount == 1L) "dislike" else "dislikes"}" else null,
+                badgeProminent = isCommentEnabled,
+                isActive = isDisliked,
+                enabled = isCommentEnabled && !isOwner,
+                disabledReason = if (isOwner) "You cannot dislike your own reflection." else commentDisabledReason,
+                activeColor = MaterialTheme.colorScheme.error
             )
         }
     }
