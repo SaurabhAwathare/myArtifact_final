@@ -15,7 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.saurabh.artifact.model.FeedRecommendationReason
 import com.saurabh.artifact.ui.theme.Spacing
-import com.saurabh.artifact.util.ShareEligibility
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -95,16 +94,6 @@ fun ArtifactOptionsSheet(
             )
 
             Spacer(modifier = Modifier.height(Spacing.Medium))
-
-            // Centralized Share Eligibility
-            if (ShareEligibility.canShare(isPublic, isDraft)) {
-                OptionItem(
-                    label = "Share Artifact",
-                    description = "Invite others into this moment",
-                    icon = Icons.Rounded.Share,
-                    onClick = { dismissWithAction(onShareClick) }
-                )
-            }
 
             // Explainability: Why this Artifact?
             if (recommendationReason != null && recommendationReason != FeedRecommendationReason.DISCOVERY) {

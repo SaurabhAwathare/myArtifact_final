@@ -59,21 +59,6 @@ fun ArtifactPlayerView(
             )
         }
     }
-
-    LaunchedEffect(Unit) {
-        viewModel.shareEvent.collect { payload ->
-            val shareText = com.saurabh.artifact.util.ShareFormatter.formatShareText(payload)
-
-            val sendIntent = android.content.Intent().apply {
-                action = android.content.Intent.ACTION_SEND
-                putExtra(android.content.Intent.EXTRA_TEXT, shareText)
-                type = "text/plain"
-            }
-
-            val shareIntent = android.content.Intent.createChooser(sendIntent, null)
-            context.startActivity(shareIntent)
-        }
-    }
     
     // Safety check: if nothing is playing and we're hidden, render nothing.
     if ((uiState.currentArtifact == null) && (uiState.playerMode == PlayerMode.HIDDEN)) return
@@ -202,10 +187,7 @@ fun ArtifactPlayerView(
                     },
                     onDismiss = { showOptionsSheet = false },
                     showDelete = false, // Centralize management in Profile
-                    showSettings = false,
-                    onShareClick = {
-                        viewModel.onShareClicked()
-                    }
+                    showSettings = false
                 )
             }
         }

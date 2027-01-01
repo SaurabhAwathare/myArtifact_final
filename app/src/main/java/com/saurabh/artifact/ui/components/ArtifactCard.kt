@@ -516,25 +516,7 @@ fun ArtifactCard(
                 onFeedbackClick = onFeedbackClick,
                 onSettingsClick = onSettingsClick,
                 onWhyThisClick = { showWhySheet = true },
-                recommendationReason = recommendationReason,
-                onShareClick = {
-                    val payload = com.saurabh.artifact.model.SharePayload(
-                        artifactId = artifact.id,
-                        title = artifact.title,
-                        authorName = resolvedIdentity.name,
-                        authorSigil = resolvedIdentity.sigil,
-                        shareUrl = com.saurabh.artifact.util.ShareUrlGenerator.generateArtifactUrl(artifact.id)
-                    )
-                    val shareText = com.saurabh.artifact.util.ShareFormatter.formatShareText(payload)
-                    
-                    val sendIntent = android.content.Intent().apply {
-                        action = android.content.Intent.ACTION_SEND
-                        putExtra(android.content.Intent.EXTRA_TEXT, shareText)
-                        type = "text/plain"
-                    }
-                    val shareIntent = android.content.Intent.createChooser(sendIntent, null)
-                    context.startActivity(shareIntent)
-                }
+                recommendationReason = recommendationReason
             )
         }
 

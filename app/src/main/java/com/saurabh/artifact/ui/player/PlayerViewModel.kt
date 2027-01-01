@@ -74,9 +74,6 @@ class PlayerViewModel @Inject constructor(
     private val _navigateToPublish = MutableSharedFlow<String>(replay = 0)
     val navigateToPublish: SharedFlow<String> = _navigateToPublish.asSharedFlow()
 
-    private val _shareEvent = MutableSharedFlow<SharePayload>(replay = 0)
-    val shareEvent: SharedFlow<SharePayload> = _shareEvent.asSharedFlow()
-
     private val _playerError = MutableStateFlow<String?>(null)
 
     private val _currentPlayableArtifact = MutableStateFlow<PlayableArtifact?>(null)
@@ -701,27 +698,6 @@ class PlayerViewModel @Inject constructor(
                     LogKeys.ARTIFACT_ID to (originalArtifact?.id ?: "null"), 
                     "isDraft" to (originalArtifact?.isDraft ?: false), 
                     "isThresholdMet" to isThresholdMet
-                )
-            )
-        }
-    }
-
-    fun onShareClicked() {
-        val artifact = uiState.value.currentArtifact ?: return
-        
-        // Phase 6: Safety check using centralized eligibility
-        if (!com.saurabh.artifact.util.ShareEligibility.canShare(isPublic = true, isDraft = artifact.isDraft)) {
-            return
-        }
-
-        viewModelScope.launch {
-            _shareEvent.emit(
-                SharePayload(
-                    artifactId = artifact.id,
-                    title = artifact.title,
-                    authorName = artifact.author.name,
-                    authorSigil = artifact.author.sigil,
-                    shareUrl = com.saurabh.artifact.util.ShareUrlGenerator.generateArtifactUrl(artifact.id)
                 )
             )
         }
