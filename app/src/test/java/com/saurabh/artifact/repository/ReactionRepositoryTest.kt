@@ -3,6 +3,9 @@ package com.saurabh.artifact.repository
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FirebaseFirestore
 import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.TestNoOpDiagnosticLogger
@@ -24,6 +27,8 @@ class ReactionRepositoryTest {
     private lateinit var context: Context
     private val firestore = mockk<FirebaseFirestore>(relaxed = true)
     private val ownershipAuthority = mockk<ArtifactOwnershipAuthority>(relaxed = true)
+    private val mockColl = mockk<CollectionReference>(relaxed = true)
+    private val mockDoc = mockk<DocumentReference>(relaxed = true)
 
     private lateinit var repository: ReactionRepository
 
@@ -32,6 +37,13 @@ class ReactionRepositoryTest {
         context = ApplicationProvider.getApplicationContext()
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
         ArtifactLogger.init(TestNoOpDiagnosticLogger)
+
+        every { firestore.collection(any()) } returns mockColl
+        every { mockColl.document(any()) } returns mockDoc
+        every { mockDoc.collection(any()) } returns mockColl
+        every { mockDoc.delete() } returns Tasks.forResult(null)
+        every { mockDoc.set(any()) } returns Tasks.forResult(null)
+
         repository = ReactionRepository(
             context = context,
             firestore = firestore,

@@ -149,7 +149,6 @@ class FirestoreCommentRepositoryTotalSilenceTest {
         val mockDoc = mockk<DocumentReference>(relaxed = true)
         val mockIntentsColl = mockk<CollectionReference>(relaxed = true)
         val mockCommentsColl = mockk<CollectionReference>(relaxed = true)
-        val mockTask = mockk<Task<Void>>(relaxed = true)
 
         every { firestore.collection("users") } returns mockColl
         every { mockColl.document(any()) } returns mockDoc
@@ -157,7 +156,7 @@ class FirestoreCommentRepositoryTotalSilenceTest {
         every { mockDoc.collection("intents") } returns mockColl
         every { mockDoc.collection("comments") } returns mockCommentsColl
         every { mockCommentsColl.document(any()) } returns mockDoc
-        every { mockDoc.set(any()) } returns mockTask
+        every { mockDoc.set(any()) } returns Tasks.forResult(null)
 
         val comment = Comment(
             id = "comment-123",
