@@ -5,7 +5,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.*
 import com.saurabh.artifact.data.local.IgnoredUserDao
-import com.saurabh.artifact.data.local.PendingInteractionDao
 import com.saurabh.artifact.data.local.UserDao
 import com.saurabh.artifact.domain.auth.RegistrationCoordinator
 import com.saurabh.artifact.model.User
@@ -22,7 +21,6 @@ class UserRepositoryTotalSilenceTest {
     private val firestore = mockk<FirebaseFirestore>(relaxed = true)
     private val userDao = mockk<UserDao>(relaxed = true)
     private val regCoordinator = mockk<RegistrationCoordinator>(relaxed = true)
-    private val pendingInteractionDao = mockk<PendingInteractionDao>(relaxed = true)
     private val ignoredUserDao = mockk<IgnoredUserDao>()
     
     private val mockUsersColl = mockk<CollectionReference>(relaxed = true)
@@ -51,7 +49,7 @@ class UserRepositoryTotalSilenceTest {
         repository = UserRepository(
             mockk(relaxed = true), auth, firestore,
             { userDao }, mockk(relaxed = true), { regCoordinator },
-            { pendingInteractionDao }, { ignoredUserDao }, mockk(relaxed = true),
+            { ignoredUserDao }, mockk(relaxed = true),
             { mockk(relaxed = true) }, { mockk(relaxed = true) }
         )
     }

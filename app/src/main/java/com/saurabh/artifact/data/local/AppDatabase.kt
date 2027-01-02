@@ -11,16 +11,14 @@ import androidx.room.TypeConverters
         ArtifactEntity::class,
         ArtifactDraftEntity::class,
         UploadTaskEntity::class,
-        PendingInteractionEntity::class,
         UserLocalEntity::class,
-        DeadLetterInteractionEntity::class,
         ReportedArtifactEntity::class,
         IgnoredUserEntity::class,
         UserConsumedPromptEntity::class,
         DisplayedNotificationEntity::class,
         PendingQualifiedPlayEntity::class,
     ],
-    version = 85,
+    version = 86,
     autoMigrations = [],
     exportSchema = true,
 )
@@ -31,8 +29,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun artifactDao(): ArtifactDao
     abstract fun draftDao(): DraftDao
     abstract fun uploadTaskDao(): UploadTaskDao
-    abstract fun pendingInteractionDao(): PendingInteractionDao
-    abstract fun deadLetterInteractionDao(): DeadLetterInteractionDao
     abstract fun userDao(): UserDao
     abstract fun reportedArtifactDao(): ReportedArtifactDao
     abstract fun ignoredUserDao(): IgnoredUserDao
@@ -44,7 +40,6 @@ abstract class AppDatabase : RoomDatabase() {
      * Clears transient session, feed, and cache tables during logout,
      * while explicitly preserving account-scoped offline interaction and local data tables:
      * [PendingQualifiedPlayEntity] (`pending_qualified_plays`),
-     * [PendingInteractionEntity] (`pending_interactions`), [DeadLetterInteractionEntity] (`dead_letter_interactions`),
      * [ArtifactEngagement] (`artifact_engagement`), [ArtifactDraftEntity] (`artifact_drafts`),
      * and [UserConsumedPromptEntity] (`user_consumed_prompts`).
      */

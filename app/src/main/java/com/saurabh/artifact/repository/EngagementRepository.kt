@@ -10,7 +10,6 @@ import com.saurabh.artifact.domain.review.EngagementState
 import com.saurabh.artifact.domain.review.UnlockStatus
 import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.model.SyncState
-import com.saurabh.artifact.worker.EngagementSyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,7 +30,6 @@ import javax.inject.Singleton
 class EngagementRepository @Inject constructor(
     private val engagementDao: dagger.Lazy<EngagementDao>,
     private val firestoreRepository: FirestoreEngagementRepository,
-    private val syncScheduler: EngagementSyncScheduler,
     private val authRepository: AuthRepository,
     @ApplicationScope private val externalScope: CoroutineScope
 ) {
@@ -96,7 +94,6 @@ class EngagementRepository @Inject constructor(
         val userId = authRepository.currentUserId
         if (userId.isEmpty()) return@withContext
         engagementDao.get().updateSyncStatus(artifactId, userId, SyncState.PENDING, System.currentTimeMillis(), "Retry triggered by timeout")
-        syncScheduler.scheduleSync()
     }
 
     /**
@@ -206,7 +203,6 @@ class EngagementRepository @Inject constructor(
                 syncState = SyncState.PENDING
             )
             engagementDao.get().insertEngagementMonotonic(entity)
-            syncScheduler.scheduleSync()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(AppError.from(e))
@@ -220,7 +216,6 @@ class EngagementRepository @Inject constructor(
             
             engagementDao.get().updateLastPosition(artifactId, userId, positionMs)
 
-            syncScheduler.scheduleSync()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(AppError.from(e))

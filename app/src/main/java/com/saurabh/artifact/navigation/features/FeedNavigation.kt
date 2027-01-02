@@ -70,9 +70,6 @@ fun NavGraphBuilder.feedNavigation(
                     launchSingleTop = true
                 }
             },
-            onNavigateToSecurity = {
-                navController.navigate(MnemonicReveal())
-            },
             recordingStatus = recordingState.status
         )
     }
@@ -121,9 +118,6 @@ fun NavGraphBuilder.feedNavigation(
                 navController.navigate(ResonanceList(artifactId = artifactId, title = "Resonators")) {
                     launchSingleTop = true
                 }
-            },
-            onNavigateToSecurity = {
-                navController.navigate(MnemonicReveal())
             },
             recordingStatus = recordingState.status
         )

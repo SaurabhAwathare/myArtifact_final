@@ -20,9 +20,6 @@ object Login : Route
 @Serializable
 object IdentityReveal : Route
 
-@Serializable
-data class MnemonicReveal(val originDraftId: String? = null) : Route
-
 // --- Main / Feed Routes ---
 
 @Serializable

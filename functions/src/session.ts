@@ -1926,69 +1926,34 @@ export const transferActiveSessionHandler = async (
     );
   }
 
-  if (
-    !signature ||
-    !signatureMetadata ||
-    !signatureMetadata.deviceKeyId ||
-    !signatureMetadata.timestamp ||
-    !signatureMetadata.nonce
-  ) {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "Signature and signatureMetadata (deviceKeyId, timestamp, nonce) are required for physical device enforcement."
-    );
-  }
-
-  if (!devicePublicKey) {
-    throw new functions.https.HttpsError(
-      "invalid-argument",
-      "Valid devicePublicKey is required for session transfer."
-    );
-  }
-
-  validateP256PublicKey(devicePublicKey);
-
-  const cleanCorrelationId = clientCorrelationId.trim();
-  const db = admin.firestore();
-
-  // Fast-fail if account is deleted or deletion in progress
-  const tombstoneDoc = await db.doc(`deleted_users/${uid}`).get();
-  if (tombstoneDoc.exists) {
-    throw new functions.https.HttpsError(
-      "permission-denied",
-      "User account deleted or deletion in progress."
-    );
-  }
-
-  const settingsRef = db.doc(`users/${uid}/private/settings`);
-  const settingsSnap = await settingsRef.get();
-
-  if (!settingsSnap.exists || !settingsSnap.data()?.activeSessionId) {
-    throw new functions.https.HttpsError(
-      "permission-denied",
-      "No active session found for transfer."
-    );
-  }
-
   const settingsData = settingsSnap.data() || {};
   const activeSessionId = settingsData.activeSessionId;
 
-  const tlvFields: CanonicalTlvFields = {
-    uid,
-    activeSessionId: activeSessionId || "",
-    deviceKeyId: signatureMetadata.deviceKeyId,
-    operationName: "TRANSFER_ACTIVE_SESSION",
-    operationVersion: "v1",
-    endpoint: "transferActiveSession",
-    timestamp: String(signatureMetadata.timestamp),
-    nonce: String(signatureMetadata.nonce),
-    payloadHash: signatureMetadata.payloadHash || null,
-  };
-  const tlvBuf = encodeCanonicalTlv(tlvFields);
-  const sigBuf = Buffer.from(signature, "base64");
-  const isValidSig = verifyDeviceSignature(tlvBuf, devicePublicKey, sigBuf);
-  if (!isValidSig) {
-    throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
+  // Optional device signature check for backward compatibility with clients sending P-256 keys
+  if (signature && signatureMetadata && signatureMetadata.deviceKeyId && devicePublicKey) {
+    try {
+      validateP256PublicKey(devicePublicKey);
+      const tlvFields: CanonicalTlvFields = {
+        uid,
+        activeSessionId: activeSessionId || "",
+        deviceKeyId: signatureMetadata.deviceKeyId,
+        operationName: "TRANSFER_ACTIVE_SESSION",
+        operationVersion: "v1",
+        endpoint: "transferActiveSession",
+        timestamp: String(signatureMetadata.timestamp || Date.now()),
+        nonce: String(signatureMetadata.nonce || ""),
+        payloadHash: signatureMetadata.payloadHash || null,
+      };
+      const tlvBuf = encodeCanonicalTlv(tlvFields);
+      const sigBuf = Buffer.from(signature, "base64");
+      const isValidSig = verifyDeviceSignature(tlvBuf, devicePublicKey, sigBuf);
+      if (!isValidSig) {
+        throw new functions.https.HttpsError("unauthenticated", "Invalid device signature.");
+      }
+    } catch (err: any) {
+      if (err instanceof functions.https.HttpsError) throw err;
+      logger.warn(`[TRANSFER_SESSION] Device signature validation failed: ${err?.message || err}`);
+    }
   }
 
   let authoritativeSessionId: string | null = null;

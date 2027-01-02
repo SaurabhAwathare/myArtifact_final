@@ -7,9 +7,6 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.saurabh.artifact.data.local.AppDatabase
 import com.saurabh.artifact.data.local.IgnoredUserDao
 import com.saurabh.artifact.data.local.IgnoredUserEntity
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
 import com.saurabh.artifact.data.local.ReportedArtifactDao
 import com.saurabh.artifact.data.local.ReportedArtifactEntity
 import com.saurabh.artifact.diagnostics.ArtifactLogger
@@ -38,7 +35,6 @@ class ArtifactVisibilityFilter @Inject constructor(
     private val reportedArtifactDao: Lazy<ReportedArtifactDao>,
     private val ignoredUserDao: Lazy<IgnoredUserDao>,
     private val firestore: FirebaseFirestore,
-    private val pendingInteractionDao: Lazy<PendingInteractionDao> = Lazy { error("PendingInteractionDao not provided") },
     private val appDatabase: Lazy<AppDatabase> = Lazy { error("AppDatabase not provided") }
 ) {
     /**
@@ -198,43 +194,12 @@ class ArtifactVisibilityFilter @Inject constructor(
                     val targetUid = change.document.id
                     if (targetUid.isBlank()) return@forEach
 
-                    val pendingList = pendingInteractionDao.get().getPendingByType(
-                        artifactId = targetUid,
-                        userId = userId,
-                        type = InteractionType.IGNORE
-                    )
-                    val latestPending = pendingList.lastOrNull()
-
                     when (change.type) {
                         DocumentChange.Type.ADDED, DocumentChange.Type.MODIFIED -> {
-                            if (latestPending != null && latestPending.action == InteractionAction.REMOVE) {
-                                ArtifactLogger.i(
-                                    DiagnosticCategory.SYNC,
-                                    "INBOUND_IGNORE_SNAPSHOT_SUPPRESSED",
-                                    mapOf(
-                                        "userId" to userId,
-                                        "targetUid" to targetUid,
-                                        "reason" to "Pending local UNIGNORE (REMOVE) takes precedence"
-                                    )
-                                )
-                            } else {
-                                ignoredUserDao.get().insert(IgnoredUserEntity(ownerUserId = userId, userId = targetUid))
-                            }
+                            ignoredUserDao.get().insert(IgnoredUserEntity(ownerUserId = userId, userId = targetUid))
                         }
                         DocumentChange.Type.REMOVED -> {
-                            if (latestPending != null && latestPending.action == InteractionAction.ADD) {
-                                ArtifactLogger.i(
-                                    DiagnosticCategory.SYNC,
-                                    "INBOUND_UNIGNORE_SNAPSHOT_SUPPRESSED",
-                                    mapOf(
-                                        "userId" to userId,
-                                        "targetUid" to targetUid,
-                                        "reason" to "Pending local IGNORE (ADD) takes precedence"
-                                    )
-                                )
-                            } else {
-                                ignoredUserDao.get().delete(targetUid, userId)
-                            }
+                            ignoredUserDao.get().delete(targetUid, userId)
                         }
                     }
                 }

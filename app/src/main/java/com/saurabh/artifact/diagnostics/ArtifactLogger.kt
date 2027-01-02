@@ -68,26 +68,4 @@ object ArtifactLogger {
     fun end(category: DiagnosticCategory, workflowName: String, metadata: Map<String, Any> = emptyMap()) {
         i(category, "${workflowName}_SUCCESS", metadata)
     }
-
-    /**
-     * Logs a structured interaction event for sync workers.
-     */
-    fun logInteraction(
-        interaction: com.saurabh.artifact.data.local.PendingInteractionEntity,
-        status: String,
-        details: Map<String, Any?> = emptyMap()
-    ) {
-        val metadata = mapOf(
-            "correlation_id" to interaction.correlationId,
-            "interaction_id" to interaction.id,
-            "interaction_type" to interaction.interactionType,
-            "action" to interaction.action,
-            LogKeys.ARTIFACT_ID to interaction.artifactId,
-            "status" to status,
-            LogKeys.RETRY_COUNT to interaction.retryCount,
-            LogKeys.WORKER_ID to (interaction.workerId ?: "unknown")
-        ) + details.filterValues { it != null }.mapValues { it.value!! }
-        
-        i(DiagnosticCategory.SYNC, "INTERACTION_SYNC_EVENT", metadata)
-    }
 }

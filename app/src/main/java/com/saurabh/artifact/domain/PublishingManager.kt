@@ -205,7 +205,7 @@ class PublishingManager @Inject constructor(
             }
 
             try {
-                userRepository.enqueueArtifactCountIncrement(firebaseUser.uid, draftId)
+                userRepository.incrementArtifactsCount(firebaseUser.uid, draftId)
             } catch (e: Exception) {
                 diagnosticLogger.warn(DiagnosticCategory.PUBLISH, "ARTIFACT_COUNT_INCREMENT_FAILED", mapOf(LogKeys.DRAFT_ID to draftId), e)
             }

@@ -12,12 +12,10 @@ import com.saurabh.artifact.domain.auth.RegistrationResult
 import com.saurabh.artifact.navigation.Login
 import com.saurabh.artifact.navigation.Onboarding
 import com.saurabh.artifact.navigation.IdentityReveal
-import com.saurabh.artifact.navigation.MnemonicReveal
 import com.saurabh.artifact.navigation.Home
 import com.saurabh.artifact.ui.login.LoginScreen
 import com.saurabh.artifact.ui.onboarding.OnboardingScreen
 import com.saurabh.artifact.ui.identity.IdentityRevealScreen
-import com.saurabh.artifact.ui.identity.MnemonicRevealScreen
 import com.saurabh.artifact.util.OnboardingManager
 import kotlinx.coroutines.launch
 
@@ -69,23 +67,8 @@ fun NavGraphBuilder.authNavigation(
     composable<IdentityReveal> {
         IdentityRevealScreen(
             onContinue = {
-                navController.navigate(MnemonicReveal()) {
+                navController.navigate(Home) {
                     popUpTo(IdentityReveal) { inclusive = true }
-                }
-            }
-        )
-    }
-
-    composable<MnemonicReveal> { backStackEntry ->
-        val route = backStackEntry.toRoute<MnemonicReveal>()
-        MnemonicRevealScreen(
-            onComplete = {
-                if (!route.originDraftId.isNullOrBlank()) {
-                    navController.popBackStack()
-                } else {
-                    navController.navigate(Home) {
-                        popUpTo<MnemonicReveal> { inclusive = true }
-                    }
                 }
             }
         )

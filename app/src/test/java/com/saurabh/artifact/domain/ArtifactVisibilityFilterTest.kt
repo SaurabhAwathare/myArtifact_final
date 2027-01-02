@@ -11,10 +11,6 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.saurabh.artifact.data.local.AppDatabase
 import com.saurabh.artifact.data.local.IgnoredUserDao
 import com.saurabh.artifact.data.local.IgnoredUserEntity
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.data.local.ReportedArtifactDao
 import androidx.room.withTransaction
 import dagger.Lazy
@@ -41,7 +37,6 @@ class ArtifactVisibilityFilterTest {
 
     private val reportedArtifactDao = mockk<ReportedArtifactDao>(relaxed = true)
     private val ignoredUserDao = mockk<IgnoredUserDao>(relaxed = true)
-    private val pendingInteractionDao = mockk<PendingInteractionDao>(relaxed = true)
     private val appDatabase = mockk<AppDatabase>(relaxed = true)
     private val firestore = mockk<FirebaseFirestore>(relaxed = true)
     private lateinit var filter: ArtifactVisibilityFilter
@@ -58,7 +53,6 @@ class ArtifactVisibilityFilterTest {
             reportedArtifactDao = Lazy { reportedArtifactDao },
             ignoredUserDao = Lazy { ignoredUserDao },
             firestore = firestore,
-            pendingInteractionDao = Lazy { pendingInteractionDao },
             appDatabase = Lazy { appDatabase }
         )
     }
@@ -178,38 +172,8 @@ class ArtifactVisibilityFilterTest {
     fun `processIgnoredUserSnapshotChanges suppresses ADDED snapshot when pending REMOVE exists`() = runBlocking {
         val userId = "user1"
         val targetPersonaId = "usr_target_123"
-
-        val change = mockk<DocumentChange>(relaxed = true)
-        val doc = mockk<QueryDocumentSnapshot>(relaxed = true)
-        every { doc.id } returns targetPersonaId
-        every { change.document } returns doc
-        every { change.type } returns DocumentChange.Type.ADDED
-
-        // Mock pending REMOVE interaction
-        val pendingRemove = PendingInteractionEntity(
-            id = 1L,
-            userId = userId,
-            artifactId = targetPersonaId,
-            interactionType = InteractionType.IGNORE,
-            action = InteractionAction.REMOVE,
-            createdAt = System.currentTimeMillis()
-        )
-        coEvery {
-            pendingInteractionDao.getPendingByType(
-                artifactId = targetPersonaId,
-                userId = userId,
-                type = InteractionType.IGNORE
-            )
-        } returns listOf(pendingRemove)
-
-        filter.processIgnoredUserSnapshotChanges(userId, listOf(change))
-
-        // Verified: Room ignoredUserDao.insert should NOT be called because pending REMOVE takes precedence
-        coVerify(exactly = 0) { ignoredUserDao.insert(any()) }
-    }
-
     @Test
-    fun `processIgnoredUserSnapshotChanges inserts into ignoredUserDao when ADDED snapshot arrives without pending REMOVE`() = runBlocking {
+    fun `processIgnoredUserSnapshotChanges inserts into ignoredUserDao when ADDED snapshot arrives`() = runBlocking {
         val userId = "user1"
         val targetPersonaId = "usr_target_123"
 
@@ -218,14 +182,6 @@ class ArtifactVisibilityFilterTest {
         every { doc.id } returns targetPersonaId
         every { change.document } returns doc
         every { change.type } returns DocumentChange.Type.ADDED
-
-        coEvery {
-            pendingInteractionDao.getPendingByType(
-                artifactId = targetPersonaId,
-                userId = userId,
-                type = InteractionType.IGNORE
-            )
-        } returns emptyList()
 
         filter.processIgnoredUserSnapshotChanges(userId, listOf(change))
 
@@ -233,7 +189,7 @@ class ArtifactVisibilityFilterTest {
     }
 
     @Test
-    fun `processIgnoredUserSnapshotChanges suppresses REMOVED snapshot when pending ADD exists`() = runBlocking {
+    fun `processIgnoredUserSnapshotChanges deletes from ignoredUserDao when REMOVED snapshot arrives`() = runBlocking {
         val userId = "user1"
         val targetPersonaId = "usr_target_123"
 
@@ -242,47 +198,6 @@ class ArtifactVisibilityFilterTest {
         every { doc.id } returns targetPersonaId
         every { change.document } returns doc
         every { change.type } returns DocumentChange.Type.REMOVED
-
-        val pendingAdd = PendingInteractionEntity(
-            id = 1L,
-            userId = userId,
-            artifactId = targetPersonaId,
-            interactionType = InteractionType.IGNORE,
-            action = InteractionAction.ADD,
-            createdAt = System.currentTimeMillis()
-        )
-        coEvery {
-            pendingInteractionDao.getPendingByType(
-                artifactId = targetPersonaId,
-                userId = userId,
-                type = InteractionType.IGNORE
-            )
-        } returns listOf(pendingAdd)
-
-        filter.processIgnoredUserSnapshotChanges(userId, listOf(change))
-
-        // Verified: Room ignoredUserDao.delete should NOT be called because pending ADD takes precedence
-        coVerify(exactly = 0) { ignoredUserDao.delete(any(), any()) }
-    }
-
-    @Test
-    fun `processIgnoredUserSnapshotChanges deletes from ignoredUserDao when REMOVED snapshot arrives without pending ADD`() = runBlocking {
-        val userId = "user1"
-        val targetPersonaId = "usr_target_123"
-
-        val change = mockk<DocumentChange>(relaxed = true)
-        val doc = mockk<QueryDocumentSnapshot>(relaxed = true)
-        every { doc.id } returns targetPersonaId
-        every { change.document } returns doc
-        every { change.type } returns DocumentChange.Type.REMOVED
-
-        coEvery {
-            pendingInteractionDao.getPendingByType(
-                artifactId = targetPersonaId,
-                userId = userId,
-                type = InteractionType.IGNORE
-            )
-        } returns emptyList()
 
         filter.processIgnoredUserSnapshotChanges(userId, listOf(change))
 
@@ -327,4 +242,5 @@ class ArtifactVisibilityFilterTest {
             testScope.cancel()
         }
     }
+}
 }

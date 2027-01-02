@@ -208,6 +208,12 @@ class StartupCoordinator @Inject constructor(
 
         startupJob = scope.launch {
             val isWarmStart = _stage.value == StartupStage.STABLE
+            
+            // Cancel any legacy offline interaction sync background workers from previous app versions
+            try {
+                androidx.work.WorkManager.getInstance(context).cancelUniqueWork("InteractionSyncWorker")
+                androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag("InteractionSyncWorker")
+            } catch (_: Exception) {}
             ArtifactLogger.d(DiagnosticCategory.STARTUP, "SEQUENCE_STARTING", mapOf("stage" to _stage.value.name, "warm" to isWarmStart, "rescue" to _isRescueModeActive))
             StartupTracer.mark("Startup Sequence Started")
             
@@ -294,10 +300,6 @@ class StartupCoordinator @Inject constructor(
                         awaitAppCheckReadiness()
                         
                         val result = encryptionManager.preload()
-                        if (result is PreloadResult.RecoveryRequired) {
-                            emitReadiness(StartupComponent.CORE)
-                            return@withTimeout
-                        }
                         
                         emitReadiness(StartupComponent.DATABASE)
                         initializeCore()
@@ -320,14 +322,6 @@ class StartupCoordinator @Inject constructor(
                         // Preload database encryption before signaling CORE
                         val result = encryptionManager.preload()
                         _preloadResult.value = result
-
-                        if (result is PreloadResult.RecoveryRequired) {
-                            ArtifactLogger.w(DiagnosticCategory.STARTUP, "DATABASE_RECOVERY_REQUIRED")
-                            // UNBLOCK UI: Signal that core technical evaluation is done
-                            emitReadiness(StartupComponent.CORE)
-                            // Do NOT signal DATABASE readiness yet. UI will handle navigation to Recovery.
-                            return@withTimeout 
-                        }
 
                         if (result is PreloadResult.FatalFailure) {
                             throw result.throwable

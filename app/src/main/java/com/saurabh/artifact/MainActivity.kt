@@ -36,7 +36,6 @@ import com.saurabh.artifact.ui.theme.ArtifactTheme
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.navigation.Route
 import com.saurabh.artifact.startup.SecurityStatus
-import com.saurabh.artifact.ui.recovery.MnemonicRestoreScreen
 import com.saurabh.artifact.ui.recovery.RescueScreen
 import com.saurabh.artifact.ui.splash.DeletionRecoveryScreen
 import com.saurabh.artifact.ui.splash.SessionConflictScreen
@@ -158,11 +157,8 @@ fun AppRoot(
             )
         }
         is AppStartupState.Recovery -> {
-            MnemonicRestoreScreen(
-                onSuccess = {
-                    mainViewModel.retryStartup()
-                },
-                onStartFresh = {
+            RescueScreen(
+                onRestart = {
                     mainViewModel.retryStartup()
                 }
             )

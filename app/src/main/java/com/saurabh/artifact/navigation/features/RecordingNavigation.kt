@@ -11,7 +11,6 @@ import com.saurabh.artifact.navigation.DraftEdit
 import com.saurabh.artifact.navigation.DraftList
 import com.saurabh.artifact.navigation.Home
 import com.saurabh.artifact.navigation.InstantRecord
-import com.saurabh.artifact.navigation.MnemonicReveal
 import com.saurabh.artifact.navigation.PostRecordingDecision
 import com.saurabh.artifact.navigation.PreRecordingWarning
 import com.saurabh.artifact.navigation.PublishApproval
@@ -57,9 +56,6 @@ fun NavGraphBuilder.recordingNavigation(
             onCancel = {
                 diagnosticLogger.info(DiagnosticCategory.NAVIGATION, "NAVIGATE_FROM_STUDIO", mapOf(LogKeys.DRAFT_ID to route.draftId, "action" to "CANCEL"))
                 navController.popBackStack()
-            },
-            onSecurityRequired = {
-                navController.navigate(MnemonicReveal(originDraftId = route.draftId))
             }
         )
     }
@@ -123,9 +119,6 @@ fun NavGraphBuilder.recordingNavigation(
             onCancel = {
                 diagnosticLogger.info(DiagnosticCategory.NAVIGATION, "NAVIGATE_FROM_STUDIO", mapOf(LogKeys.DRAFT_ID to route.draftId, "action" to "CANCEL"))
                 navController.popBackStack()
-            },
-            onSecurityRequired = {
-                navController.navigate(MnemonicReveal(originDraftId = route.draftId))
             }
         )
     }

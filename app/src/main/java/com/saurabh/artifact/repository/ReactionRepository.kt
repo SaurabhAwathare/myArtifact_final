@@ -3,16 +3,11 @@ package com.saurabh.artifact.repository
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.model.*
 import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.LogKeys
 import com.saurabh.artifact.domain.artifact.ArtifactOwnershipAuthority
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import dagger.Lazy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +23,6 @@ import javax.inject.Singleton
 class ReactionRepository @Inject constructor(
     @param:dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val firestore: FirebaseFirestore,
-    private val pendingInteractionDao: Lazy<PendingInteractionDao>,
     private val ownershipAuthority: Lazy<ArtifactOwnershipAuthority>? = null
 ) {
 
@@ -37,7 +31,7 @@ class ReactionRepository @Inject constructor(
 
     /**
      * Submits an emotional reaction to an artifact.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * Direct online request without queuing.
      */
     suspend fun reactToArtifact(
         artifactId: String,
@@ -71,68 +65,18 @@ class ReactionRepository @Inject constructor(
             return@withContext Result.failure(IllegalArgumentException("Cannot react to your own artifact"))
         }
 
-        try {
-            val pending = com.saurabh.artifact.data.local.PendingInteractionEntity(
-                userId = userId,
-                artifactId = artifactId,
-                interactionType = com.saurabh.artifact.data.local.InteractionType.REACTION,
-                action = com.saurabh.artifact.data.local.InteractionAction.ADD,
-                metadata = type.id
-            )
-            pendingInteractionDao.get().replacePendingInteraction(pending)
-            InteractionSyncWorker.enqueue(context)
-            ArtifactLogger.i(
-                DiagnosticCategory.RESONANCE, 
-                "REACTION_QUEUED_LOCALLY", 
-                mapOf(LogKeys.ARTIFACT_ID to artifactId)
-            )
-            Result.success(Unit)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            ArtifactLogger.e(
-                DiagnosticCategory.RESONANCE, 
-                "REACTION_ENQUEUE_FAILED", 
-                mapOf(LogKeys.ARTIFACT_ID to artifactId),
-                e
-            )
-            Result.failure(e)
-        }
+        syncReactionToFirestore(artifactId, userId, type)
     }
 
     /**
      * Removes an emotional reaction from an artifact.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * Direct online request without queuing.
      */
     suspend fun removeReaction(
         artifactId: String,
         userId: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val pending = com.saurabh.artifact.data.local.PendingInteractionEntity(
-                userId = userId,
-                artifactId = artifactId,
-                interactionType = com.saurabh.artifact.data.local.InteractionType.REACTION,
-                action = com.saurabh.artifact.data.local.InteractionAction.REMOVE
-            )
-            pendingInteractionDao.get().replacePendingInteraction(pending)
-            com.saurabh.artifact.worker.InteractionSyncWorker.enqueue(context)
-            
-            ArtifactLogger.i(
-                DiagnosticCategory.RESONANCE, 
-                "REACTION_REMOVAL_QUEUED_LOCALLY", 
-                mapOf(LogKeys.ARTIFACT_ID to artifactId)
-            )
-            Result.success(Unit)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            ArtifactLogger.e(
-                DiagnosticCategory.RESONANCE, 
-                "REACTION_REMOVAL_ENQUEUE_FAILED", 
-                mapOf(LogKeys.ARTIFACT_ID to artifactId),
-                e
-            )
-            Result.failure(e)
-        }
+        syncReactionRemovalFromFirestore(artifactId, userId)
     }
 
     /**
@@ -254,7 +198,7 @@ class ReactionRepository @Inject constructor(
 
     /**
      * Toggles a reaction for a user on an artifact.
-     * OFFLINE-FIRST: Writes to local pending queue and triggers sync worker.
+     * Direct online request without queuing.
      */
     suspend fun toggleReaction(artifactId: String, userId: String, type: ReactionType): Result<Unit> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -265,22 +209,16 @@ class ReactionRepository @Inject constructor(
         }
 
         try {
-            // Check existing pending interaction in local room DB first for immediate offline toggles
-            val existingPending = pendingInteractionDao.get().getPendingByType(artifactId, userId, InteractionType.REACTION).firstOrNull()
-            val willAdd = if (existingPending != null) {
-                existingPending.action != InteractionAction.ADD
-            } else {
-                val pulseRef = firestore.collection("users").document(userId)
-                    .collection("private").document("interactions")
-                    .collection("reactions").document(artifactId)
-                val pulseDoc = try {
-                    pulseRef.get(Source.CACHE).await()
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    pulseRef.get().await()
-                }
-                !pulseDoc.exists()
+            val pulseRef = firestore.collection("users").document(userId)
+                .collection("private").document("interactions")
+                .collection("reactions").document(artifactId)
+            val pulseDoc = try {
+                pulseRef.get(Source.CACHE).await()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                pulseRef.get().await()
             }
+            val willAdd = !pulseDoc.exists()
 
             if (willAdd) {
                 val ownershipResult = try {
@@ -311,81 +249,25 @@ class ReactionRepository @Inject constructor(
                 }
             }
 
-            // 1. Record pending interaction for sync atomically
-            val pending = com.saurabh.artifact.data.local.PendingInteractionEntity(
-                userId = userId,
-                artifactId = artifactId,
-                interactionType = com.saurabh.artifact.data.local.InteractionType.REACTION,
-                action = if (willAdd) com.saurabh.artifact.data.local.InteractionAction.ADD else com.saurabh.artifact.data.local.InteractionAction.REMOVE,
-                metadata = type.id
-            )
-            
-            // Clean up any existing pending reactions for this artifact to avoid redundant toggles atomically
-            pendingInteractionDao.get().replacePendingInteraction(pending)
+            val result = if (willAdd) {
+                syncReactionToFirestore(artifactId, userId, type)
+            } else {
+                syncReactionRemovalFromFirestore(artifactId, userId)
+            }
 
-            // 2. Trigger Sync Worker
-            InteractionSyncWorker.enqueue(context)
-
-            // 3. Update debounce map timestamp ONLY after persistence succeeds
-            debounceMap[artifactId] = now
-
-            // 4. Optimistic success
-            Result.success(Unit)
+            if (result.isSuccess) {
+                debounceMap[artifactId] = now
+            }
+            result
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            // Fallback for offline if cache miss and network fails: record pending intent
-            if (ArtifactRepository.isTransientError(e)) {
-                val ownershipResult = try {
-                    ownershipAuthority?.get()?.isOwnerResult(artifactId, userId)
-                        ?: Result.failure(IllegalStateException("Ownership authority unavailable"))
-                } catch (ex: Exception) {
-                    if (ex is CancellationException) throw ex
-                    Result.failure(ex)
-                }
-
-                if (ownershipResult.isFailure) {
-                    val error = ownershipResult.exceptionOrNull() ?: e
-                    return@withContext Result.failure(error)
-                }
-
-                if (ownershipResult.getOrDefault(false)) {
-                    return@withContext Result.failure(IllegalArgumentException("Cannot react to your own artifact"))
-                }
-
-                val pending = PendingInteractionEntity(
-                    userId = userId,
-                    artifactId = artifactId,
-                    interactionType = InteractionType.REACTION,
-                    action = InteractionAction.ADD,
-                    metadata = type.id
-                )
-                try {
-                    pendingInteractionDao.get().replacePendingInteraction(pending)
-                    InteractionSyncWorker.enqueue(context)
-
-                    // Update debounce map timestamp ONLY after persistence succeeds
-                    debounceMap[artifactId] = now
-
-                    Result.success(Unit)
-                } catch (dbError: Exception) {
-                    if (dbError is CancellationException) throw dbError
-                    ArtifactLogger.e(
-                        DiagnosticCategory.RESONANCE,
-                        "REACTION_TOGGLE_FAILED",
-                        mapOf(LogKeys.ARTIFACT_ID to artifactId),
-                        dbError
-                    )
-                    Result.failure(dbError)
-                }
-            } else {
-                ArtifactLogger.e(
-                    DiagnosticCategory.RESONANCE,
-                    "REACTION_TOGGLE_FAILED",
-                    mapOf(LogKeys.ARTIFACT_ID to artifactId),
-                    e
-                )
-                Result.failure(e)
-            }
+            ArtifactLogger.e(
+                DiagnosticCategory.RESONANCE,
+                "REACTION_TOGGLE_FAILED",
+                mapOf(LogKeys.ARTIFACT_ID to artifactId),
+                e
+            )
+            Result.failure(e)
         }
     }
 

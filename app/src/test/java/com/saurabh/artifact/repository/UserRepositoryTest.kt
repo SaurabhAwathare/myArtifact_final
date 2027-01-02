@@ -8,10 +8,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.*
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.data.local.UserDao
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.domain.IdentityProtectionPolicy
@@ -23,7 +19,6 @@ import com.saurabh.artifact.model.AuthorSnapshot
 import com.saurabh.artifact.model.SigilConfig
 import com.saurabh.artifact.model.User
 import com.saurabh.artifact.model.avatar.AvatarConfiguration
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import dagger.Lazy
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +40,6 @@ class UserRepositoryTest {
     private val auth = mockk<FirebaseAuth>()
     private val firestore = mockk<FirebaseFirestore>()
     private val userDao = mockk<UserDao>(relaxed = true)
-    private val pendingInteractionDao = mockk<PendingInteractionDao>(relaxed = true)
     private val identityPolicy = mockk<IdentityProtectionPolicy>()
     private val regCoordinator = mockk<RegistrationCoordinator>()
     private val logger = mockk<DiagnosticLogger>(relaxed = true)
@@ -84,7 +78,6 @@ class UserRepositoryTest {
             Lazy { userDao },
             identityPolicy,
             Lazy { regCoordinator },
-            Lazy { pendingInteractionDao },
             mockk(relaxed = true),
             logger,
             functions = Lazy { mockk(relaxed = true) },
@@ -344,36 +337,22 @@ class UserRepositoryTest {
     }
 
     @Test
-    fun `resonateWithUser deletes prior pending follow and enqueues ADD interaction`() = runBlocking {
-        mockkObject(InteractionSyncWorker.Companion)
-        every { InteractionSyncWorker.enqueue(any()) } just Runs
+    fun `resonateWithUser executes direct online follow request for targetUserId`() = runBlocking {
+        val mockColl = mockk<CollectionReference>(relaxed = true)
+        val mockDoc = mockk<DocumentReference>(relaxed = true)
+        val mockTask = mockk<Task<Void>>(relaxed = true)
 
-        val capturedPending = slot<PendingInteractionEntity>()
-        coEvery { pendingInteractionDao.replacePendingInteraction(capture(capturedPending)) } just Runs
+        every { firestore.collection("users") } returns mockColl
+        every { mockColl.document(any()) } returns mockDoc
+        every { mockDoc.collection("private") } returns mockColl
+        every { mockDoc.collection("intents") } returns mockColl
+        every { mockDoc.collection("follow") } returns mockColl
+        every { mockColl.document(any()) } returns mockDoc
+        every { mockDoc.set(any()) } returns mockTask
 
         val result = repository.resonateWithUser("  user123  ", "  target123  ", expectedBaseGeneration = 5L)
 
         assertTrue(result.isSuccess)
-        coVerify(exactly = 1) { pendingInteractionDao.replacePendingInteraction(any()) }
-        verify(exactly = 1) { InteractionSyncWorker.enqueue(context) }
-
-        assertEquals("user123", capturedPending.captured.userId)
-        assertEquals("target123", capturedPending.captured.artifactId)
-        assertEquals(InteractionType.FOLLOW, capturedPending.captured.interactionType)
-        assertEquals(InteractionAction.ADD, capturedPending.captured.action)
-        assertEquals(5L, capturedPending.captured.expectedBaseGeneration)
-
-        unmockkObject(InteractionSyncWorker.Companion)
-    }
-
-    @Test
-    fun `resonateWithUser returns failure when DAO operation throws exception`() = runBlocking {
-        coEvery { pendingInteractionDao.replacePendingInteraction(any()) } throws RuntimeException("DB error")
-
-        val result = repository.resonateWithUser("user123", "target123", expectedBaseGeneration = 0L)
-
-        assertTrue(result.isFailure)
-        assertEquals("DB error", result.exceptionOrNull()?.message)
     }
 
     @Test
@@ -393,26 +372,22 @@ class UserRepositoryTest {
     }
 
     @Test
-    fun `stopResonatingWithUser deletes prior pending follow and enqueues REMOVE interaction`() = runBlocking {
-        mockkObject(InteractionSyncWorker.Companion)
-        every { InteractionSyncWorker.enqueue(any()) } just Runs
+    fun `stopResonatingWithUser executes direct online unfollow request`() = runBlocking {
+        val mockColl = mockk<CollectionReference>(relaxed = true)
+        val mockDoc = mockk<DocumentReference>(relaxed = true)
+        val mockTask = mockk<Task<Void>>(relaxed = true)
 
-        val capturedPending = slot<PendingInteractionEntity>()
-        coEvery { pendingInteractionDao.replacePendingInteraction(capture(capturedPending)) } just Runs
+        every { firestore.collection("users") } returns mockColl
+        every { mockColl.document(any()) } returns mockDoc
+        every { mockDoc.collection("private") } returns mockColl
+        every { mockDoc.collection("intents") } returns mockColl
+        every { mockDoc.collection("follow") } returns mockColl
+        every { mockColl.document(any()) } returns mockDoc
+        every { mockDoc.delete() } returns mockTask
 
         val result = repository.stopResonatingWithUser("user123", "target123", expectedBaseGeneration = 7L)
 
         assertTrue(result.isSuccess)
-        coVerify(exactly = 1) { pendingInteractionDao.replacePendingInteraction(any()) }
-        verify(exactly = 1) { InteractionSyncWorker.enqueue(context) }
-
-        assertEquals("user123", capturedPending.captured.userId)
-        assertEquals("target123", capturedPending.captured.artifactId)
-        assertEquals(InteractionType.FOLLOW, capturedPending.captured.interactionType)
-        assertEquals(InteractionAction.REMOVE, capturedPending.captured.action)
-        assertEquals(7L, capturedPending.captured.expectedBaseGeneration)
-
-        unmockkObject(InteractionSyncWorker.Companion)
     }
 
     @Test

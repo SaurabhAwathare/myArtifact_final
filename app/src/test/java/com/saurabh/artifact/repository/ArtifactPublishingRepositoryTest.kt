@@ -11,7 +11,6 @@ import com.google.firebase.storage.StorageException
 import com.saurabh.artifact.data.local.ArtifactDraftEntity
 import com.saurabh.artifact.diagnostics.ArtifactLogger
 import com.saurabh.artifact.diagnostics.TestNoOpDiagnosticLogger
-import com.saurabh.artifact.security.DeviceSecurityManager
 import com.saurabh.artifact.util.StorageManager
 import io.mockk.*
 import kotlinx.coroutines.runBlocking
@@ -69,7 +68,6 @@ class ArtifactPublishingRepositoryTest {
 
         var capturedPayload: Map<String, Any?>? = null
 
-        val deviceSecurityManager = DeviceSecurityManager()
         val repo = object : ArtifactPublishingRepository(
             context = context,
             firestore = firestore,
@@ -78,8 +76,7 @@ class ArtifactPublishingRepositoryTest {
             draftRepository = { draftRepository },
             storageManager = storageManager,
             diagnosticLogger = TestNoOpDiagnosticLogger,
-            authRepository = { authRepository },
-            deviceSecurityManager = deviceSecurityManager
+            authRepository = { authRepository }
         ) {
             override suspend fun callCallable(functionName: String, data: Map<String, Any?>): Map<*, *>? {
                 capturedPayload = data
@@ -102,17 +99,10 @@ class ArtifactPublishingRepositoryTest {
         val payload = capturedPayload!!
         assertEquals(draftId, payload["draftId"])
         assertEquals("Test Reflection Title", payload["title"])
-        assertNotNull(payload["metadataDigest"])
-        assertNotNull(payload["devicePublicKey"])
-        assertNotNull(payload["deviceKeyId"])
-        assertNotNull(payload["signature"])
+        assertEquals(listOf("Hopeful"), payload["emotions"])
 
-        @Suppress("UNCHECKED_CAST")
-        val metadata = payload["signatureMetadata"] as? Map<String, Any?>
-        assertNotNull(metadata)
-        assertEquals(payload["deviceKeyId"], metadata!!["deviceKeyId"])
-        assertNotNull(metadata["timestamp"])
-        assertNotNull(metadata["nonce"])
+        val expectedDigest = com.saurabh.artifact.security.UploadGuard.computeMetadataDigest("Test Reflection Title", listOf("Hopeful"))
+        assertEquals(expectedDigest, payload["metadataDigest"])
     }
 
     @Test
@@ -125,8 +115,7 @@ class ArtifactPublishingRepositoryTest {
             draftRepository = { draftRepository },
             storageManager = storageManager,
             diagnosticLogger = TestNoOpDiagnosticLogger,
-            authRepository = { authRepository },
-            deviceSecurityManager = DeviceSecurityManager()
+            authRepository = { authRepository }
         )
 
         val storageException = StorageException.fromExceptionAndHttpCode(null, 403)!!

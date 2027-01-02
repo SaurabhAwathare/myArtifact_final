@@ -13,16 +13,11 @@ import com.google.firebase.firestore.QuerySnapshot
 import com.saurabh.artifact.data.local.AppDatabase
 import com.saurabh.artifact.data.local.IgnoredUserDao
 import com.saurabh.artifact.data.local.IgnoredUserEntity
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.data.local.UserDao
 import com.saurabh.artifact.data.local.UserLocalEntity
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.domain.IdentityProtectionPolicy
 import com.saurabh.artifact.domain.auth.RegistrationCoordinator
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import dagger.Lazy
 import io.mockk.*
 import kotlinx.coroutines.tasks.await
@@ -39,7 +34,6 @@ class UserRepositoryIgnoreTest {
     private val firestore = mockk<FirebaseFirestore>()
     private val userDao = mockk<UserDao>(relaxed = true)
     private val ignoredUserDao = mockk<IgnoredUserDao>(relaxed = true)
-    private val pendingInteractionDao = mockk<PendingInteractionDao>(relaxed = true)
     private val appDatabase = mockk<AppDatabase>(relaxed = true)
     private val identityPolicy = mockk<IdentityProtectionPolicy>()
     private val regCoordinator = mockk<RegistrationCoordinator>()
@@ -56,8 +50,6 @@ class UserRepositoryIgnoreTest {
     fun setup() {
         mockkStatic("kotlinx.coroutines.tasks.TasksKt")
         mockkStatic("androidx.room.RoomDatabaseKt")
-        mockkObject(InteractionSyncWorker.Companion)
-        every { InteractionSyncWorker.enqueue(any()) } just runs
 
         val firebaseUser = mockk<FirebaseUser>()
         every { firebaseUser.uid } returns "userA"
@@ -98,7 +90,6 @@ class UserRepositoryIgnoreTest {
             userDao = Lazy { userDao },
             identityProtectionPolicy = identityPolicy,
             registrationCoordinator = Lazy { regCoordinator },
-            pendingInteractionDao = Lazy { pendingInteractionDao },
             ignoredUserDao = Lazy { ignoredUserDao },
             diagnosticLogger = logger,
             functions = Lazy { mockk(relaxed = true) },
@@ -111,7 +102,6 @@ class UserRepositoryIgnoreTest {
     fun tearDown() {
         unmockkStatic("kotlinx.coroutines.tasks.TasksKt")
         unmockkStatic("androidx.room.RoomDatabaseKt")
-        unmockkObject(InteractionSyncWorker.Companion)
     }
 
     @Test
@@ -123,17 +113,6 @@ class UserRepositoryIgnoreTest {
         assertTrue(result.isSuccess)
         coVerify { appDatabase.withTransaction(any()) }
         coVerify { ignoredUserDao.insert(match { it.ownerUserId == "userA" && it.userId == canonicalPersonaId }) }
-        coVerify {
-            pendingInteractionDao.replacePendingInteraction(match {
-                it.userId == "userA" &&
-                it.artifactId == canonicalPersonaId &&
-                it.interactionType == InteractionType.IGNORE &&
-                it.action == InteractionAction.ADD &&
-                it.metadata == canonicalPersonaId
-            })
-        }
-        verify(exactly = 1) { InteractionSyncWorker.enqueue(context) }
-        verify(exactly = 0) { mockDoc.set(any()) } // Direct Firestore write is deferred to worker
     }
 
     @Test
@@ -156,13 +135,6 @@ class UserRepositoryIgnoreTest {
 
         assertTrue(result.isSuccess)
         coVerify { ignoredUserDao.insert(match { it.ownerUserId == "userA" && it.userId == resolvedPersonaId }) }
-        coVerify {
-            pendingInteractionDao.replacePendingInteraction(match {
-                it.artifactId == resolvedPersonaId &&
-                it.interactionType == InteractionType.IGNORE &&
-                it.action == InteractionAction.ADD
-            })
-        }
     }
 
     @Test
@@ -179,8 +151,6 @@ class UserRepositoryIgnoreTest {
 
         assertTrue(result.isFailure)
         coVerify(exactly = 0) { ignoredUserDao.insert(any()) }
-        coVerify(exactly = 0) { pendingInteractionDao.replacePendingInteraction(any()) }
-        verify(exactly = 0) { InteractionSyncWorker.enqueue(any()) }
     }
 
     @Test
@@ -201,11 +171,10 @@ class UserRepositoryIgnoreTest {
 
         assertTrue(result.isFailure)
         coVerify(exactly = 0) { ignoredUserDao.insert(any()) }
-        coVerify(exactly = 0) { pendingInteractionDao.replacePendingInteraction(any()) }
     }
 
     @Test
-    fun `unignoreUser with canonical persona ID deletes from Room atomically and enqueues worker`() = runTest {
+    fun `unignoreUser with canonical persona ID deletes from Room atomically`() = runTest {
         val canonicalPersonaId = "usr_target_456"
 
         val result = repository.unignoreUser(canonicalPersonaId)
@@ -213,17 +182,6 @@ class UserRepositoryIgnoreTest {
         assertTrue(result.isSuccess)
         coVerify { appDatabase.withTransaction(any()) }
         coVerify { ignoredUserDao.delete(canonicalPersonaId, "userA") }
-        coVerify {
-            pendingInteractionDao.replacePendingInteraction(match {
-                it.userId == "userA" &&
-                it.artifactId == canonicalPersonaId &&
-                it.interactionType == InteractionType.IGNORE &&
-                it.action == InteractionAction.REMOVE &&
-                it.metadata == canonicalPersonaId
-            })
-        }
-        verify(exactly = 1) { InteractionSyncWorker.enqueue(context) }
-        verify(exactly = 0) { mockDoc.delete() } // Direct Firestore delete is deferred to worker
     }
 
     @Test
@@ -265,41 +223,22 @@ class UserRepositoryIgnoreTest {
     }
 
     @Test
-    fun `syncIgnoredUsers preserves pending local ADD and REMOVE during remote refresh`() = runTest {
+    fun `syncIgnoredUsers refreshes ignored users from remote`() = runTest {
         val querySnapshot = mockk<QuerySnapshot>()
         val doc1 = mockk<DocumentSnapshot>()
         val doc2 = mockk<DocumentSnapshot>()
         every { doc1.id } returns "usr_remote_1"
-        every { doc2.id } returns "usr_to_unignore" // remote still has this, but local has pending REMOVE
+        every { doc2.id } returns "usr_remote_2"
         every { querySnapshot.documents } returns listOf(doc1, doc2)
         val queryTask = mockk<Task<QuerySnapshot>>(relaxed = true)
         every { mockColl.get() } returns queryTask
         coEvery { queryTask.await() } returns querySnapshot
 
-        // Local pending operations:
-        // 1. Pending REMOVE for "usr_to_unignore"
-        // 2. Pending ADD for "usr_local_only"
-        val pendingRemove = PendingInteractionEntity(
-            userId = "userA",
-            artifactId = "usr_to_unignore",
-            interactionType = InteractionType.IGNORE,
-            action = InteractionAction.REMOVE
-        )
-        val pendingAdd = PendingInteractionEntity(
-            userId = "userA",
-            artifactId = "usr_local_only",
-            interactionType = InteractionType.IGNORE,
-            action = InteractionAction.ADD
-        )
-        coEvery { pendingInteractionDao.getPendingForUser("userA") } returns listOf(pendingRemove, pendingAdd)
-
         val result = repository.syncIgnoredUsers()
 
         assertTrue(result.isSuccess)
         coVerify { ignoredUserDao.deleteAll("userA") }
-        // Should insert "usr_remote_1" and "usr_local_only", but NOT "usr_to_unignore"
         coVerify { ignoredUserDao.insert(match { it.userId == "usr_remote_1" }) }
-        coVerify { ignoredUserDao.insert(match { it.userId == "usr_local_only" }) }
-        coVerify(exactly = 0) { ignoredUserDao.insert(match { it.userId == "usr_to_unignore" }) }
+        coVerify { ignoredUserDao.insert(match { it.userId == "usr_remote_2" }) }
     }
 }

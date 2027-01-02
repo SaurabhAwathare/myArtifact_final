@@ -486,7 +486,6 @@ fun FeedHeader(
 ) {
     val logger = ArtifactTheme.logger
     val isPromptLoading by viewModel.isPromptLoading.collectAsStateWithLifecycle()
-    val isMnemonicSaved by viewModel.isMnemonicSaved.collectAsStateWithLifecycle()
     val context = LocalContext.current
     
     Column(
@@ -494,10 +493,6 @@ fun FeedHeader(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (selectedEmotion == null) {
-            if (!isMnemonicSaved && (stage >= StartupStage.IMMERSION)) {
-                SecurityNudgeCard(onClick = onNavigateToSecurity)
-            }
-
             // Defer heavy prompt card rendering until IMMERSION stage
             FadeInContent(visible = stage >= StartupStage.IMMERSION && reflectionPrompt != null) {
                 ReflectionPromptCard(
@@ -674,47 +669,6 @@ internal fun NewContentIndicator(
                 "New Artifacts",
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(bottom = 1.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun SecurityNudgeCard(onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = ArtifactTheme.colors.surfaceHearth),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = GoldAura500,
-                modifier = Modifier.size(24.dp)
-            )
-            Spacer(Modifier.width(16.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Secure Your Journey",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ArtifactTheme.colors.onSurfaceMain,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    "Set up your recovery phrase to ensure you never lose your artifacts.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ArtifactTheme.colors.onSurfaceMuted
-                )
-            }
-            Icon(
-                Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = ArtifactTheme.colors.onSurfaceMuted
             )
         }
     }

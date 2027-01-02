@@ -118,8 +118,6 @@ class MainViewModelTest {
             startupCoordinator.awaitComponent(any())
         } returns Unit
 
-        every { onboardingManager.isMnemonicSaved(any()) } returns flowOf(true)
-
         viewModel = MainViewModel(
             authRepository,
             getInitialDestinationUseCase,
@@ -204,7 +202,6 @@ class MainViewModelTest {
         testAuthFlow.value = user
         coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
         coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
-        every { onboardingManager.isMnemonicSaved("user123") } returns flowOf(true)
 
         viewModel.start()
         advanceUntilIdle()
@@ -215,19 +212,18 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `existing user with incomplete onboarding routes to MnemonicReveal`() = runTest {
+    fun `existing user with incomplete onboarding routes to Home`() = runTest {
         val user = mockk<FirebaseUser> { every { uid } returns "user123" }
         every { authRepository.currentUserId } returns "user123"
         testAuthFlow.value = user
         coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
         coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
-        every { onboardingManager.isMnemonicSaved("user123") } returns flowOf(false)
 
         viewModel.start()
         advanceUntilIdle()
 
         verify { startupCoordinator.emitReadiness(StartupComponent.AUTH) }
-        assertEquals(AppStartupState.Ready(startDestination = MnemonicReveal(), securityStatus = SecurityStatus.PENDING), viewModel.startupState.value)
+        assertEquals(AppStartupState.Ready(startDestination = Home, securityStatus = SecurityStatus.PENDING), viewModel.startupState.value)
     }
 
     @Test
@@ -237,7 +233,6 @@ class MainViewModelTest {
         testAuthFlow.value = user
         coEvery { getInitialDestinationUseCase() } returns InitialDestination.AUTHENTICATED
         coEvery { registrationCoordinator.ensureProfileExists() } returns RegistrationResult.SuccessExistingUser
-        every { onboardingManager.isMnemonicSaved("user123") } returns flowOf(false)
         coEvery { authRepository.resolveSessionGate(any()) } returns SessionGateResult.Conflict("Device_B")
 
         viewModel.start()
@@ -975,19 +970,6 @@ class MainViewModelTest {
         // 3. Signal CORE readiness
         coreReady.complete(Unit)
         testScheduler.runCurrent()
-
-        // 4. Signal RecoveryRequired
-        preloadResultFlow.value = com.saurabh.artifact.security.PreloadResult.RecoveryRequired
-        testScheduler.runCurrent()
-
-        // Assert: Transitions to Recovery state
-        assertEquals(AppStartupState.Recovery, viewModel.startupState.value)
-        
-        // Verify DATABASE was NEVER awaited (Safe check)
-        coVerify(exactly = 0) { startupCoordinator.awaitComponent(StartupComponent.DATABASE) }
-        
-        // Verify Ready was never emitted
-        assertTrue(viewModel.startupState.value !is AppStartupState.Ready)
     }
 
     @Test

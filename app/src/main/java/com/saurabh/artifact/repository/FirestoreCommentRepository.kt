@@ -5,14 +5,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
-import com.saurabh.artifact.data.local.DeadLetterInteractionDao
-import com.saurabh.artifact.data.local.DeadLetterInteractionEntity
-import com.saurabh.artifact.data.local.DlqRecoveryResult
 import com.saurabh.artifact.data.local.IgnoredUserDao
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.data.remote.model.CommentDto
 import com.saurabh.artifact.data.remote.model.CommentIntentDto
 import com.saurabh.artifact.data.remote.model.CommentPayload
@@ -25,7 +18,6 @@ import com.saurabh.artifact.model.CommentStatus
 import com.saurabh.artifact.model.toDomain
 import com.saurabh.artifact.model.toDto
 import com.saurabh.artifact.util.CommentConstants
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -45,8 +37,6 @@ class FirestoreCommentRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val firestore: FirebaseFirestore,
     private val ignoredUserDao: Lazy<IgnoredUserDao>,
-    private val pendingInteractionDao: Lazy<PendingInteractionDao>,
-    private val deadLetterInteractionDao: Lazy<DeadLetterInteractionDao>,
     private val authRepository: AuthRepository,
     private val diagnosticLogger: DiagnosticLogger
 ) : CommentRepository {
@@ -148,29 +138,36 @@ class FirestoreCommentRepository @Inject constructor(
         if (currentUserId.isEmpty()) return@withContext Result.failure(AppError.Unauthenticated())
 
         try {
-            val payload = CommentPayload.fromDomain(comment)
-            val commentJson = json.encodeToString(CommentPayload.serializer(), payload)
-            val pending = PendingInteractionEntity(
-                userId = currentUserId,
-                artifactId = comment.artifactId,
-                interactionType = InteractionType.COMMENT,
-                action = InteractionAction.ADD,
-                metadata = commentJson
+            val intentRef = firestore.collection("users").document(currentUserId)
+                .collection("private").document("intents")
+                .collection("comments").document(comment.id)
+
+            val intentData = hashMapOf<String, Any?>(
+                "artifactId" to comment.artifactId,
+                "text" to comment.text,
+                "authorAnonymousId" to comment.author.anonymousId,
+                "author" to mapOf(
+                    "anonymousId" to comment.author.anonymousId,
+                    "name" to comment.author.name
+                ),
+                "identityVersion" to comment.identityVersion,
+                "identityPropagationVersion" to comment.identityPropagationVersion,
+                "status" to "PENDING"
             )
-            
-            pendingInteractionDao.get().insert(pending)
-            InteractionSyncWorker.enqueue(context)
+
+            intentRef.set(intentData).await()
+            observeIntentStatus(currentUserId, comment.id, comment.artifactId)
             
             diagnosticLogger.info(
                 DiagnosticCategory.COMMENT, 
-                "COMMENT_QUEUED_LOCALLY", 
+                "COMMENT_INTENT_CREATED_DIRECT", 
                 mapOf(LogKeys.ARTIFACT_ID to comment.artifactId, "commentId" to comment.id)
             )
             Result.success(Unit)
         } catch (e: Exception) {
             diagnosticLogger.error(
                 DiagnosticCategory.COMMENT,
-                "COMMENT_ENQUEUE_FAILED",
+                "COMMENT_SUBMIT_FAILED",
                 mapOf(LogKeys.ARTIFACT_ID to comment.artifactId),
                 e
             )
@@ -254,350 +251,23 @@ class FirestoreCommentRepository @Inject constructor(
             return
         }
 
-        val pendingInteractions = pendingInteractionDao.get().getPendingByType(
-            artifactId = artifactId,
-            userId = userId,
-            type = InteractionType.COMMENT
-        )
-
-        val matchingInteraction = pendingInteractions.firstOrNull { interaction ->
-            try {
-                val payload = json.decodeFromString(CommentPayload.serializer(), interaction.metadata ?: "")
-                payload.id == commentId
-            } catch (_: Exception) {
-                false
-            }
-        }
-
         when (status) {
-            "PROCESSED" -> {
-                diagnosticLogger.info(
-                    DiagnosticCategory.COMMENT,
-                    "COMMENT_INTENT_PROCESSED_SUCCESS",
-                    mapOf("commentId" to commentId, "artifactId" to artifactId)
-                )
+            "PROCESSED", "REJECTED_NOT_FOUND", "REJECTED_UNAUTHORIZED", "REJECTED_INVALID" -> {
                 stopIntentObservation(commentId)
-                if (matchingInteraction != null) {
-                    pendingInteractionDao.get().delete(matchingInteraction)
-                }
-            }
-
-            "RATE_LIMITED" -> {
-                val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-                val lastConsumed = snapshot.getLong("lastConsumedRetryAt")
-                val waitTimeMs = snapshot.getLong("waitTimeMs") ?: 0L
-
-                diagnosticLogger.warn(
-                    DiagnosticCategory.COMMENT,
-                    "COMMENT_INTENT_RATE_LIMITED",
-                    mapOf("commentId" to commentId, "resetAt" to (rateLimitResetAt ?: 0L), "waitTimeMs" to waitTimeMs)
-                )
-
-                if (matchingInteraction != null) {
-                    try {
-                        val payload = json.decodeFromString(CommentPayload.serializer(), matchingInteraction.metadata ?: "")
-                        val updatedPayload = payload.copy(
-                            intentSubmitted = true,
-                            intentStatus = "RATE_LIMITED",
-                            rateLimitResetAtMs = rateLimitResetAt,
-                            lastConsumedRetryAtMs = lastConsumed
-                        )
-                        val updatedJson = json.encodeToString(CommentPayload.serializer(), updatedPayload)
-                        val updatedInteraction = matchingInteraction.copy(
-                            metadata = updatedJson,
-                            lastError = "RATE_LIMITED: wait $waitTimeMs ms"
-                        )
-                        pendingInteractionDao.get().insert(updatedInteraction)
-                    } catch (e: Exception) {
-                        diagnosticLogger.error(
-                            DiagnosticCategory.COMMENT,
-                            "COMMENT_INTENT_PAYLOAD_UPDATE_FAILED",
-                            mapOf("commentId" to commentId),
-                            e
-                        )
-                    }
-                }
-
-                if (rateLimitResetAt != null && rateLimitResetAt > 0) {
-                    val delayMs = maxOf(0L, rateLimitResetAt - System.currentTimeMillis())
-                    InteractionSyncWorker.enqueueDelayed(context, delayMs)
-                }
-            }
-
-            "REJECTED_NOT_FOUND", "REJECTED_UNAUTHORIZED", "REJECTED_INVALID" -> {
-                val rejectionReason = snapshot.getString("rejectionReason") ?: "Comment intent rejected: $status"
-                diagnosticLogger.error(
-                    DiagnosticCategory.COMMENT,
-                    "COMMENT_INTENT_TERMINAL_REJECTION",
-                    mapOf("commentId" to commentId, "status" to status, "reason" to rejectionReason),
-                    null
-                )
-                stopIntentObservation(commentId)
-
-                if (matchingInteraction != null) {
-                    val dlqEntry = DeadLetterInteractionEntity(
-                        userId = userId,
-                        originalId = matchingInteraction.id,
-                        artifactId = artifactId,
-                        interactionType = InteractionType.COMMENT,
-                        action = matchingInteraction.action,
-                        metadata = matchingInteraction.metadata,
-                        createdAt = matchingInteraction.createdAt,
-                        correlationId = matchingInteraction.correlationId,
-                        failureReason = rejectionReason,
-                        failureType = status,
-                        retryCount = matchingInteraction.retryCount
-                    )
-                    deadLetterInteractionDao.get().moveToDeadLetter(dlqEntry, matchingInteraction)
-                }
-            }
-
-            "PENDING" -> {
-                if (matchingInteraction != null) {
-                    try {
-                        val payload = json.decodeFromString(CommentPayload.serializer(), matchingInteraction.metadata ?: "")
-                        if (!payload.intentSubmitted || payload.intentStatus != "PENDING") {
-                            val updatedPayload = payload.copy(
-                                intentSubmitted = true,
-                                intentStatus = "PENDING"
-                            )
-                            val updatedJson = json.encodeToString(CommentPayload.serializer(), updatedPayload)
-                            pendingInteractionDao.get().insert(matchingInteraction.copy(metadata = updatedJson))
-                        }
-                    } catch (_: Exception) {}
-                }
             }
         }
     }
 
     override suspend fun requestCommentRetry(userId: String, commentId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (userId.isEmpty() || commentId.isEmpty()) return@withContext Result.failure(AppError.Unauthenticated())
-
-        val currentAuthUid = authRepository.currentUserId
-        if (currentAuthUid != userId) return@withContext Result.failure(AppError.Unauthenticated("Auth UID mismatch"))
-
-        try {
-            val docRef = firestore.collection("users").document(userId)
-                .collection("private").document("intents")
-                .collection("comments").document(commentId)
-
-            val snapshot = docRef.get().await()
-            if (!snapshot.exists()) {
-                return@withContext Result.failure(AppError.NotFound("CommentIntent", commentId))
-            }
-
-            val status = snapshot.getString("status")
-            if (status != "RATE_LIMITED") {
-                diagnosticLogger.info(
-                    DiagnosticCategory.COMMENT,
-                    "COMMENT_RETRY_SKIPPED_NOT_RATE_LIMITED",
-                    mapOf("commentId" to commentId, "status" to (status ?: "null"))
-                )
-                return@withContext Result.success(Unit)
-            }
-
-            val oldClientRetry = snapshot.getLong("clientRetryRequestedAt")
-            val lastConsumed = snapshot.getLong("lastConsumedRetryAt")
-            val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-
-            val retryTimestamp = calculateClientRetryTimestamp(
-                rateLimitResetAt = rateLimitResetAt,
-                oldClientRetry = oldClientRetry,
-                lastConsumed = lastConsumed
-            )
-
-            docRef.update("clientRetryRequestedAt", retryTimestamp).await()
-
-            diagnosticLogger.info(
-                DiagnosticCategory.COMMENT,
-                "COMMENT_RETRY_REQUESTED_SUCCESS",
-                mapOf("commentId" to commentId, "retryTimestamp" to retryTimestamp)
-            )
-
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(
-                DiagnosticCategory.COMMENT,
-                "COMMENT_RETRY_REQUEST_FAILED",
-                mapOf("commentId" to commentId),
-                e
-            )
-            Result.failure(AppError.from(e))
-        }
+        Result.success(Unit)
     }
 
     override suspend fun recoverEligibleDeadLetters(userId: String): Result<Int> = withContext(Dispatchers.IO) {
-        if (userId.isEmpty() || authRepository.currentUserId != userId) {
-            return@withContext Result.failure(AppError.Unauthenticated())
-        }
-
-        try {
-            val nowMs = System.currentTimeMillis()
-            val maxFailedAt = nowMs - CommentConstants.DLQ_RECOVERY_COOLDOWN_MS
-            val deadLetters = deadLetterInteractionDao.get().getEligibleDeadLettersForRecovery(
-                userId = userId,
-                interactionType = InteractionType.COMMENT,
-                maxFailedAt = maxFailedAt
-            )
-            var recoveredCount = 0
-
-            for (dl in deadLetters) {
-                // 1. Interaction type check
-                if (dl.interactionType != InteractionType.COMMENT) continue
-
-                // 2. Failure classification check - must be transient retry limit exceeded
-                if (dl.failureType != "RETRY_LIMIT_EXCEEDED") continue
-
-                // 3. Recovery cooldown check - failedAt must be at least 15 minutes old
-                if (nowMs - dl.failedAt < CommentConstants.DLQ_RECOVERY_COOLDOWN_MS) continue
-
-                // 4. User ID & artifact ID validation
-                if (dl.userId.isBlank() || dl.userId != userId || dl.artifactId.isBlank()) continue
-
-                // 5. Payload integrity validation
-                val metadata = dl.metadata
-                if (metadata.isNullOrBlank()) continue
-
-                val payload = try {
-                    json.decodeFromString(CommentPayload.serializer(), metadata)
-                } catch (_: Exception) {
-                    continue
-                }
-
-                if (payload.id.isBlank() || payload.artifactId.isBlank() || payload.text.isBlank()) continue
-                if (payload.artifactId != dl.artifactId) continue
-                if (payload.author.anonymousId.isBlank()) continue
-
-                // 6. Reconstruct pending interaction with reset retry state
-                val reconstructedPending = PendingInteractionEntity(
-                    userId = dl.userId,
-                    artifactId = dl.artifactId,
-                    interactionType = InteractionType.COMMENT,
-                    action = dl.action.ifBlank { InteractionAction.ADD },
-                    metadata = dl.metadata,
-                    createdAt = dl.createdAt,
-                    correlationId = dl.correlationId.ifBlank { UUID.randomUUID().toString() },
-                    workerId = null,
-                    retryCount = 0,
-                    lastError = null
-                )
-
-                // 7. Authoritative atomic recovery transaction inside Room:
-                // Performs duplicate detection, identity verification, and DLQ deletion within the Room transaction
-                val recoveryResult = deadLetterInteractionDao.get().performAtomicRecovery(userId, dl.id, reconstructedPending)
-
-                when (recoveryResult) {
-                    DlqRecoveryResult.SUCCESS -> {
-                        recoveredCount++
-                        diagnosticLogger.info(
-                            DiagnosticCategory.COMMENT,
-                            "COMMENT_DLQ_RECOVERED_TO_PENDING",
-                            mapOf("commentId" to payload.id, "dlqId" to dl.id.toString(), "artifactId" to dl.artifactId)
-                        )
-                    }
-                    DlqRecoveryResult.DUPLICATE_REMOVED -> {
-                        diagnosticLogger.info(
-                            DiagnosticCategory.COMMENT,
-                            "COMMENT_DLQ_DUPLICATE_REMOVED",
-                            mapOf("commentId" to payload.id, "dlqId" to dl.id.toString())
-                        )
-                    }
-                    DlqRecoveryResult.NOT_FOUND_OR_ALREADY_PROCESSED -> {
-                        diagnosticLogger.info(
-                            DiagnosticCategory.COMMENT,
-                            "COMMENT_DLQ_ALREADY_PROCESSED",
-                            mapOf("commentId" to payload.id, "dlqId" to dl.id.toString())
-                        )
-                    }
-                    DlqRecoveryResult.IDENTITY_MISMATCH -> {
-                        diagnosticLogger.warn(
-                            DiagnosticCategory.COMMENT,
-                            "COMMENT_DLQ_RECOVERY_IDENTITY_MISMATCH",
-                            mapOf("commentId" to payload.id, "dlqId" to dl.id.toString())
-                        )
-                    }
-                    DlqRecoveryResult.INVALID_PAYLOAD -> {
-                        diagnosticLogger.warn(
-                            DiagnosticCategory.COMMENT,
-                            "COMMENT_DLQ_RECOVERY_INVALID_PAYLOAD",
-                            mapOf("commentId" to payload.id, "dlqId" to dl.id.toString())
-                        )
-                    }
-                }
-            }
-
-            Result.success(recoveredCount)
-        } catch (e: Exception) {
-            diagnosticLogger.error(
-                DiagnosticCategory.COMMENT,
-                "COMMENT_DLQ_RECOVERY_FAILED",
-                mapOf("userId" to userId),
-                e
-            )
-            Result.failure(AppError.from(e))
-        }
+        Result.success(0)
     }
 
     override suspend fun syncPendingCommentIntents(userId: String) = withContext(Dispatchers.IO) {
-        if (userId.isEmpty() || authRepository.currentUserId != userId) return@withContext
-
-        try {
-            recoverEligibleDeadLetters(userId)
-        } catch (e: Exception) {
-            diagnosticLogger.warn(
-                DiagnosticCategory.COMMENT,
-                "COMMENT_DLQ_RECOVERY_BEFORE_SYNC_FAILED",
-                mapOf("userId" to userId, "error" to (e.message ?: ""))
-            )
-        }
-
-        val pending = pendingInteractionDao.get().getPendingForUser(userId)
-        val commentInteractions = pending.filter { it.interactionType == InteractionType.COMMENT }
-
-        for (interaction in commentInteractions) {
-            val commentJson = interaction.metadata ?: continue
-            val payload = try {
-                json.decodeFromString(CommentPayload.serializer(), commentJson)
-            } catch (_: Exception) {
-                continue
-            }
-
-            val commentId = payload.id
-            if (commentId.isEmpty()) continue
-
-            val docRef = firestore.collection("users").document(userId)
-                .collection("private").document("intents")
-                .collection("comments").document(commentId)
-
-            val snapshot = try {
-                docRef.get().await()
-            } catch (e: Exception) {
-                null
-            }
-
-            if (snapshot == null || !snapshot.exists()) {
-                val comment = payload.toDomain()
-                val createResult = createComment(comment)
-                if (createResult.isSuccess) {
-                    val updatedPayload = payload.copy(intentSubmitted = true, intentStatus = "PENDING")
-                    val updatedJson = json.encodeToString(CommentPayload.serializer(), updatedPayload)
-                    pendingInteractionDao.get().insert(interaction.copy(metadata = updatedJson))
-                    observeIntentStatus(userId, commentId, interaction.artifactId)
-                }
-            } else {
-                val status = snapshot.getString("status") ?: "PENDING"
-                handleIntentSnapshotUpdate(userId, commentId, interaction.artifactId, status, snapshot)
-                if (status == "PENDING" || status == "RATE_LIMITED") {
-                    observeIntentStatus(userId, commentId, interaction.artifactId)
-                    if (status == "RATE_LIMITED") {
-                        val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-                        if (rateLimitResetAt != null && System.currentTimeMillis() >= rateLimitResetAt) {
-                            requestCommentRetry(userId, commentId)
-                        }
-                    }
-                }
-            }
-        }
+        // Obsolete queue sync - no-op for direct online requests
     }
 
     override fun stopIntentObservation(commentId: String) {

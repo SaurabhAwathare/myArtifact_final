@@ -79,6 +79,34 @@ object WaveformProcessor {
     }
 
     /**
+     * Format-aware entry point for extracting waveform peaks from audio files.
+     * Delegates compressed M4A/AAC files to [com.saurabh.artifact.audio.M4aAudioDecoder]
+     * and legacy WAV/PCM files to [extractFromPcm].
+     */
+    fun extractFromAudioFile(audioFile: File, targetSize: Int): List<Float> {
+        if (!audioFile.exists() || audioFile.length() == 0L || targetSize <= 0) {
+            return List(targetSize) { 0.1f }
+        }
+
+        val ext = audioFile.extension.lowercase()
+        if (ext == "m4a" || ext == "aac" || ext == "mp4") {
+            val decodedPeaks = com.saurabh.artifact.audio.M4aAudioDecoder.decodeToPcmPeaks(audioFile, targetSize)
+            if (decodedPeaks != null && decodedPeaks.isNotEmpty()) {
+                return processSampled(decodedPeaks)
+            }
+            // Safe fallback: Return clean baseline 0.1f array without processing raw compressed bytes as PCM
+            com.saurabh.artifact.diagnostics.ArtifactLogger.w(
+                com.saurabh.artifact.diagnostics.DiagnosticCategory.RECORDER,
+                "WAVEFORM_DECODER_FALLBACK_BASELINE",
+                mapOf("file" to audioFile.name)
+            )
+            return List(targetSize) { 0.1f }
+        }
+
+        return extractFromPcm(audioFile, targetSize)
+    }
+
+    /**
      * Extracts waveform data from a raw PCM (16-bit) file incrementally.
      * Computes RMS energy per analysis window to preserve temporal dynamics.
      */

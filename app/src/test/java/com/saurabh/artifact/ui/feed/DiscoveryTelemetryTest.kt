@@ -53,7 +53,6 @@ class DiscoveryTelemetryTest {
         Dispatchers.setMain(testDispatcher)
         every { authRepository.currentUser } returns MutableStateFlow(mockk { every { uid } returns currentUserId })
         every { startupCoordinator.stage } returns MutableStateFlow(com.saurabh.artifact.startup.StartupStage.STABLE)
-        every { onboardingManager.isMnemonicSaved } returns MutableStateFlow(true)
         every { artifactRepository.moderationRepository } returns Lazy { moderationRepository }
         every { moderationRepository.events } returns MutableSharedFlow()
         every { savedArtifactManager.events } returns MutableSharedFlow()

@@ -9,16 +9,11 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import com.saurabh.artifact.data.paging.SavedArtifactPagingSource
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.LogKeys
 import com.saurabh.artifact.model.Artifact
 import com.saurabh.artifact.util.CoroutineExceptionHandlerUtils
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +31,6 @@ import javax.inject.Singleton
 class ArtifactLibraryRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val firestore: FirebaseFirestore,
-    private val pendingInteractionDao: dagger.Lazy<PendingInteractionDao>,
     private val visibilityFilter: dagger.Lazy<com.saurabh.artifact.domain.ArtifactVisibilityFilter>,
     private val safetyPolicy: com.saurabh.artifact.domain.SafetyPolicy,
     private val diagnosticLogger: DiagnosticLogger
@@ -44,61 +38,22 @@ class ArtifactLibraryRepository @Inject constructor(
 
     /**
      * Persists a private emotional bookmark for an artifact.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * Direct online request without queuing.
      */
     suspend fun saveArtifact(
         userId: String,
         artifact: Artifact,
         shelf: String = "Stayed With Me"
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            diagnosticLogger.debug(DiagnosticCategory.RESONANCE, "ARTIFACT_SAVE_QUEUED", mapOf(LogKeys.ARTIFACT_ID to artifact.id))
-            
-            // 1. Record pending interaction atomically
-            val pending = PendingInteractionEntity(
-                userId = userId,
-                artifactId = artifact.id,
-                interactionType = InteractionType.SAVE,
-                action = InteractionAction.ADD,
-                metadata = shelf
-            )
-            pendingInteractionDao.get().replacePendingInteraction(pending)
-
-            // 2. Trigger Sync Worker
-            InteractionSyncWorker.enqueue(context)
-
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "ARTIFACT_SAVE_QUEUE_FAILED", mapOf(LogKeys.ARTIFACT_ID to artifact.id), e)
-            Result.failure(e)
-        }
+        syncSave(userId, artifact.id, shelf)
     }
 
     /**
      * Removes a private emotional bookmark.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * Direct online request without queuing.
      */
     suspend fun unsaveArtifact(userId: String, artifactId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            diagnosticLogger.debug(DiagnosticCategory.RESONANCE, "ARTIFACT_UNSAVE_QUEUED", mapOf(LogKeys.ARTIFACT_ID to artifactId))
-            
-            // 1. Record pending interaction atomically
-            val pending = PendingInteractionEntity(
-                userId = userId,
-                artifactId = artifactId,
-                interactionType = InteractionType.SAVE,
-                action = InteractionAction.REMOVE
-            )
-            pendingInteractionDao.get().replacePendingInteraction(pending)
-
-            // 2. Trigger Sync Worker
-            InteractionSyncWorker.enqueue(context)
-
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "ARTIFACT_UNSAVE_QUEUE_FAILED", mapOf(LogKeys.ARTIFACT_ID to artifactId), e)
-            Result.failure(e)
-        }
+        syncUnsave(userId, artifactId)
     }
 
     /**

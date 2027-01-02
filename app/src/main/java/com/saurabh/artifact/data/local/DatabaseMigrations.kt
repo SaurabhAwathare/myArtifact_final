@@ -459,6 +459,18 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Migration 85 -> 86: Offline Social Interaction Sync Queue Retirement.
+     * Drops 'pending_interactions' and 'dead_letter_interactions' tables.
+     * Preserves all audio drafts, publishing tasks, and qualified play analytics tables.
+     */
+    val MIGRATION_85_86 = object : Migration(85, 86) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("DROP TABLE IF EXISTS pending_interactions")
+            db.execSQL("DROP TABLE IF EXISTS dead_letter_interactions")
+        }
+    }
+
     val ALL_MIGRATIONS = arrayOf<Migration>(
         MIGRATION_60_61,
         MIGRATION_61_62,
@@ -484,6 +496,7 @@ object DatabaseMigrations {
         MIGRATION_81_82,
         MIGRATION_82_83,
         MIGRATION_83_84,
-        MIGRATION_84_85
+        MIGRATION_84_85,
+        MIGRATION_85_86
     )
 }

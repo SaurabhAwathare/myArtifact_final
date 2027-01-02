@@ -54,8 +54,8 @@ class WaveformWorker @AssistedInject constructor(
 
             updateSubState(draftId, userId, ProcessingStage.WAVEFORM_GENERATION)
             
-            // High-fidelity extraction from PCM
-            val waveformData = WaveformProcessor.extractFromPcm(rawFile, targetSize = 100)
+            // Format-aware extraction (AAC-LC/M4A decoded via MediaCodec + WAV/PCM support)
+            val waveformData = WaveformProcessor.extractFromAudioFile(rawFile, targetSize = 100)
             
             if (isStopped) return@withContext Result.failure()
 

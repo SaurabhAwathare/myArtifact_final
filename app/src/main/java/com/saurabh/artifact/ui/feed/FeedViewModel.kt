@@ -77,7 +77,6 @@ data class FeedUiState(
     val isPromptLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val hasNewContent: Boolean = false,
-    val isMnemonicSaved: Boolean = true,
     val atmosphereStatement: String? = null,
     val error: UiError? = null,
 )
@@ -149,30 +148,13 @@ class FeedViewModel @Inject constructor(
         savedStateHandle[KEY_SELECTED_TAB] = tab.name
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val isMnemonicSavedFlow: Flow<Boolean> = authRepository.currentUser
-        .flatMapLatest { user ->
-            if (user != null) {
-                onboardingManager.isMnemonicSaved(user.uid)
-            } else {
-                onboardingManager.isMnemonicSaved
-            }
-        }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val isMnemonicSaved: StateFlow<Boolean> = isMnemonicSavedFlow
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
-
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = combine(
         _uiState,
-        selectedTab,
-        isMnemonicSavedFlow
-    ) { current, tab, isMnemonicSaved ->
+        selectedTab
+    ) { current, tab ->
         current.copy(
-            selectedTab = tab,
-            isMnemonicSaved = isMnemonicSaved
+            selectedTab = tab
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, FeedUiState())
 

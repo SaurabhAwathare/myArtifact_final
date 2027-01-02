@@ -63,7 +63,6 @@ class FeedViewModelStateRestorationTest {
         
         every { authRepository.currentUser } returns MutableStateFlow(null)
         every { artifactRepository.moderationRepository.get().events } returns MutableSharedFlow()
-        every { onboardingManager.isMnemonicSaved } returns MutableStateFlow(true)
         every { startupCoordinator.stage } returns MutableStateFlow(com.saurabh.artifact.startup.StartupStage.ARRIVAL)
         every { audioPlayer.currentArtifact } returns MutableStateFlow(null)
         every { audioPlayer.isPlaying } returns MutableStateFlow(false)

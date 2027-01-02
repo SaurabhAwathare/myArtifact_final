@@ -100,8 +100,6 @@ class PublishingStudioNavigationTest {
         every { playbackCoordinator.playbackSpeed } returns MutableStateFlow(1.0f)
         every { playbackCoordinator.duration } returns flowOf(0.milliseconds)
         every { recordingRepository.observeRecoveryState(any(), any()) } returns flowOf(false)
-        every { databaseEncryptionManager.isRecoverySetup } returns flowOf(true)
-        every { onboardingManager.isMnemonicSaved(any()) } returns flowOf(true)
         every { playbackCoordinator.currentPosition } returns flowOf(0.milliseconds)
         
         every { identityScout.detectLeaks(any(), any(), any()) } returns emptyList()
@@ -526,39 +524,6 @@ class PublishingStudioNavigationTest {
         runCurrent()
 
         coVerify(exactly = 0) { publishingOrchestrator.ensureProcessingActive(reviewDraftId) }
-
-        collectJob.cancel()
-    }
-
-    @Test
-    fun `performPublish redirects to SECURITY_REQUIRED when account mnemonic is not saved despite device recovery wrapper`() = runTest {
-        every { databaseEncryptionManager.isRecoverySetup } returns flowOf(true)
-        every { onboardingManager.isMnemonicSaved(any()) } returns flowOf(false)
-
-        val viewModel = createViewModel()
-        val states = mutableListOf<StudioSessionState>()
-        val collectJob = launch(UnconfinedTestDispatcher()) {
-            viewModel.sessionState.toList(states)
-        }
-
-        viewModel.loadDraft(draftId)
-        runCurrent()
-
-        draftFlow.value = draftFlow.value!!.copy(
-            lifecycle = ArtifactLifecycle.READY_TO_PUBLISH,
-            emotion = Emotion.CALM,
-            reviewCompleted = true,
-            titleCompleted = true,
-            emotionCompleted = true
-        )
-        runCurrent()
-
-        viewModel.onPublishClick()
-        runCurrent()
-
-        val lastState = states.last()
-        assertEquals(StudioStep.SECURITY_REQUIRED, lastState.currentStep)
-        coVerify(exactly = 0) { publishArtifactUseCase(any()) }
 
         collectJob.cancel()
     }

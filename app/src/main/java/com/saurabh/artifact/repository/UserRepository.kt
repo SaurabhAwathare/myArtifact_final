@@ -59,15 +59,9 @@ import javax.inject.Singleton
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
-import com.saurabh.artifact.data.local.DeadLetterInteractionDao
-import com.saurabh.artifact.data.local.DeadLetterInteractionEntity
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionEntity
 import com.saurabh.artifact.model.sigil.SigilPalette
 import com.saurabh.artifact.model.sigil.SigilStyle
 import com.saurabh.artifact.model.sigil.SigilVariant
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -83,12 +77,10 @@ open class UserRepository @Inject constructor(
     private val userDao: Lazy<UserDao>,
     private val identityProtectionPolicy: com.saurabh.artifact.domain.IdentityProtectionPolicy,
     private val registrationCoordinator: Lazy<com.saurabh.artifact.domain.auth.RegistrationCoordinator>,
-    private val pendingInteractionDao: Lazy<com.saurabh.artifact.data.local.PendingInteractionDao>,
     private val ignoredUserDao: Lazy<com.saurabh.artifact.data.local.IgnoredUserDao>,
     private val diagnosticLogger: DiagnosticLogger,
     private val functions: Lazy<FirebaseFunctions> = Lazy { FirebaseFunctions.getInstance() },
     private val authRepository: Lazy<AuthRepository>,
-    private val deadLetterInteractionDao: Lazy<DeadLetterInteractionDao> = Lazy { error("DeadLetterInteractionDao not provided") },
     private val appDatabase: Lazy<com.saurabh.artifact.data.local.AppDatabase> = Lazy { error("AppDatabase not provided") }
 ) {
     companion object {
@@ -103,37 +95,6 @@ open class UserRepository @Inject constructor(
     private val activeRefreshes = mutableMapOf<String, Deferred<User?>>()
     private val activeFollowIntentListeners = ConcurrentHashMap<String, ListenerRegistration>()
     private val activeFollowRetryTimerJobs = ConcurrentHashMap<String, Job>()
-
-    private fun scheduleFollowRetryTimer(userId: String, targetAnonymousId: String, delayMs: Long) {
-        val key = "${userId}_$targetAnonymousId"
-        activeFollowRetryTimerJobs[key]?.cancel()
-        activeFollowRetryTimerJobs[key] = repositoryScope.launch {
-            delay(delayMs)
-            val pendingList = pendingInteractionDao.get().getPendingByType(
-                artifactId = targetAnonymousId,
-                userId = userId,
-                type = InteractionType.FOLLOW
-            )
-            val hasPendingAdd = pendingList.any { it.action == InteractionAction.ADD }
-            if (hasPendingAdd) {
-                val docRef = usersCollection.document(userId)
-                    .collection("private").document("intents")
-                    .collection("follow").document(targetAnonymousId)
-                val snapshot = try {
-                    docRef.get(Source.SERVER).await()
-                } catch (_: Exception) {
-                    try { docRef.get(Source.CACHE).await() } catch (_: Exception) { null }
-                }
-                if (snapshot != null && snapshot.exists() && snapshot.getString("status") == "RATE_LIMITED") {
-                    val rateLimitResetAt = snapshot.getLong("rateLimitResetAt") ?: 0L
-                    val lastRetryReq = snapshot.getLong("clientRetryRequestedAt") ?: 0L
-                    if (!snapshot.metadata.hasPendingWrites() && System.currentTimeMillis() >= rateLimitResetAt && lastRetryReq < rateLimitResetAt) {
-                        requestFollowRetry(userId, targetAnonymousId)
-                    }
-                }
-            }
-        }
-    }
 
     private fun cancelFollowRetryTimer(userId: String, targetAnonymousId: String) {
         val key = "${userId}_$targetAnonymousId"
@@ -1131,29 +1092,12 @@ open class UserRepository @Inject constructor(
         }
         if (cId == tId) return@withContext Result.failure(Exception("Cannot resonate with yourself"))
 
-        try {
-            val pending = PendingInteractionEntity(
-                userId = cId,
-                artifactId = tId, // Using artifactId field for targetUserId
-                interactionType = InteractionType.FOLLOW,
-                action = InteractionAction.ADD,
-                metadata = cId,
-                expectedBaseGeneration = expectedBaseGeneration
-            )
-            pendingInteractionDao.get().replacePendingInteraction(pending)
-            InteractionSyncWorker.enqueue(context)
-            
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "FOLLOW_QUEUED", mapOf("targetUserId" to tId, "expectedBaseGeneration" to expectedBaseGeneration))
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "FOLLOW_QUEUE_FAILED", mapOf("targetUserId" to tId), e)
-            Result.failure(e)
-        }
+        syncFollowToFirestore(cId, tId)
     }
 
     /**
      * Removes a resonance relationship between two presences atomically.
-     * PUBLIC API: Used by ViewModels. Enqueues interaction if unified queue is enabled.
+     * Direct online request without queuing.
      */
     suspend fun stopResonatingWithUser(
         currentUserId: String,
@@ -1167,28 +1111,7 @@ open class UserRepository @Inject constructor(
         }
         if (cId == tId) return@withContext Result.failure(Exception("Cannot resonate with yourself"))
 
-        try {
-            stopFollowIntentObservation(tId)
-            cancelFollowRetryTimer(cId, tId)
-            InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
-
-            val pending = PendingInteractionEntity(
-                userId = cId,
-                artifactId = tId,
-                interactionType = InteractionType.FOLLOW,
-                action = InteractionAction.REMOVE,
-                metadata = cId,
-                expectedBaseGeneration = expectedBaseGeneration
-            )
-            pendingInteractionDao.get().replacePendingInteraction(pending)
-            InteractionSyncWorker.enqueue(context)
-            
-            diagnosticLogger.info(DiagnosticCategory.RESONANCE, "UNFOLLOW_QUEUED", mapOf("targetUserId" to tId, "expectedBaseGeneration" to expectedBaseGeneration))
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(DiagnosticCategory.RESONANCE, "UNFOLLOW_QUEUE_FAILED", mapOf("targetUserId" to tId), e)
-            Result.failure(e)
-        }
+        syncUnfollowFromFirestore(cId, tId)
     }
 
     /**
@@ -1253,7 +1176,6 @@ open class UserRepository @Inject constructor(
                 )
                 stopFollowIntentObservation(targetAnonymousId)
                 cancelFollowRetryTimer(userId, targetAnonymousId)
-                InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonymousId)
                 return@addSnapshotListener
             }
 
@@ -1285,214 +1207,20 @@ open class UserRepository @Inject constructor(
             return
         }
 
-        val pendingList = pendingInteractionDao.get().getPendingByType(
-            artifactId = targetAnonymousId,
-            userId = userId,
-            type = InteractionType.FOLLOW
-        )
-
-        val matchingInteraction = pendingList.firstOrNull { it.action == InteractionAction.ADD }
-
         when (status) {
-            "PROCESSED" -> {
-                diagnosticLogger.info(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_PROCESSED_SUCCESS",
-                    mapOf("targetAnonymousId" to targetAnonymousId)
-                )
+            "PROCESSED", "REJECTED_NOT_FOUND", "REJECTED_UNAUTHORIZED", "REJECTED_INVALID" -> {
                 stopFollowIntentObservation(targetAnonymousId)
                 cancelFollowRetryTimer(userId, targetAnonymousId)
-                InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonymousId)
-                if (matchingInteraction != null) {
-                    pendingInteractionDao.get().delete(matchingInteraction)
-                }
-            }
-
-            "RATE_LIMITED" -> {
-                val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-                val waitTimeMs = snapshot.getLong("waitTimeMs") ?: 0L
-
-                diagnosticLogger.warn(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_RATE_LIMITED",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "resetAt" to (rateLimitResetAt ?: 0L), "waitTimeMs" to waitTimeMs)
-                )
-
-                if (matchingInteraction != null) {
-                    val updatedInteraction = matchingInteraction.copy(
-                        lastError = "RATE_LIMITED: wait $waitTimeMs ms"
-                    )
-                    pendingInteractionDao.get().insert(updatedInteraction)
-                }
-
-                if (rateLimitResetAt != null && rateLimitResetAt > 0) {
-                    val delayMs = maxOf(0L, rateLimitResetAt - System.currentTimeMillis())
-                    InteractionSyncWorker.enqueueDelayed(context, delayMs, userId = userId, targetId = targetAnonymousId)
-                    if (delayMs > 0) {
-                        scheduleFollowRetryTimer(userId, targetAnonymousId, delayMs)
-                    } else {
-                        val lastRetryReq = snapshot.getLong("clientRetryRequestedAt") ?: 0L
-                        if (!snapshot.metadata.hasPendingWrites() && lastRetryReq < rateLimitResetAt) {
-                            requestFollowRetry(userId, targetAnonymousId)
-                        }
-                    }
-                }
-            }
-
-            "REJECTED_NOT_FOUND", "REJECTED_UNAUTHORIZED", "REJECTED_INVALID" -> {
-                val rejectionReason = snapshot.getString("rejectionReason") ?: "Follow intent rejected: $status"
-                diagnosticLogger.error(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_INTENT_TERMINAL_REJECTION",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "status" to status, "reason" to rejectionReason),
-                    null
-                )
-                stopFollowIntentObservation(targetAnonymousId)
-                cancelFollowRetryTimer(userId, targetAnonymousId)
-                InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonymousId)
-
-                if (matchingInteraction != null) {
-                    val dlqEntry = DeadLetterInteractionEntity(
-                        userId = userId,
-                        originalId = matchingInteraction.id,
-                        artifactId = targetAnonymousId,
-                        interactionType = InteractionType.FOLLOW,
-                        action = matchingInteraction.action,
-                        metadata = matchingInteraction.metadata,
-                        createdAt = matchingInteraction.createdAt,
-                        correlationId = matchingInteraction.correlationId,
-                        failureReason = rejectionReason,
-                        failureType = status,
-                        retryCount = matchingInteraction.retryCount
-                    )
-                    try {
-                        deadLetterInteractionDao.get().moveToDeadLetter(dlqEntry, matchingInteraction)
-                    } catch (_: Exception) {
-                        pendingInteractionDao.get().delete(matchingInteraction)
-                    }
-                }
-            }
-
-            "PENDING" -> {
-                // Awaiting backend processing
             }
         }
     }
 
     open suspend fun requestFollowRetry(userId: String, targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        if (userId.isEmpty() || targetAnonymousId.isEmpty()) return@withContext Result.failure(AppError.Unauthenticated())
-
-        val currentAuthUid = authRepository.get().currentUserId
-        if (currentAuthUid != userId) return@withContext Result.failure(AppError.Unauthenticated("Auth UID mismatch"))
-
-        try {
-            val docRef = usersCollection.document(userId)
-                .collection("private").document("intents")
-                .collection("follow").document(targetAnonymousId)
-
-            val snapshot = try {
-                docRef.get(Source.SERVER).await()
-            } catch (_: Exception) {
-                try {
-                    docRef.get(Source.CACHE).await()
-                } catch (_: Exception) {
-                    null
-                }
-            }
-
-            if (snapshot == null || !snapshot.exists()) {
-                return@withContext Result.failure(AppError.NotFound("FollowIntent", targetAnonymousId))
-            }
-
-            val status = snapshot.getString("status")
-            if (status != "RATE_LIMITED") {
-                diagnosticLogger.info(
-                    DiagnosticCategory.RESONANCE,
-                    "FOLLOW_RETRY_SKIPPED_NOT_RATE_LIMITED",
-                    mapOf("targetAnonymousId" to targetAnonymousId, "status" to (status ?: "null"))
-                )
-                return@withContext Result.success(Unit)
-            }
-
-            val oldClientRetry = snapshot.getLong("clientRetryRequestedAt")
-            val lastConsumed = snapshot.getLong("lastConsumedRetryAt")
-            val rateLimitResetAt = snapshot.getLong("rateLimitResetAt")
-
-            val baseTime = rateLimitResetAt ?: System.currentTimeMillis()
-            val lastReq = maxOf(oldClientRetry ?: 0L, lastConsumed ?: 0L)
-            val retryTimestamp = maxOf(System.currentTimeMillis(), maxOf(baseTime, lastReq + 1L))
-
-            docRef.update("clientRetryRequestedAt", retryTimestamp).await()
-
-            diagnosticLogger.info(
-                DiagnosticCategory.RESONANCE,
-                "FOLLOW_RETRY_REQUESTED_SUCCESS",
-                mapOf("targetAnonymousId" to targetAnonymousId, "retryTimestamp" to retryTimestamp)
-            )
-
-            Result.success(Unit)
-        } catch (e: Exception) {
-            diagnosticLogger.error(
-                DiagnosticCategory.RESONANCE,
-                "FOLLOW_RETRY_REQUEST_FAILED",
-                mapOf("targetAnonymousId" to targetAnonymousId),
-                e
-            )
-            Result.failure(AppError.from(e))
-        }
+        Result.success(Unit)
     }
 
     open suspend fun syncPendingFollowIntents(userId: String) = withContext(Dispatchers.IO) {
-        if (userId.isEmpty()) return@withContext
-        val currentAuthUid = authRepository.get().currentUserId
-        if (currentAuthUid != userId) return@withContext
-
-        val pendingList = pendingInteractionDao.get().getPendingForUser(userId)
-        val pendingFollows = pendingList.filter {
-            it.interactionType == InteractionType.FOLLOW && it.action == InteractionAction.ADD
-        }
-
-        for (interaction in pendingFollows) {
-            val targetAnonId = interaction.artifactId
-            val docRef = usersCollection.document(userId)
-                .collection("private").document("intents")
-                .collection("follow").document(targetAnonId)
-
-            val snapshot = try {
-                docRef.get(Source.SERVER).await()
-            } catch (_: Exception) {
-                try {
-                    docRef.get(Source.CACHE).await()
-                } catch (_: Exception) {
-                    null
-                }
-            }
-
-            if (snapshot != null && snapshot.exists()) {
-                val status = snapshot.getString("status") ?: "PENDING"
-                if (status == "PROCESSED") {
-                    stopFollowIntentObservation(targetAnonId)
-                    cancelFollowRetryTimer(userId, targetAnonId)
-                    InteractionSyncWorker.cancelDelayedWork(context, userId, targetAnonId)
-                    pendingInteractionDao.get().delete(interaction)
-                } else if (status == "RATE_LIMITED") {
-                    val rateLimitResetAt = snapshot.getLong("rateLimitResetAt") ?: 0L
-                    val delayMs = maxOf(0L, rateLimitResetAt - System.currentTimeMillis())
-                    if (delayMs == 0L) {
-                        val lastRetryReq = snapshot.getLong("clientRetryRequestedAt") ?: 0L
-                        if (!snapshot.metadata.hasPendingWrites() && lastRetryReq < rateLimitResetAt) {
-                            requestFollowRetry(userId, targetAnonId)
-                        }
-                    } else {
-                        InteractionSyncWorker.enqueueDelayed(context, delayMs, userId = userId, targetId = targetAnonId)
-                        scheduleFollowRetryTimer(userId, targetAnonId, delayMs)
-                    }
-                    observeFollowIntentStatus(userId, targetAnonId)
-                } else if (status == "PENDING") {
-                    observeFollowIntentStatus(userId, targetAnonId)
-                }
-            }
-        }
+        // Obsolete queue sync - no-op for direct online requests
     }
 
     /**
@@ -1510,7 +1238,6 @@ open class UserRepository @Inject constructor(
         try {
             stopFollowIntentObservation(tId)
             cancelFollowRetryTimer(cId, tId)
-            InteractionSyncWorker.cancelDelayedWork(context, cId, tId)
 
             val intentRef = usersCollection.document(cId)
                 .collection("private").document("intents")
@@ -1548,23 +1275,12 @@ open class UserRepository @Inject constructor(
             .collection("private").document("intents")
             .collection("follow").document(tId)
 
-        val pendingFlow = pendingInteractionDao.get().observePendingForArtifact(tId, cId)
-
         return combine(
             observeDocumentExists(modernRef),
             observeDocumentExists(legacyRef),
-            observeDocumentExists(intentRef),
-            pendingFlow
-        ) { modern, legacy, intent, pendingList ->
-            val followPending = pendingList.filter { it.interactionType == InteractionType.FOLLOW }
-            val pendingAdd = followPending.any { it.action == InteractionAction.ADD }
-            val pendingRemove = followPending.any { it.action == InteractionAction.REMOVE }
-
-            when {
-                pendingAdd -> true
-                pendingRemove -> false
-                else -> modern || legacy || intent
-            }
+            observeDocumentExists(intentRef)
+        ) { modern, legacy, intent ->
+            modern || legacy || intent
         }
     }
 
@@ -1969,49 +1685,6 @@ open class UserRepository @Inject constructor(
     }
 
     /**
-     * Enqueues an artifact count increment operation to be processed asynchronously.
-     */
-    suspend fun enqueueArtifactCountIncrement(userId: String, artifactId: String) {
-        val interaction = com.saurabh.artifact.data.local.PendingInteractionEntity(
-            userId = userId,
-            artifactId = artifactId,
-            interactionType = com.saurabh.artifact.data.local.InteractionType.ARTIFACT_COUNT,
-            action = com.saurabh.artifact.data.local.InteractionAction.ADD
-        )
-        pendingInteractionDao.get().insert(interaction)
-        com.saurabh.artifact.worker.InteractionSyncWorker.enqueue(context)
-    }
-
-    /**
-     * Enqueues an artifact count decrement operation to be processed asynchronously.
-     * Hardened against duplicates to prevent double-decrementing user profile metadata.
-     */
-    suspend fun enqueueArtifactCountDecrement(userId: String, artifactId: String) {
-        val type = com.saurabh.artifact.data.local.InteractionType.ARTIFACT_COUNT
-        val action = com.saurabh.artifact.data.local.InteractionAction.REMOVE
-
-        // Concurrency Guard: Check for existing pending decrement for this specific artifact
-        val existing = pendingInteractionDao.get().getPendingByType(artifactId, userId, type)
-        if (existing.any { it.action == action }) {
-            diagnosticLogger.info(
-                DiagnosticCategory.SYNC,
-                "DECREMENT_ENQUEUE_SKIPPED_DUPLICATE",
-                mapOf(LogKeys.ARTIFACT_ID to artifactId)
-            )
-            return
-        }
-
-        val interaction = com.saurabh.artifact.data.local.PendingInteractionEntity(
-            userId = userId,
-            artifactId = artifactId,
-            interactionType = type,
-            action = action
-        )
-        pendingInteractionDao.get().insert(interaction)
-        com.saurabh.artifact.worker.InteractionSyncWorker.enqueue(context)
-    }
-
-    /**
      * Increments the artifact count for a user idempotently.
      * Uses a marker document in users/{userId}/counters/{artifactId} to ensure
      * that a retry of the same operation doesn't increment twice.
@@ -2099,25 +1772,9 @@ open class UserRepository @Inject constructor(
                 ignoredUserDao.get().insert(
                     com.saurabh.artifact.data.local.IgnoredUserEntity(ownerUserId = currentUserId, userId = resolvedPersonaId)
                 )
-                val pending = PendingInteractionEntity(
-                    userId = currentUserId,
-                    artifactId = resolvedPersonaId,
-                    interactionType = InteractionType.IGNORE,
-                    action = InteractionAction.ADD,
-                    metadata = resolvedPersonaId
-                )
-                pendingInteractionDao.get().replacePendingInteraction(pending)
             }
 
-            // Enqueue WorkManager ONLY after transaction commits
-            InteractionSyncWorker.enqueue(context)
-
-            diagnosticLogger.info(
-                DiagnosticCategory.RESONANCE,
-                "USER_IGNORED_LOCALLY",
-                mapOf("targetPersonaId" to resolvedPersonaId, "userId" to currentUserId)
-            )
-            Result.success(Unit)
+            syncIgnoreToFirestore(currentUserId, resolvedPersonaId)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             diagnosticLogger.error(
@@ -2131,9 +1788,8 @@ open class UserRepository @Inject constructor(
     }
 
     /**
-     * Removes an ignore relationship privately offline-first.
-     * Atomically removes the local ignored state and replaces the IGNORE pending interaction within a Room transaction.
-     * Enqueues WorkManager only after the transaction commits.
+     * Removes an ignore relationship privately.
+     * Direct online request without queuing.
      */
     suspend fun unignoreUser(targetAnonymousId: String): Result<Unit> = withContext(Dispatchers.IO) {
         val currentUserId = getCurrentUserId() ?: return@withContext Result.failure(AppError.Unauthenticated())
@@ -2158,25 +1814,9 @@ open class UserRepository @Inject constructor(
             // Atomic local persistence within Room transaction
             appDatabase.get().withTransaction {
                 ignoredUserDao.get().delete(resolvedPersonaId, currentUserId)
-                val pending = PendingInteractionEntity(
-                    userId = currentUserId,
-                    artifactId = resolvedPersonaId,
-                    interactionType = InteractionType.IGNORE,
-                    action = InteractionAction.REMOVE,
-                    metadata = resolvedPersonaId
-                )
-                pendingInteractionDao.get().replacePendingInteraction(pending)
             }
 
-            // Enqueue WorkManager ONLY after transaction commits
-            InteractionSyncWorker.enqueue(context)
-
-            diagnosticLogger.info(
-                DiagnosticCategory.RESONANCE,
-                "USER_UNIGNORED_LOCALLY",
-                mapOf("targetPersonaId" to resolvedPersonaId, "userId" to currentUserId)
-            )
-            Result.success(Unit)
+            syncUnignoreFromFirestore(currentUserId, resolvedPersonaId)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             diagnosticLogger.error(
@@ -2301,19 +1941,12 @@ open class UserRepository @Inject constructor(
 
             val remoteIgnoredUserIds = snapshot.documents.map { it.id }.toSet()
 
-            // Atomic Refresh protecting pending operations
+            // Atomic Refresh
             appDatabase.get().withTransaction {
-                val pendingIgnores = pendingInteractionDao.get().getPendingForUser(userId)
-                    .filter { it.interactionType == InteractionType.IGNORE }
-                val pendingAdds = pendingIgnores.filter { it.action == InteractionAction.ADD }.map { it.artifactId }.toSet()
-                val pendingRemoves = pendingIgnores.filter { it.action == InteractionAction.REMOVE }.map { it.artifactId }.toSet()
-
-                val effectiveIgnoredIds = (remoteIgnoredUserIds - pendingRemoves) + pendingAdds
-
                 val dao = ignoredUserDao.get()
                 dao.deleteAll(userId)
-                effectiveIgnoredIds.forEach { targetId ->
-                    dao.insert(com.saurabh.artifact.data.local.IgnoredUserEntity(userId, targetId))
+                remoteIgnoredUserIds.forEach { targetId ->
+                    dao.insert(com.saurabh.artifact.data.local.IgnoredUserEntity(ownerUserId = userId, userId = targetId))
                 }
             }
 

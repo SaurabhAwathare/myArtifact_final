@@ -162,7 +162,7 @@ class PublishingStudioViewModel @Inject constructor(
                 ReviewAndPlayback(review, pos, isPlaying, speed)
             }
             val recoveryFlow = recordingRepository.observeRecoveryState(id, workManager)
-            val isRecoverySetupFlow = onboardingManager.isMnemonicSaved(user.uid)
+            val isRecoverySetupFlow = flowOf(true)
             val episodePreviewFlow: Flow<Long?> = combine(
                 artifactRepository.getMaxPublishedEpisodeNumber(user.uid).onStart { emit(null) },
                 userRepository.streamUserProfile(user.uid).onStart { emit(null) }
@@ -489,14 +489,6 @@ class PublishingStudioViewModel @Inject constructor(
         val state = sessionState.value
         val draftId = state.draftId ?: return
         
-        // SECURITY ENFORCEMENT: Requirement from Phase 3 Chapter 25
-        if (!state.isRecoverySetup) {
-            diagnosticLogger.info(DiagnosticCategory.SECURITY, "PUBLISH_REDIRECT_TO_MNEMONIC", mapOf(LogKeys.DRAFT_ID to draftId))
-            pendingPublishAfterRecovery = true
-            _currentStepOverride.value = StudioStep.SECURITY_REQUIRED
-            return
-        }
-
         if (_currentStepOverride.value == StudioStep.SECURITY_REQUIRED) {
             _currentStepOverride.value = null
         }

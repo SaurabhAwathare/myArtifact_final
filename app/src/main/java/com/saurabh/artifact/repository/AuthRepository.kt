@@ -89,11 +89,8 @@ open class AuthRepository @Inject constructor(
     private val credentialManager: CredentialManager,
     private val startupCoordinator: StartupCoordinator,
     private val firebaseFunctions: FirebaseFunctions? = null,
-    private val userSessionManager: UserSessionManager? = null,
-    private val deviceSecurityManager: com.saurabh.artifact.security.DeviceSecurityManager? = null,
+    private val userSessionManager: UserSessionManager? = null
 ) {
-    private val securityManager: com.saurabh.artifact.security.DeviceSecurityManager =
-        deviceSecurityManager ?: com.saurabh.artifact.security.DeviceSecurityManager()
     val authMutex = Mutex()
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -987,39 +984,9 @@ open class AuthRepository @Inject constructor(
             }
             val effectiveSessionId = activeSessionId ?: ""
 
-            val devicePublicKey = securityManager.getDevicePublicKeyBase64()
-            val deviceKeyId = securityManager.getDeviceKeyId()
-            val timestamp = System.currentTimeMillis().toString()
-            val nonce = UUID.randomUUID().toString()
-
-            val tlvFields = com.saurabh.artifact.security.DeviceSecurityManager.CanonicalTlvFields(
-                uid = uid,
-                activeSessionId = effectiveSessionId,
-                deviceKeyId = deviceKeyId,
-                operationName = "TRANSFER_ACTIVE_SESSION",
-                operationVersion = "v1",
-                endpoint = "transferActiveSession",
-                timestamp = timestamp,
-                nonce = nonce,
-                payloadHash = null
-            )
-
-            val signature = securityManager.signCanonicalTlv(tlvFields)
-
-            val signatureMetadata = hashMapOf<String, Any?>(
-                "deviceKeyId" to deviceKeyId,
-                "timestamp" to timestamp,
-                "nonce" to nonce,
-                "payloadHash" to null
-            )
-
             val data = hashMapOf<String, Any?>(
                 "deviceName" to deviceName,
-                "clientCorrelationId" to clientCorrelationId,
-                "deviceKeyId" to deviceKeyId,
-                "devicePublicKey" to devicePublicKey,
-                "signature" to signature,
-                "signatureMetadata" to signatureMetadata
+                "clientCorrelationId" to clientCorrelationId
             )
             @Suppress("UNCHECKED_CAST")
             val resultMap = callCallable("transferActiveSession", data as Map<String, Any>)

@@ -25,7 +25,6 @@ import com.saurabh.artifact.model.*
 import com.saurabh.artifact.service.PersonalizationEngine
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import io.mockk.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.tasks.await
@@ -52,7 +51,6 @@ class ArtifactRepositoryTest {
     private val reflectionPromptManager = mockk<ReflectionPromptManager>(relaxed = true)
     private val visibilityFilter = mockk<com.saurabh.artifact.domain.ArtifactVisibilityFilter>(relaxed = true)
     private val localDraftManager = mockk<LocalDraftManager>(relaxed = true)
-    private val pendingInteractionDao = mockk<PendingInteractionDao>(relaxed = true)
     private val diagnosticLogger = mockk<DiagnosticLogger>(relaxed = true)
 
     private lateinit var repository: ArtifactRepository
@@ -410,7 +408,7 @@ class ArtifactRepositoryTest {
         
         // Phase 2 Compliance: Verify NO local cleanup occurs in repository
         coVerify(exactly = 0) { artifactDao.deleteById(any()) }
-        coVerify { userRepository.enqueueArtifactCountDecrement(userId, artifactId) }
+        coVerify { userRepository.decrementArtifactsCount(userId, artifactId) }
     }
 
     @Test

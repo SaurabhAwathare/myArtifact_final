@@ -238,15 +238,13 @@ class AuthRepositoryTest {
 
         var capturedPayload: Map<String, Any>? = null
 
-        val deviceSecurityManager = com.saurabh.artifact.security.DeviceSecurityManager()
         val testRepo = object : AuthRepository(
             firebaseAuth = firebaseAuth,
             firestore = firestore,
             credentialManager = credentialManager,
             startupCoordinator = startupCoordinator,
             firebaseFunctions = null,
-            userSessionManager = null,
-            deviceSecurityManager = deviceSecurityManager
+            userSessionManager = null
         ) {
             override suspend fun callCallable(functionName: String, data: Map<String, Any>): Map<*, *>? {
                 capturedPayload = data
@@ -265,15 +263,5 @@ class AuthRepositoryTest {
         val payload = capturedPayload!!
         org.junit.Assert.assertEquals("Pixel 10 Pro", payload["deviceName"])
         org.junit.Assert.assertEquals("corr_transfer_999", payload["clientCorrelationId"])
-        org.junit.Assert.assertNotNull(payload["devicePublicKey"])
-        org.junit.Assert.assertNotNull(payload["deviceKeyId"])
-        org.junit.Assert.assertNotNull(payload["signature"])
-
-        @Suppress("UNCHECKED_CAST")
-        val metadata = payload["signatureMetadata"] as? Map<String, Any?>
-        org.junit.Assert.assertNotNull(metadata)
-        org.junit.Assert.assertEquals(payload["deviceKeyId"], metadata!!["deviceKeyId"])
-        org.junit.Assert.assertNotNull(metadata["timestamp"])
-        org.junit.Assert.assertNotNull(metadata["nonce"])
     }
 }

@@ -3,7 +3,6 @@ package com.saurabh.artifact
 import android.os.Build
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import com.saurabh.artifact.worker.QualifiedPlaySyncWorker
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -184,7 +183,6 @@ class MainViewModel @Inject constructor(
             if (uid != null && !cleaning && !isMismatched) {
                 userProfileManager.initializeSafetySync(uid)
                 context?.let { ctx ->
-                    InteractionSyncWorker.enqueue(ctx)
                     QualifiedPlaySyncWorker.enqueue(ctx)
                 }
             } else if (uid == null || isMismatched) {
@@ -318,13 +316,8 @@ class MainViewModel @Inject constructor(
                     // Guard 1: Core Security (App Check)
                     startupCoordinator.awaitComponent(StartupComponent.CORE)
 
-                    // Guard 2: Preload Result Inspection (Detect recovery before database lock)
+                    // Guard 2: Preload Result Inspection
                     val result = startupCoordinator.preloadResult.first { it != null }
-                    if (result is PreloadResult.RecoveryRequired) {
-                        diagnosticLogger.warn(DiagnosticCategory.STARTUP, "RESTORATION_RECOVERY_TRIGGERED")
-                        _startupState.value = AppStartupState.Recovery
-                        return@launch
-                    }
 
                     // Guard 3: Database Readiness
                     startupCoordinator.awaitComponent(StartupComponent.DATABASE)
@@ -447,7 +440,6 @@ class MainViewModel @Inject constructor(
             ID_LOGIN -> Login
             ID_ONBOARDING -> Onboarding
             ID_IDENTITY_REVEAL -> IdentityReveal
-            ID_MNEMONIC_REVEAL -> MnemonicReveal()
             else -> null
         }
     }
@@ -458,7 +450,6 @@ class MainViewModel @Inject constructor(
             Login -> ID_LOGIN
             Onboarding -> ID_ONBOARDING
             IdentityReveal -> ID_IDENTITY_REVEAL
-            is MnemonicReveal -> ID_MNEMONIC_REVEAL
             else -> null
         }
     }
@@ -499,10 +490,6 @@ class MainViewModel @Inject constructor(
 
                 // WAIT FOR Preload Result
                 val result = startupCoordinator.preloadResult.first { it != null }
-                if (result is PreloadResult.RecoveryRequired) {
-                    _startupState.value = AppStartupState.Recovery
-                    return@launch
-                }
 
                 // BLOCKING: Wait for Database/Encryption readiness (off main thread)
                 startupCoordinator.awaitComponent(StartupComponent.DATABASE)
@@ -610,17 +597,9 @@ class MainViewModel @Inject constructor(
                 _startupState.value = AppStartupState.Registering
                 
                 val profileResult = registrationCoordinator.ensureProfileExists()
-                val currentUid = authRepository.currentUserId
-                val isOnboardingComplete = if (currentUid.isNotEmpty() && onboardingManager != null) {
-                    onboardingManager.isMnemonicSaved(currentUid).first()
-                } else {
-                    true
-                }
 
                 val targetDestination = when (profileResult) {
-                    RegistrationResult.SuccessExistingUser -> {
-                        if (isOnboardingComplete) Home else MnemonicReveal()
-                    }
+                    RegistrationResult.SuccessExistingUser -> Home
                     RegistrationResult.SuccessNewUser -> IdentityReveal
                     is RegistrationResult.Failure -> {
                         diagnosticLogger.error(DiagnosticCategory.STARTUP, "STARTUP_REGISTRATION_FAILED", throwable = profileResult.exception)
@@ -963,9 +942,8 @@ class MainViewModel @Inject constructor(
                 launch { visibilityFilter.syncIgnoredUsersFromRemote(uid, this).collect() }
                 launch { visibilityFilter.syncReportsFromRemote(uid, this).collect() }
 
-                // Drain pending interaction queue on authenticated startup
+                // Drain pending analytics queue on authenticated startup
                 context?.let { ctx ->
-                    InteractionSyncWorker.enqueue(ctx)
                     QualifiedPlaySyncWorker.enqueue(ctx)
                 }
             }

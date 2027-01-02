@@ -14,7 +14,6 @@ class DatabaseMaintenanceManagerTest {
 
     private val database = mockk<AppDatabase>()
     private val engagementDao = mockk<EngagementDao>(relaxed = true)
-    private val deadLetterDao = mockk<DeadLetterInteractionDao>(relaxed = true)
     private val draftDao = mockk<DraftDao>(relaxed = true)
     private val displayedNotificationDao = mockk<DisplayedNotificationDao>(relaxed = true)
     private val authRepository = mockk<com.saurabh.artifact.repository.AuthRepository>(relaxed = true)
@@ -39,7 +38,6 @@ class DatabaseMaintenanceManagerTest {
         manager = DatabaseMaintenanceManager(
             { database },
             { engagementDao },
-            { deadLetterDao },
             { draftDao },
             authRepository
         )
@@ -66,11 +64,6 @@ class DatabaseMaintenanceManagerTest {
         val engagementThreshold = slot<Long>()
         coVerify { engagementDao.deleteOldEngagements(capture(engagementThreshold), userId) }
         assertWithinRange(engagementThreshold.captured, now - TimeUnit.DAYS.toMillis(60))
-
-        // Verify Terminal Permanent DLQ pruning (30 days, UID-scoped)
-        val dlqThreshold = slot<Long>()
-        coVerify { deadLetterDao.deleteOldPermanentDeadLetters(capture(dlqThreshold), userId) }
-        assertWithinRange(dlqThreshold.captured, now - TimeUnit.DAYS.toMillis(30))
 
         // Verify Draft pruning (30 days, UID-scoped)
         val draftThreshold = slot<Long>()

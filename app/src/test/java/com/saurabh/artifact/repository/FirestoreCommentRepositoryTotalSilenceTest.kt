@@ -1,14 +1,11 @@
 package com.saurabh.artifact.repository
 
 import android.content.Context
+import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.*
-import com.saurabh.artifact.data.local.DeadLetterInteractionDao
 import com.saurabh.artifact.data.local.IgnoredUserDao
-import com.saurabh.artifact.data.local.InteractionAction
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.PendingInteractionDao
 import com.saurabh.artifact.data.remote.model.CommentDto
 import com.saurabh.artifact.data.remote.model.CommentIntentDto
 import com.saurabh.artifact.data.remote.model.CommentPayload
@@ -17,7 +14,6 @@ import com.saurabh.artifact.model.AppError
 import com.saurabh.artifact.model.AuthorSnapshot
 import com.saurabh.artifact.model.Comment
 import com.saurabh.artifact.model.CommentStatus
-import com.saurabh.artifact.worker.InteractionSyncWorker
 import io.mockk.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -32,8 +28,6 @@ class FirestoreCommentRepositoryTotalSilenceTest {
     private val context = mockk<Context>(relaxed = true)
     private val firestore = mockk<FirebaseFirestore>()
     private val ignoredUserDao = mockk<IgnoredUserDao>()
-    private val pendingInteractionDao = mockk<PendingInteractionDao>()
-    private val deadLetterInteractionDao = mockk<DeadLetterInteractionDao>()
     private val authRepository = mockk<AuthRepository>()
     private val diagnosticLogger = mockk<DiagnosticLogger>(relaxed = true)
 
@@ -50,8 +44,6 @@ class FirestoreCommentRepositoryTotalSilenceTest {
             context,
             firestore,
             { ignoredUserDao },
-            { pendingInteractionDao },
-            { deadLetterInteractionDao },
             authRepository,
             diagnosticLogger
         )
@@ -152,33 +144,30 @@ class FirestoreCommentRepositoryTotalSilenceTest {
     }
 
     @Test
-    fun `enqueueComment when authenticated serializes payload and inserts pending interaction`() = runBlocking {
-        mockkObject(InteractionSyncWorker)
-        every { InteractionSyncWorker.enqueue(any()) } just Runs
-        coEvery { pendingInteractionDao.insert(any()) } just Runs
+    fun `enqueueComment when authenticated submits comment intent directly`() = runBlocking {
+        val mockColl = mockk<CollectionReference>(relaxed = true)
+        val mockDoc = mockk<DocumentReference>(relaxed = true)
+        val mockIntentsColl = mockk<CollectionReference>(relaxed = true)
+        val mockCommentsColl = mockk<CollectionReference>(relaxed = true)
+        val mockTask = mockk<Task<Void>>(relaxed = true)
+
+        every { firestore.collection("users") } returns mockColl
+        every { mockColl.document(any()) } returns mockDoc
+        every { mockDoc.collection("private") } returns mockColl
+        every { mockDoc.collection("intents") } returns mockColl
+        every { mockDoc.collection("comments") } returns mockCommentsColl
+        every { mockCommentsColl.document(any()) } returns mockDoc
+        every { mockDoc.set(any()) } returns mockTask
 
         val comment = Comment(
             id = "comment-123",
             artifactId = "art-1",
-            text = "Offline comment",
+            text = "Online comment",
             author = AuthorSnapshot(anonymousId = "personaA")
         )
 
         val result = repository.enqueueComment(comment)
-
         assertTrue(result.isSuccess)
-
-        coVerify {
-            pendingInteractionDao.insert(match { pending ->
-                pending.userId == TEST_USER_ID &&
-                        pending.artifactId == "art-1" &&
-                        pending.interactionType == InteractionType.COMMENT &&
-                        pending.action == InteractionAction.ADD &&
-                        pending.metadata != null &&
-                        pending.metadata.contains("Offline comment")
-            })
-        }
-        verify { InteractionSyncWorker.enqueue(context) }
     }
 
     @Test

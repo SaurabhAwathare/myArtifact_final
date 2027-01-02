@@ -54,12 +54,8 @@ open class ArtifactPublishingRepository @Inject constructor(
     private val draftRepository: dagger.Lazy<DraftRepository>,
     private val storageManager: com.saurabh.artifact.util.StorageManager,
     private val diagnosticLogger: DiagnosticLogger,
-    private val authRepository: dagger.Lazy<AuthRepository>? = null,
-    private val deviceSecurityManager: com.saurabh.artifact.security.DeviceSecurityManager? = null,
+    private val authRepository: dagger.Lazy<AuthRepository>? = null
 ) {
-    private val securityManager: com.saurabh.artifact.security.DeviceSecurityManager =
-        deviceSecurityManager ?: com.saurabh.artifact.security.DeviceSecurityManager()
-
     suspend fun uploadArtifactResumable(
         userId: String,
         draft: ArtifactDraftEntity,
@@ -370,38 +366,8 @@ open class ArtifactPublishingRepository @Inject constructor(
             }
             val effectiveSessionId = activeSessionId ?: ""
 
-            val devicePublicKey = securityManager.getDevicePublicKeyBase64()
-            val deviceKeyId = securityManager.getDeviceKeyId()
-            val timestamp = System.currentTimeMillis().toString()
-            val nonce = java.util.UUID.randomUUID().toString()
-
-            val tlvFields = com.saurabh.artifact.security.DeviceSecurityManager.CanonicalTlvFields(
-                uid = uid,
-                activeSessionId = effectiveSessionId,
-                deviceKeyId = deviceKeyId,
-                operationName = "PREPARE_PUBLISH",
-                operationVersion = "v1",
-                endpoint = "preparePublish",
-                timestamp = timestamp,
-                nonce = nonce,
-                payloadHash = null
-            )
-
-            val signature = securityManager.signCanonicalTlv(tlvFields)
-
-            val signatureMetadata = hashMapOf<String, Any?>(
-                "deviceKeyId" to deviceKeyId,
-                "timestamp" to timestamp,
-                "nonce" to nonce,
-                "payloadHash" to null
-            )
-
             val data = mutableMapOf<String, Any?>(
-                "draftId" to draftId,
-                "deviceKeyId" to deviceKeyId,
-                "devicePublicKey" to devicePublicKey,
-                "signature" to signature,
-                "signatureMetadata" to signatureMetadata
+                "draftId" to draftId
             )
             if (title != null) {
                 data["title"] = title

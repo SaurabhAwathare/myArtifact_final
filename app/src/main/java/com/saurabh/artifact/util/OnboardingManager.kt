@@ -21,10 +21,7 @@ class OnboardingManager @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
     private val onboardingCompletedKey = booleanPreferencesKey("onboarding_completed")
-    private val legacyMnemonicSavedKey = booleanPreferencesKey("is_mnemonic_saved")
     private val userGoalsKey = stringSetPreferencesKey("user_goals")
-
-    private fun userMnemonicSavedKey(uid: String) = booleanPreferencesKey("is_mnemonic_saved_$uid")
 
     val isOnboardingCompleted: Flow<Boolean> = context.dataStore.data
         .catch { exception ->
@@ -37,42 +34,6 @@ class OnboardingManager @Inject constructor(
         .map { preferences ->
             preferences[onboardingCompletedKey] ?: false
         }
-
-    fun isMnemonicSaved(uid: String): Flow<Boolean> = context.dataStore.data
-        .map { preferences ->
-            if (preferences[userMnemonicSavedKey(uid)] != null) {
-                preferences[userMnemonicSavedKey(uid)] ?: false
-            } else {
-                val hasAnyUidKey = preferences.asMap().keys.any { it.name.startsWith("is_mnemonic_saved_") }
-                if (!hasAnyUidKey) {
-                    preferences[legacyMnemonicSavedKey] ?: false
-                } else {
-                    false
-                }
-            }
-        }
-
-    val isMnemonicSaved: Flow<Boolean> = context.dataStore.data
-        .map { preferences -> preferences[legacyMnemonicSavedKey] ?: false }
-
-    suspend fun setMnemonicSaved(uid: String, saved: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[userMnemonicSavedKey(uid)] = saved
-            preferences[legacyMnemonicSavedKey] = saved
-        }
-    }
-
-    suspend fun setMnemonicSaved(saved: Boolean) {
-        context.dataStore.edit { preferences ->
-            preferences[legacyMnemonicSavedKey] = saved
-        }
-    }
-
-    suspend fun deleteMnemonicSavedForUser(uid: String) {
-        context.dataStore.edit { preferences ->
-            preferences.remove(userMnemonicSavedKey(uid))
-        }
-    }
 
     suspend fun setOnboardingCompleted(goals: Set<String>) {
         context.dataStore.edit { preferences ->

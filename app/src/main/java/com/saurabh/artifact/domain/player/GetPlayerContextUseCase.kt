@@ -2,8 +2,6 @@ package com.saurabh.artifact.domain.player
 
 import com.saurabh.artifact.model.*
 import com.saurabh.artifact.repository.*
-import com.saurabh.artifact.data.local.InteractionType
-import com.saurabh.artifact.data.local.InteractionAction
 import com.saurabh.artifact.diagnostics.DiagnosticCategory
 import com.saurabh.artifact.diagnostics.DiagnosticLogger
 import com.saurabh.artifact.diagnostics.LogKeys
@@ -25,7 +23,6 @@ class GetPlayerContextUseCase @Inject constructor(
     private val userRepository: UserRepository,
     private val savedArtifactManager: SavedArtifactManager,
     private val authRepository: AuthRepository,
-    private val pendingInteractionDao: Lazy<com.saurabh.artifact.data.local.PendingInteractionDao>,
     private val draftRepository: DraftRepository,
     private val diagnosticLogger: DiagnosticLogger
 ) {
@@ -179,44 +176,11 @@ class GetPlayerContextUseCase @Inject constructor(
             }
         }
 
-        val pendingInteractionsFlow = userIdentityFlow.flatMapLatest { identity ->
-            val uid = identity.uid
-            if (uid != null) {
-                pendingInteractionDao.get().observePendingForArtifact(artifact.id, uid)
-            } else {
-                flowOf(emptyList())
-            }
-        }
+        val isResonatedFlow = reactionsFlow.map { it.isNotEmpty() }
+        val resonanceSyncStatusFlow = flowOf(InteractionSyncStatus.SYNCED)
 
-        val isResonatedFlow = combine(reactionsFlow, pendingInteractionsFlow) { reactions, pending ->
-            val pendingAdd = pending.any { 
-                it.interactionType == InteractionType.REACTION && 
-                it.action == InteractionAction.ADD 
-            }
-            val pendingRemove = pending.any { 
-                it.interactionType == InteractionType.REACTION && 
-                it.action == InteractionAction.REMOVE 
-            }
-            
-            when {
-                pendingAdd -> true
-                pendingRemove -> false
-                else -> reactions.isNotEmpty()
-            }
-        }
-
-        val resonanceSyncStatusFlow = pendingInteractionsFlow.map { pending ->
-            if (pending.any { it.interactionType == InteractionType.REACTION }) InteractionSyncStatus.PENDING else InteractionSyncStatus.SYNCED
-        }
-
-        val selectedReactionTypeFlow = combine(reactionsFlow, pendingInteractionsFlow) { reactions, pending ->
-            val pendingAdd = pending.find { 
-                it.interactionType == InteractionType.REACTION && 
-                it.action == InteractionAction.ADD 
-            }
-            pendingAdd?.metadata?.let { ReactionType.fromId(it) } 
-                ?: reactions.firstOrNull()?.let { ReactionType.fromId(it.typeId) } 
-                ?: ReactionType.I_HEAR_YOU
+        val selectedReactionTypeFlow = reactionsFlow.map { reactions ->
+            reactions.firstOrNull()?.let { ReactionType.fromId(it.typeId) } ?: ReactionType.I_HEAR_YOU
         }
 
         val isResonatingFlow = userIdentityFlow.flatMapLatest { identity ->
@@ -232,43 +196,13 @@ class GetPlayerContextUseCase @Inject constructor(
             }
         }
 
-        val pendingFollowInteractionsFlow = userIdentityFlow.flatMapLatest { identity ->
-            val currentUid = identity.uid
-            val currentAnonId = identity.anonymousId
-            val isOwner = (artifact.userId.isNotEmpty() && currentUid != null && artifact.userId == currentUid) ||
-                    (artifact.author.anonymousId.isNotEmpty() && currentAnonId != null && artifact.author.anonymousId == currentAnonId)
-            val targetPersonaId = artifact.author.anonymousId
-            if (currentUid != null && targetPersonaId.isNotEmpty() && !isOwner) {
-                pendingInteractionDao.get().observePendingForArtifact(targetPersonaId, currentUid)
-            } else {
-                flowOf(emptyList())
-            }
+        val followSyncStatusFlow = flowOf(InteractionSyncStatus.SYNCED)
+
+        val isSavedFlow = savedArtifactManager.savedIds.map { savedIds ->
+            savedIds.contains(artifact.id)
         }
 
-        val followSyncStatusFlow = pendingFollowInteractionsFlow.map { pending ->
-            if (pending.any { it.interactionType == InteractionType.FOLLOW }) InteractionSyncStatus.PENDING else InteractionSyncStatus.SYNCED
-        }
-
-        val isSavedFlow = combine(savedArtifactManager.savedIds, pendingInteractionsFlow) { savedIds, pending ->
-            val pendingAdd = pending.any { 
-                it.interactionType == InteractionType.SAVE && 
-                it.action == InteractionAction.ADD 
-            }
-            val pendingRemove = pending.any { 
-                it.interactionType == InteractionType.SAVE && 
-                it.action == InteractionAction.REMOVE 
-            }
-            
-            when {
-                pendingAdd -> true
-                pendingRemove -> false
-                else -> savedIds.contains(artifact.id)
-            }
-        }
-
-        val saveSyncStatusFlow = pendingInteractionsFlow.map { pending ->
-            if (pending.any { it.interactionType == InteractionType.SAVE }) InteractionSyncStatus.PENDING else InteractionSyncStatus.SYNCED
-        }
+        val saveSyncStatusFlow = flowOf(InteractionSyncStatus.SYNCED)
 
         return combine(
             resonanceMetadataFlow,
